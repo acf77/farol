@@ -1,16 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { formatBytes, memoryLevel, meterSegments, type AttributedProc, type ProcSnapshot, type WorktreeUsage } from '@shared/proc'
-import { shortPath } from '@shared/project-groups'
-import { C, MONO, ELLIPSIS } from '../theme'
+import { formatBytes, type AttributedProc, type ProcSnapshot, type WorktreeUsage } from '@shared/proc'
+import { C, MONO, UI, ELLIPSIS } from '../theme'
 
 const api = window.farol
 
-const POPOVER_WIDTH = 250
+const POPOVER_WIDTH = 300
 const POPOVER_ROWS = 4
-/** How long the pointer may leave the meter or the popover before the popover closes. */
+/** How long the pointer may leave the figure or the popover before the popover closes. */
 const LEAVE_DELAY_MS = 180
-const LEVEL_COLOR = { ok: C.faint, warn: C.yellow, alert: C.red } as const
 
 export function useProcSnapshot(): ProcSnapshot | null {
   const [snapshot, setSnapshot] = useState<ProcSnapshot | null>(null)
@@ -50,92 +48,42 @@ export function useMemoryHover() {
   return { view, open, close, leave, cancel }
 }
 
-function colorOf(bytes: number, snapshot: ProcSnapshot): string {
-  return LEVEL_COLOR[memoryLevel(bytes, snapshot.warnGb ?? 2, snapshot.alertGb ?? 4)]
-}
+/** "1.2 GB", with a leading ≈ when the number is RSS and not the physical footprint. */
+export const memoryFigure = (bytes: number, snapshot: ProcSnapshot): string =>
+  `${snapshot.approximate ? '≈' : ''}${formatBytes(bytes)}`
 
-const approx = (snapshot: ProcSnapshot): string => (snapshot.approximate ? '≈' : '')
-
-const METER_COLOR = { ok: C.accent, warn: C.yellow, alert: C.red } as const
-
-const levelOf = (bytes: number, snapshot: ProcSnapshot) => memoryLevel(bytes, snapshot.warnGb ?? 2, snapshot.alertGb ?? 4)
-
-/**
- * A row of eight ticks that light up from the left as memory grows.
- * They turn yellow, then red, with the warn and alert levels. While the agent works, a wave runs through the lit ones.
- */
-function MemoryMeter({ bytes, cpu, snapshot }: { bytes: number; cpu: number; snapshot: ProcSnapshot }) {
-  const lit = meterSegments(bytes, snapshot.alertGb ?? 4)
-  const busy = cpu >= 3
-  const color = METER_COLOR[levelOf(bytes, snapshot)]
-  return (
-    <span aria-hidden style={{ display: 'flex', gap: 2, flex: 'none' }}>
-      {Array.from({ length: 8 }, (_, i) => (
-        <span
-          key={i}
-          className={i < lit && busy ? 'bf-mem-seg bf-mem-busy' : 'bf-mem-seg'}
-          style={{ width: 3, height: 11, borderRadius: 1, background: i < lit ? color : 'oklch(1 0 0 / 0.14)', '--i': i } as React.CSSProperties}
-        />
-      ))}
-    </span>
-  )
-}
-
-/** A thin bar of memory up to the alert level, with a tick at the warn level. */
-function UsageBar({ bytes, snapshot }: { bytes: number; snapshot: ProcSnapshot }) {
-  const alert = snapshot.alertGb ?? 4
-  const warn = snapshot.warnGb ?? 2
-  const share = Math.min(1, bytes / (alert * 1024 ** 3))
-  return (
-    <span aria-hidden className="bf-mem-bar">
-      <span className="bf-mem-bar-fill" style={{ width: `${Math.max(share * 100, bytes > 0 ? 3 : 0)}%`, background: METER_COLOR[levelOf(bytes, snapshot)] }} />
-      <span className="bf-mem-bar-tick" style={{ left: `${Math.min(100, (warn / alert) * 100)}%` }} />
-    </span>
-  )
-}
-
-function WarnIcon() {
-  return (
-    <svg aria-hidden width="11" height="11" viewBox="0 0 16 16" fill="none" style={{ flex: 'none', color: C.yellow }}>
-      <path d="M8 1.8 15 14H1L8 1.8Z" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" />
-      <path d="M8 6.5v3.2M8 11.6v.1" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
-    </svg>
-  )
-}
-
-const chipStyle: React.CSSProperties = {
-  display: 'flex',
-  alignItems: 'center',
-  gap: 5,
-  flex: 'none',
+const figureStyle: React.CSSProperties = {
   border: 0,
   background: 'transparent',
-  cursor: 'default',
-  padding: '3px 5px',
-  borderRadius: 6,
+  padding: 0,
+  borderRadius: 4,
   fontFamily: MONO,
-  fontSize: 10.5
+  fontSize: 11,
+  lineHeight: '16px',
+  cursor: 'default'
 }
 
-/** A worktree row's memory meter. Hover it for details; a ⚠ shows when a finished session left processes running. */
+/** A row's memory figure. Hover it for details. */
 export function MemoryChip({
   usage,
   snapshot,
+  color,
   onOpen,
   onLeave
 }: {
   usage: WorktreeUsage
   snapshot: ProcSnapshot
+  color: string
   onOpen: (anchor: HTMLElement) => void
   onLeave: () => void
 }) {
-  const label = `Agent memory ${approx(snapshot)}${formatBytes(usage.footprint)}${usage.leftoverSummary ? `. ${usage.leftoverSummary}` : ''}`
+  const label = `Agent memory ${memoryFigure(usage.footprint, snapshot)}${usage.leftoverSummary ? `. ${usage.leftoverSummary}` : ''}`
   return (
     <button
       type="button"
-      className="bf-focus bf-icon-btn bf-mem-chip"
+      className="bf-focus bf-mem-chip"
       aria-label={label}
-      style={{ ...chipStyle, padding: '0 5px' }}
+      style={{ ...figureStyle, color }}
       onMouseEnter={(e) => onOpen(e.currentTarget)}
       onMouseLeave={onLeave}
       onFocus={(e) => onOpen(e.currentTarget)}
@@ -145,76 +93,8 @@ export function MemoryChip({
         onOpen(e.currentTarget)
       }}
     >
-      {usage.leftoverCount > 0 && <WarnIcon />}
-      <MemoryMeter bytes={usage.footprint} cpu={usage.cpu} snapshot={snapshot} />
+      {memoryFigure(usage.footprint, snapshot)}
     </button>
-  )
-}
-
-/** "Agents: 5.4 GB", with the worktrees behind it one click away. */
-export function AgentsFooter({
-  snapshot,
-  onOpen,
-  onLeave
-}: {
-  snapshot: ProcSnapshot
-  onOpen: (worktree: string, anchor: HTMLElement) => void
-  onLeave: () => void
-}) {
-  const [open, setOpen] = useState(false)
-  const leftovers = snapshot.worktrees.some((w) => w.leftoverCount > 0)
-  return (
-    <div style={{ flex: 'none', padding: '4px 10px', borderTop: '1px solid oklch(1 0 0 / 0.06)' }}>
-      <button
-        type="button"
-        className="bf-focus bf-icon-btn bf-mem-chip"
-        aria-expanded={open}
-        onClick={() => setOpen(!open)}
-        title="Memory used by agent sessions and what they started"
-        style={{ ...chipStyle, cursor: 'pointer', width: '100%', padding: '5px 5px 4px', flexWrap: 'wrap', rowGap: 5, fontSize: 11 }}
-      >
-        <svg
-          aria-hidden
-          width="10"
-          height="10"
-          viewBox="0 0 16 16"
-          fill="none"
-          style={{ flex: 'none', color: C.faint, transform: open ? 'rotate(90deg)' : 'none', transition: 'transform 140ms ease' }}
-        >
-          <path d="m6 3 5 5-5 5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
-        <span style={{ flex: 1, textAlign: 'left', color: C.textMuted, fontFamily: 'inherit' }}>Agents</span>
-        {leftovers && <WarnIcon />}
-        <MemoryMeter bytes={snapshot.totalFootprint} cpu={snapshot.worktrees.reduce((n, w) => n + w.cpu, 0)} snapshot={snapshot} />
-        <span style={{ color: colorOf(snapshot.totalFootprint, snapshot) }}>
-          {approx(snapshot)}
-          {formatBytes(snapshot.totalFootprint)}
-        </span>
-        <span style={{ flexBasis: '100%', display: 'flex' }}>
-          <UsageBar bytes={snapshot.totalFootprint} snapshot={snapshot} />
-        </span>
-      </button>
-      {open &&
-        snapshot.worktrees.map((w) => (
-          <button
-            key={w.worktree}
-            type="button"
-            className="bf-focus bf-icon-btn bf-mem-chip"
-            onMouseEnter={(e) => onOpen(w.worktree, e.currentTarget)}
-            onMouseLeave={onLeave}
-            onFocus={(e) => onOpen(w.worktree, e.currentTarget)}
-            onBlur={onLeave}
-            style={{ ...chipStyle, width: '100%', paddingLeft: 20 }}
-          >
-            <span style={{ flex: 1, minWidth: 0, textAlign: 'left', color: C.faint, ...ELLIPSIS }}>{shortPath(w.worktree)}</span>
-            {w.leftoverCount > 0 && <WarnIcon />}
-            <MemoryMeter bytes={w.footprint} cpu={w.cpu} snapshot={snapshot} />
-            <span className="bf-mem-size" style={{ minWidth: 44, textAlign: 'right' }}>
-              {formatBytes(w.footprint)}
-            </span>
-          </button>
-        ))}
-    </div>
   )
 }
 
@@ -225,19 +105,19 @@ function outcome(results: Awaited<ReturnType<typeof api.proc.kill>>[]): string {
   return `Stopped ${stopped}.`
 }
 
-const row: React.CSSProperties = {
-  position: 'relative',
-  display: 'flex',
-  alignItems: 'center',
-  gap: 8,
-  padding: '3px 4px',
-  borderRadius: 5,
-  fontFamily: MONO,
-  fontSize: 11.5
+const textStyle: React.CSSProperties = { fontFamily: UI, fontSize: 13, lineHeight: '20px' }
+
+function StopGlyph() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden style={{ display: 'block' }}>
+      <path d="M4 4l6 6M10 4l-6 6" fill="none" stroke={C.textMuted} strokeWidth="1.1" strokeLinecap="round" />
+    </svg>
+  )
 }
 
 /** The biggest processes of this worktree's agents, and a way to stop what a finished session left. Short on purpose. */
 export function MemoryPopover({
+  title,
   usage,
   snapshot,
   anchor,
@@ -245,6 +125,7 @@ export function MemoryPopover({
   onEnter,
   onLeave
 }: {
+  title: string
   usage: WorktreeUsage
   snapshot: ProcSnapshot
   anchor: HTMLElement
@@ -272,7 +153,7 @@ export function MemoryPopover({
 
   const rect = anchor.getBoundingClientRect()
   const left = Math.max(8, Math.min(rect.right + 8, window.innerWidth - POPOVER_WIDTH - 8))
-  const top = Math.max(8, Math.min(rect.top - 6, window.innerHeight - 220))
+  const top = Math.max(8, Math.min(rect.top - 6, window.innerHeight - 260))
 
   const stop = async (jobs: Promise<Awaited<ReturnType<typeof api.proc.kill>>>[]): Promise<void> => {
     setBusy(true)
@@ -284,6 +165,7 @@ export function MemoryPopover({
     stop(usage.sessions.filter((s) => s.leftovers.some((p) => p.owned)).map((s) => api.proc.kill(s.sessionId)))
   const killOne = (p: AttributedProc): Promise<void> => stop([api.proc.kill(p.sessionId, p.pid)])
   const names = [...new Set(leftovers.map((p) => p.label))]
+  const plain = (color: string): React.CSSProperties => ({ ...textStyle, color, border: 0, background: 'transparent', padding: 0, cursor: 'pointer' })
 
   return createPortal(
     <div
@@ -298,85 +180,72 @@ export function MemoryPopover({
         top,
         width: POPOVER_WIDTH,
         zIndex: 200,
-        padding: '12px 12px 10px',
+        boxSizing: 'border-box',
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 12,
+        padding: 16,
         background: C.panel,
-        border: `1px solid ${C.border}`,
         borderRadius: 12,
-        boxShadow: '0 1px 0 oklch(1 0 0 / 0.05) inset, 0 4px 12px rgba(0,0,0,0.25), 0 16px 40px rgba(0,0,0,0.45)',
+        boxShadow: '0 12px 32px #00000080',
         color: C.text,
-        fontSize: 12
+        fontFamily: UI
       }}
     >
-      <div style={{ color: C.faint, marginBottom: 4, ...ELLIPSIS }}>{shortPath(usage.worktree)}</div>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 8 }}>
-        <strong style={{ fontFamily: MONO, fontSize: 15, fontWeight: 600, letterSpacing: '-0.01em', color: colorOf(usage.footprint, snapshot) }}>
-          {approx(snapshot)}
-          {formatBytes(usage.footprint)}
-        </strong>
-        <MemoryMeter bytes={usage.footprint} cpu={usage.cpu} snapshot={snapshot} />
-      </div>
-      <div style={{ display: 'flex', marginBottom: 10 }}>
-        <UsageBar bytes={usage.footprint} snapshot={snapshot} />
+      <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 12 }}>
+        <span title={usage.worktree} style={{ ...textStyle, fontWeight: 500, color: C.text, minWidth: 0, ...ELLIPSIS }}>{title}</span>
+        <span style={{ fontFamily: MONO, fontSize: 12, lineHeight: '16px', color: C.textMuted, flex: 'none' }}>{memoryFigure(usage.footprint, snapshot)}</span>
       </div>
 
-      {shown.map((p) => {
-        const protectedRoot = p.isRoot && working.has(p.sessionId)
-        const label = p.isRoot ? 'agent' : p.label
-        const share = usage.footprint > 0 ? Math.min(100, (p.footprint / usage.footprint) * 100) : 0
-        return (
-          <div key={p.pid} className="bf-mem-row" style={row}>
-            <span aria-hidden className="bf-mem-share" style={{ width: `${share}%` }} />
-            <span
-              aria-hidden
-              style={{ width: 5, height: 5, borderRadius: '50%', flex: 'none', background: p.isRoot ? C.purpleSoft : C.fainter }}
-            />
-            <span style={{ flex: 1, minWidth: 0, ...ELLIPSIS }} title={label}>
-              {label}
-              {(ports[p.pid] ?? []).map((n) => (
-                <span key={n} className="bf-mem-port">
-                  :{n}
-                </span>
-              ))}
-              {p.via === 'cwd' && !p.owned && <span style={{ color: C.faint }}> folder</span>}
-            </span>
-            <span style={{ color: C.textMuted }}>{formatBytes(p.footprint)}</span>
-            <button
-              type="button"
-              className="bf-focus bf-icon-btn bf-mem-stop"
-              disabled={busy || protectedRoot}
-              title={protectedRoot ? 'The agent is working' : `Stop ${label}`}
-              aria-label={`Stop ${label} ${p.pid}`}
-              onClick={() => void killOne(p)}
-              style={{ ...chipStyle, padding: 0, width: 16, justifyContent: 'center', cursor: 'pointer', color: C.faint, opacity: protectedRoot ? 0.3 : undefined }}
-            >
-              ×
-            </button>
-          </div>
-        )
-      })}
-      {procs.length > shown.length && <div style={{ color: C.faint, padding: '3px 0 0 13px' }}>+{procs.length - shown.length} more</div>}
+      <div style={{ display: 'flex', flexDirection: 'column' }}>
+        {shown.map((p, index) => {
+          const protectedRoot = p.isRoot && working.has(p.sessionId)
+          const label = p.isRoot ? 'agent' : p.label
+          return (
+            <div key={p.pid} style={{ display: 'flex', alignItems: 'center', gap: 12, height: 32, borderTop: index ? `1px solid ${C.hair}` : 'none' }}>
+              <span title={label} style={{ ...textStyle, flex: 1, minWidth: 0, color: p.isRoot ? C.text : C.textMuted, ...ELLIPSIS }}>
+                {label}
+                {(ports[p.pid] ?? []).map((n) => (
+                  <span key={n} style={{ color: C.faint, fontFamily: MONO, fontSize: 11 }}>{` :${n}`}</span>
+                ))}
+                {p.via === 'cwd' && !p.owned && <span style={{ color: C.faint }}> folder</span>}
+              </span>
+              <span style={{ fontFamily: MONO, fontSize: 11, lineHeight: '16px', color: C.textMuted }}>{formatBytes(p.footprint)}</span>
+              <button
+                type="button"
+                className="bf-focus bf-icon-btn"
+                disabled={busy || protectedRoot}
+                title={protectedRoot ? 'The agent is working' : `Stop ${label}`}
+                aria-label={`Stop ${label} ${p.pid}`}
+                onClick={() => void killOne(p)}
+                style={{ width: 20, height: 20, flex: 'none', display: 'grid', placeItems: 'center', border: 0, borderRadius: 5, background: 'transparent', padding: 0, cursor: 'pointer', opacity: protectedRoot ? 0.3 : 1 }}
+              >
+                <StopGlyph />
+              </button>
+            </div>
+          )
+        })}
+        {procs.length > shown.length && <div style={{ fontSize: 12, lineHeight: '16px', color: C.faint, paddingTop: 4 }}>+{procs.length - shown.length} more</div>}
+      </div>
 
       {(!!leftovers.length || note || busy) && (
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 8, paddingTop: 8, borderTop: `1px solid ${C.hair}` }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, paddingTop: 12, borderTop: `1px solid ${C.hair}` }}>
           {busy || note ? (
-            <span style={{ flex: 1, color: C.textSoft }}>{busy ? 'Stopping…' : note}</span>
+            <span style={{ ...textStyle, color: C.textMuted }}>{busy ? 'Stopping…' : note}</span>
           ) : confirm ? (
             <>
-              <span style={{ flex: 1, minWidth: 0, ...ELLIPSIS }} title={names.join(', ')}>
+              <span style={{ ...textStyle, flex: 1, minWidth: 0, color: C.text, ...ELLIPSIS }} title={names.join(', ')}>
                 Stop {names.slice(0, 2).join(', ')}
                 {names.length > 2 ? '…' : ''}?
               </span>
-              <button type="button" className="bf-focus" onClick={() => setConfirm(false)} style={{ ...actionStyle(C.textMuted), border: 0, background: 'transparent' }}>
-                No
-              </button>
-              <button type="button" className="bf-focus" onClick={() => void killLeftovers()} style={{ ...actionStyle(C.app), border: 0, background: C.yellow, fontWeight: 600 }}>
-                Stop
-              </button>
+              <button type="button" className="bf-focus" onClick={() => setConfirm(false)} style={plain(C.textMuted)}>No</button>
+              <button type="button" className="bf-focus" onClick={() => void killLeftovers()} style={{ ...plain(C.text), fontWeight: 500 }}>Stop</button>
             </>
           ) : (
-            <button type="button" className="bf-focus" onClick={() => setConfirm(true)} style={{ ...actionStyle(C.yellow), flex: 1, borderRadius: 8, padding: '6px 12px' }}>
-              Stop leftovers
-            </button>
+            <>
+              <span style={{ ...textStyle, fontWeight: 300, color: C.yellow }}>{leftovers.length} left running from an earlier run</span>
+              <button type="button" className="bf-focus" onClick={() => setConfirm(true)} style={{ ...plain(C.text), fontWeight: 500 }}>Stop</button>
+            </>
           )}
         </div>
       )}
@@ -401,16 +270,4 @@ function useSessionPorts(usage: WorktreeUsage): Record<number, number[]> {
     }
   }, [sessionKey, pidKey])
   return ports
-}
-
-function actionStyle(color: string): React.CSSProperties {
-  return {
-    border: `1px solid color-mix(in oklch, ${color} 45%, transparent)`,
-    background: `color-mix(in oklch, ${color} 14%, transparent)`,
-    color,
-    borderRadius: 999,
-    padding: '4px 12px',
-    fontSize: 11.5,
-    cursor: 'pointer'
-  }
 }

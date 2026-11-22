@@ -1,8 +1,8 @@
 :root {
-  --bf-accent: #D6F23A;
-  --bf-accent-ink: #1B1D13;
+  --bf-accent: #CFB8FF;
+  --bf-accent-ink: #1E1830;
   --bf-text-soft: #D8D8D3;
-  --bf-accent-hover: #E3F86C;
+  --bf-accent-hover: #E0D0FF;
   --bf-text-muted: #A1A19A;
   --bf-text-faint: #777772;
   --bf-text: #F0F0EC;
@@ -25,6 +25,7 @@ body,
   background: var(--bf-bg);
   overflow: hidden;
   font-family:
+    'Atkinson Hyperlegible Next',
     -apple-system,
     BlinkMacSystemFont,
     'SF Pro Text',
@@ -40,7 +41,7 @@ a {
   text-decoration: none;
 }
 a:hover {
-  color: #EDF99E;
+  color: #EBDFFF;
 }
 
 input,
@@ -168,7 +169,7 @@ button:disabled {
   background: transparent;
 }
 ::selection {
-  background: rgba(214, 242, 58, 0.35);
+  background: rgba(207, 184, 255, 0.35);
 }
 
 /*
@@ -629,15 +630,6 @@ button:disabled {
   height: auto;
 }
 
-/* Row actions stay out of sight until the row is hovered or holds focus. */
-.bf-reveal {
-  opacity: 0;
-}
-.bf-reveal-host:hover .bf-reveal,
-.bf-reveal-host:focus-within .bf-reveal {
-  opacity: 1;
-}
-
 /* Source Control: link-style actions, AI draft buttons and file rows. */
 .bf-link-btn:hover:not(:disabled) {
   color: oklch(0.94 0.006 95) !important;
@@ -652,12 +644,8 @@ button:disabled {
 }
 
 /* Projects panel rows: hover tint, per the Pipelines Sidebar design. */
-.bf-proj-row:hover,
 .bf-pipe-row:hover {
   background: oklch(1 0 0 / 0.04);
-}
-.bf-reveal:focus-visible {
-  opacity: 1;
 }
 
 /* Empty chat: quip and starter pills. */
@@ -669,56 +657,26 @@ button:disabled {
   color: oklch(0.94 0.006 95) !important;
 }
 
-/* Agent memory meter: a soft wave through the lit squares while the agent is busy. */
-@keyframes bfmem {
-  0%, 100% { opacity: 1; filter: brightness(1); }
-  50% { opacity: 0.3; filter: brightness(0.8); }
+/* Sidebar rows: hover wash, and actions that appear on hover, focus or selection. */
+.bf-rail-actions {
+  display: none;
 }
-.bf-mem-seg {
-  transition: background 240ms ease;
+.bf-rail-row:hover .bf-rail-actions,
+.bf-rail-row:focus-within .bf-rail-actions,
+.bf-rail-row[data-selected='true'] .bf-rail-actions {
+  display: flex;
 }
-.bf-mem-busy {
-  animation: bfmem 1.2s ease-in-out infinite;
-  animation-delay: calc(var(--i) * 110ms);
+.bf-rail-row[data-selected='false']:hover {
+  background: #F0F0EC0F;
+}
+.bf-rail-row:hover .bf-rail-name {
+  color: #F0F0EC !important;
 }
 
-/* Chip: the size shows quietly and brightens on hover. */
-.bf-mem-chip {
-  transition: background 120ms ease;
-}
+/* Memory figure brightens on hover. */
 .bf-mem-chip:hover,
 .bf-mem-chip:focus-visible {
-  background: oklch(1 0 0 / 0.06) !important;
-}
-.bf-mem-size {
-  color: oklch(0.56 0.006 95);
-  transition: color 120ms ease;
-}
-.bf-mem-chip:hover .bf-mem-size,
-.bf-mem-chip:focus-visible .bf-mem-size {
-  color: oklch(0.8 0.006 95);
-}
-
-/* Usage bar: fill up to the alert level, tick at the warn level. */
-.bf-mem-bar {
-  position: relative;
-  flex: 1;
-  height: 3px;
-  border-radius: 2px;
-  background: oklch(1 0 0 / 0.08);
-}
-.bf-mem-bar-fill {
-  position: absolute;
-  inset: 0 auto 0 0;
-  border-radius: 2px;
-  transition: width 320ms ease, background 240ms ease;
-}
-.bf-mem-bar-tick {
-  position: absolute;
-  top: -1px;
-  bottom: -1px;
-  width: 1px;
-  background: oklch(1 0 0 / 0.35);
+  color: #F0F0EC !important;
 }
 
 /* Popover. */
@@ -729,38 +687,6 @@ button:disabled {
 .bf-mem-pop {
   animation: bfpop 120ms ease-out;
 }
-.bf-mem-row:hover {
-  background: oklch(1 0 0 / 0.04);
-}
-.bf-mem-share {
-  position: absolute;
-  inset: 0 auto 0 0;
-  border-radius: 5px;
-  background: oklch(1 0 0 / 0.05);
-  pointer-events: none;
-}
-.bf-mem-port {
-  margin-left: 6px;
-  padding: 0 5px;
-  border-radius: 4px;
-  background: oklch(1 0 0 / 0.07);
-  color: oklch(0.7 0.006 95);
-  font-size: 10.5px;
-}
-.bf-mem-stop {
-  opacity: 0;
-  transition: opacity 120ms ease, color 120ms ease;
-}
-.bf-mem-row:hover .bf-mem-stop,
-.bf-mem-stop:focus-visible {
-  opacity: 1;
-}
-.bf-mem-stop:hover:not(:disabled) {
-  color: oklch(0.69 0.2 25) !important;
-}
 @media (prefers-reduced-motion: reduce) {
-  .bf-mem-busy,
   .bf-mem-pop { animation: none; }
-  .bf-mem-seg,
-  .bf-mem-bar-fill { transition: none; }
 }

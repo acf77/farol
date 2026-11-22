@@ -23,6 +23,7 @@ import type { SpendKeyStatus, SpendProvider, SpendReport } from './spend'
 import type { Todo } from './todos'
 import type { CustomPrompt, CustomPromptSet } from './custom-prompts'
 import type { ProcSnapshot } from './proc'
+import type { BrowserBounds, BrowserEvent, BrowserState } from './browser'
 
 export type { AgentQuestion, AgentSkill, ProviderUsage }
 
@@ -877,6 +878,21 @@ export interface FarolApi {
   }
   ui: {
     onSettings(cb: () => void): () => void
+  }
+  /** The Browser panel. A checkout's page is a native view that the main process places over `bounds`. */
+  browser: {
+    /** Shows the checkout's page at `bounds` (window CSS pixels), starting it on first use. */
+    show(checkout: string, bounds: BrowserBounds): Promise<BrowserState | null>
+    hide(checkout: string): Promise<void>
+    /** Opens an http(s) address; false when it is not one. */
+    navigate(checkout: string, input: string): Promise<boolean>
+    back(checkout: string): Promise<void>
+    forward(checkout: string): Promise<void>
+    reload(checkout: string): Promise<void>
+    /** Closes the checkout's page. */
+    dispose(checkout: string): Promise<void>
+    onState(cb: (event: BrowserEvent) => void): () => void
+    onOpen(cb: (url: string) => void): () => void
   }
   feedback: {
     /** Opens a GitHub issue form in the browser with this build's version filled in; false if the browser did not open. */

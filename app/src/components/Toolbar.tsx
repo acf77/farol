@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { Project } from '@shared/types'
-import { C } from '../theme'
+import { C, MONO } from '../theme'
 import type { View } from '../types'
 import { SURFACES, SURFACE_LABEL, type Surface } from '../workspace-layout'
 import { REMOTE_ENABLED } from '@shared/features'
@@ -27,12 +27,11 @@ interface Props {
   updateVersion: string | null
   onInstallUpdate: () => void
   onOpenSettings: () => void
+  onOpenCommands: () => void
 }
 
 const drag = { WebkitAppRegion: 'drag' } as React.CSSProperties
 const noDrag = { WebkitAppRegion: 'no-drag' } as React.CSSProperties
-
-const SOFT = 'oklch(1 0 0 / 0.06)'
 
 const menuItem: React.CSSProperties = {
   display: 'block',
@@ -47,10 +46,11 @@ const VIEWS: { key: View; label: string; shortcut: string }[] = [
   { key: 'chat', label: 'Chat', shortcut: '⌘1' },
   { key: 'code', label: 'Code', shortcut: '⌘2' },
   { key: 'terminal', label: 'Terminal', shortcut: '⌘3' },
-  { key: 'split', label: 'Split', shortcut: '⌘4' }
+  { key: 'browser', label: 'Browser', shortcut: '⌘4' },
+  { key: 'split', label: 'Split', shortcut: '⌘5' }
 ]
 
-/** The two-pane glyph the design uses on the Split segment and the split menu trigger. */
+/** The two-pane glyph the design uses on the split menu trigger. */
 function SplitGlyph({ size }: { size: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden>
@@ -157,11 +157,12 @@ export default function Toolbar({
   chatState,
   updateVersion,
   onInstallUpdate,
-  onOpenSettings
+  onOpenSettings,
+  onOpenCommands
 }: Props) {
   const [splitOpen, setSplitOpen] = useState(false)
 
-  /** ⌘1–⌘4 jump between the views, as the segment tooltips promise. */
+  /** ⌘1–⌘5 jump between the views, as the segment tooltips promise. */
   useEffect(() => {
     if (!project) return
     const onKey = (e: KeyboardEvent): void => {
@@ -203,10 +204,9 @@ export default function Toolbar({
         display: 'grid',
         gridTemplateColumns: 'minmax(0, 1fr) auto minmax(0, 1fr)',
         alignItems: 'center',
-        padding: '0 12px 0 18px',
+        padding: '0 24px',
         columnGap: 18,
         zIndex: 30,
-        borderBottom: `1px solid ${C.hair}`,
         background: C.app
       }}
     >
@@ -216,7 +216,7 @@ export default function Toolbar({
         <div
           role="radiogroup"
           aria-label="View"
-          style={{ display: 'flex', padding: 2, borderRadius: 9, background: 'oklch(0.21 0.005 95)', border: `1px solid ${SOFT}` }}
+          style={{ display: 'flex', gap: 4 }}
         >
           {VIEWS.map((v) => {
             const on = view === v.key
@@ -242,16 +242,15 @@ export default function Toolbar({
                   display: 'flex',
                   alignItems: 'center',
                   gap: 6,
-                  padding: '5px 14px',
-                  borderRadius: 7,
-                  fontSize: 12.5,
-                  fontWeight: 500,
+                  padding: '5px 12px',
+                  borderRadius: 6,
+                  fontSize: 13,
+                  fontWeight: on ? 500 : 400,
                   cursor: 'pointer',
-                  background: on ? 'oklch(0.31 0.006 95)' : 'transparent',
-                  color: on ? C.text : C.textMuted
+                  background: 'transparent',
+                  color: on ? C.text : C.faint
                 }}
               >
-                {v.key === 'split' && <SplitGlyph size={12} />}
                 <span>{v.label}</span>
                 {v.key === 'chat' && chatState === 'busy' && <ActivityDot active title="Agent working" />}
                 {v.key === 'chat' && chatState === 'asking' && (
@@ -328,6 +327,30 @@ export default function Toolbar({
             Update
           </button>
         )}
+
+        <button
+          type="button"
+          className="bf-focus bf-icon-btn"
+          onClick={onOpenCommands}
+          title="Commands (⌘K)"
+          style={{
+            ...noDrag,
+            display: 'flex',
+            alignItems: 'center',
+            gap: 8,
+            height: 28,
+            padding: '0 8px',
+            border: 'none',
+            borderRadius: 6,
+            background: 'transparent',
+            color: C.textMuted,
+            fontSize: 13,
+            cursor: 'pointer'
+          }}
+        >
+          <span>Commands</span>
+          <span style={{ fontFamily: MONO, fontSize: 12 }}>⌘K</span>
+        </button>
 
         <button
           type="button"

@@ -22,6 +22,12 @@ describe('workspace layout', () => {
     expect(viewOf(splitFocused(chat, 'col', 'code').root)).toBeNull()
   })
 
+  it('shows the browser alone, and beside chat when a link opens', () => {
+    const browser = showView(defaultLayout(), 'browser')
+    expect(viewOf(browser.root)).toBe('browser')
+    expect(surfacesOf(revealSurface(defaultLayout(), 'browser').root).sort()).toEqual(['browser', 'chat'])
+  })
+
   it('keeps a dragged preset highlighted', () => {
     const split = showView(defaultLayout(), 'split')
     expect(viewOf(resizeSplit(split, 'w1', 70).root)).toBe('split')

@@ -8,7 +8,6 @@ export interface WorkspaceKeyCtx {
   editor: EditorState | null
   paletteOpen: boolean
   settingsOpen: boolean
-  gitOpen: boolean
   setSettingsOpen: Dispatch<SetStateAction<boolean>>
   activeTab: string
   active: Tab | undefined
@@ -31,7 +30,7 @@ export interface WorkspaceKeyCtx {
 
 /** A modal dialog is open (or the workspace is hidden): shortcuts stay with it. */
 function dialogOwnsKeys(ctx: WorkspaceKeyCtx): boolean {
-  return !ctx.visible || ctx.newTabOpen || !!ctx.editor || ctx.paletteOpen || ctx.settingsOpen || ctx.gitOpen
+  return !ctx.visible || ctx.newTabOpen || !!ctx.editor || ctx.paletteOpen || ctx.settingsOpen
 }
 
 function hasModKey(e: KeyboardEvent): boolean {

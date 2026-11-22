@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react'
-import { createPortal } from 'react-dom'
 import { aiSelectionLabel, normalizeModel } from '@shared/ai'
 import {
   activeHooks,
@@ -28,8 +27,8 @@ import { useGitPanel, type GitAction, type GitLogEntry, type MergedPr } from '..
 import { remoteAccount } from '../remote-account'
 import { C, MONO, UI, ELLIPSIS } from '../theme'
 import { BranchDropdown, Button } from './controls'
-import { Field, HAIR, Seg, SettingsGroup, SparkIcon, fieldBox } from './editor-ui'
-import { BranchIcon, CheckIcon, ChevronsUpDown, RefreshIcon, Spinner } from './icons'
+import { Field, HAIR, SettingsGroup, SparkIcon, fieldBox } from './editor-ui'
+import { CheckIcon, ChevronsUpDown, RefreshIcon, Spinner } from './icons'
 
 interface Props extends ReturnType<typeof useGitPanel> {
   branch: string
@@ -59,36 +58,6 @@ function useEscapeClose(open: boolean, onClose: () => void): void {
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [open, onClose])
-}
-
-const FOCUSABLE = 'a[href], button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), [tabindex]:not([tabindex="-1"])'
-
-function useFocusTrap(open: boolean, dialogRef: RefObject<HTMLDivElement | null>): void {
-  useEffect(() => {
-    if (!open) return
-    const dialog = dialogRef.current
-    if (!dialog) return
-    const focusable = (): HTMLElement[] => [...dialog.querySelectorAll<HTMLElement>(FOCUSABLE)]
-    const onKey = (event: KeyboardEvent): void => {
-      if (event.key !== 'Tab') return
-      const items = focusable()
-      const first = items[0]
-      const last = items.at(-1)
-      if (!first || !last) {
-        event.preventDefault()
-        dialog.focus()
-        return
-      }
-      const inside = dialog.contains(document.activeElement)
-      if ((!event.shiftKey && (!inside || document.activeElement === last)) || (event.shiftKey && (!inside || document.activeElement === first))) {
-        event.preventDefault()
-        const target = event.shiftKey ? last : first
-        target.focus()
-      }
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [dialogRef, open])
 }
 
 const HOLD_MS = 2500
@@ -197,18 +166,17 @@ function HoldButton({
   )
 }
 
-const BG = 'oklch(0.17 0.006 95)'
-const CARD_BORDER = 'oklch(1 0 0 / 0.08)'
-const SOFT_BORDER = 'oklch(1 0 0 / 0.06)'
+const CARD_BORDER = 'rgba(240, 240, 236, 0.08)'
+const SOFT_BORDER = 'rgba(240, 240, 236, 0.08)'
+const BG = C.app
 const WELL = 'oklch(0.15 0.004 95)'
-const AI_FILL = 'oklch(0.73 0.16 300 / 0.12)'
+const AI_FILL = 'rgba(207, 184, 255, 0.12)'
 const BLOCKS = 'oklch(0.82 0.12 80)'
 
 const sectionLabel: CSSProperties = {
   color: C.faint,
   fontSize: 11,
-  fontWeight: 600,
-  letterSpacing: '0.06em',
+  letterSpacing: '0.08em',
   textTransform: 'uppercase'
 }
 
@@ -979,6 +947,7 @@ function LogTab({ log }: { log: GitLogEntry[] }) {
 }
 
 const TABS = [
+  { value: 'changes', label: 'Changes' },
   { value: 'pr', label: 'Pull request' },
   { value: 'hooks', label: 'Hooks' },
   { value: 'log', label: 'Log' }
@@ -1022,12 +991,10 @@ export default function GitPane({
   onClose,
   anchorRef
 }: Props) {
-  const dialogRef = useRef<HTMLDivElement>(null)
   const [prBase, setPrBase] = useState<string | null>(null)
   const [mergeStrategy, setMergeStrategy] = useState<MergeStrategy | ''>('squash')
-  const [tab, setTab] = useState<Tab>('pr')
+  const [tab, setTab] = useState<Tab>('changes')
   useEscapeClose(open, onClose)
-  useFocusTrap(open, dialogRef)
   const aiModel = normalizeModel(model)
 
   useEffect(() => {
@@ -1058,34 +1025,24 @@ export default function GitPane({
   const pushReason = status ? pushBlockReason(status) : 'Reading remote status…'
   const ahead = status?.ahead ?? 0
 
-  return createPortal(
-    <div
-      ref={dialogRef}
-      role="dialog"
-      aria-modal="true"
+  return (
+    <aside
+      role="complementary"
       aria-label="Source Control"
-      tabIndex={-1}
-      style={{ position: 'fixed', inset: 0, zIndex: 90, display: 'flex', flexDirection: 'column', background: BG, color: C.text, fontFamily: UI, fontSize: 13, overflow: 'hidden' }}
+      style={{ width: 360, flex: 'none', alignSelf: 'stretch', minHeight: 0, display: 'flex', flexDirection: 'column', background: C.app, color: C.text, fontFamily: UI, fontSize: 13, overflow: 'hidden', borderLeft: `1px solid ${HAIR}` }}
     >
-      <header style={{ height: 52, flex: 'none', display: 'flex', alignItems: 'center', gap: 18, padding: '0 16px 0 18px', borderBottom: `1px solid ${HAIR}` }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
-          <span style={{ fontWeight: 600 }}>Source Control</span>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0, padding: '4px 9px', borderRadius: 7, background: C.sidebar, border: `1px solid ${HAIR}`, fontFamily: MONO, fontSize: 11.5 }}>
-            <BranchIcon size={11} color={C.textMuted} />
-            <span title={branch} style={{ maxWidth: 240, ...ELLIPSIS }}>{branch}</span>
-            {base && (
-              <>
-                <span style={{ color: C.fainter }}>→</span>
-                <span title={base} style={{ maxWidth: 160, color: C.textMuted, ...ELLIPSIS }}>{base}</span>
-              </>
-            )}
-          </div>
+      <header style={{ flex: 'none', display: 'flex', alignItems: 'center', gap: 8, padding: '16px 12px 0 16px' }}>
+        <div style={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', gap: 7, fontFamily: MONO, fontSize: 12 }}>
+          <span title={branch} style={{ minWidth: 0, ...ELLIPSIS }}>{branch}</span>
+          {base && (
+            <>
+              <span style={{ color: C.faint }}>→</span>
+              <span title={base} style={{ minWidth: 0, color: C.faint, ...ELLIPSIS }}>{base}</span>
+            </>
+          )}
         </div>
-        <span style={{ flex: 1 }} />
         {loading && <span style={{ fontSize: 12, color: C.faint }}>Updating…</span>}
-        {status && (
-          <span style={{ fontSize: 12, color: C.faint }}>{ahead ? `${ahead} ahead of origin` : 'Up to date'}</span>
-        )}
+        {status && <span style={{ flex: 'none', fontSize: 12, color: C.textMuted }}>{ahead ? `${ahead} ahead` : 'Up to date'}</span>}
         <button
           type="button"
           className="bf-focus bf-icon-btn"
@@ -1093,24 +1050,45 @@ export default function GitPane({
           onClick={refresh}
           title={refreshError ?? 'Refresh status and GitHub checks'}
           aria-label="Refresh"
-          style={{ width: 28, height: 28, border: 'none', borderRadius: 7, display: 'grid', placeItems: 'center', background: 'transparent', color: C.textMuted, cursor: loading ? 'default' : 'pointer' }}
+          style={{ width: 26, height: 26, flex: 'none', border: 'none', borderRadius: 7, display: 'grid', placeItems: 'center', background: 'transparent', color: C.textMuted, cursor: loading ? 'default' : 'pointer' }}
         >
           <RefreshIcon size={13} />
         </button>
         <button
           type="button"
-          className="bf-focus bf-hover-fill"
+          className="bf-focus bf-icon-btn"
           autoFocus
           onClick={onClose}
-          style={{ padding: '6px 14px', borderRadius: 7, background: C.panel, border: `1px solid ${SOFT_BORDER}`, color: C.text, font: 'inherit', fontSize: 12.5, fontWeight: 500, cursor: 'pointer' }}
+          title="Close Source Control"
+          aria-label="Close Source Control"
+          style={{ width: 26, height: 26, flex: 'none', border: 'none', borderRadius: 7, background: 'transparent', color: C.textMuted, fontSize: 15, lineHeight: 1, cursor: 'pointer' }}
         >
-          Done
+          ×
         </button>
       </header>
 
-      <div style={{ flex: 1, minHeight: 0, display: 'flex' }}>
-        <main style={{ flex: 1, minWidth: 0, overflow: 'auto' }}>
-          <div style={{ maxWidth: 700, margin: '0 auto', padding: '36px 32px 64px', display: 'flex', flexDirection: 'column', gap: 32 }}>
+      <div role="tablist" aria-label="Source Control panel" style={{ flex: 'none', display: 'flex', gap: 4, padding: '12px 12px 0', borderBottom: `1px solid ${HAIR}` }}>
+        {TABS.map((t) => {
+          const on = t.value === tab
+          return (
+            <button
+              key={t.value}
+              type="button"
+              role="tab"
+              aria-selected={on}
+              className="bf-focus"
+              onClick={() => setTab(t.value)}
+              style={{ padding: '6px 6px 9px', border: 'none', borderBottom: `1px solid ${on ? C.text : 'transparent'}`, marginBottom: -1, background: 'transparent', font: 'inherit', fontSize: 13, fontWeight: on ? 500 : 400, color: on ? C.text : C.faint, cursor: 'pointer' }}
+            >
+              {t.label}
+            </button>
+          )
+        })}
+      </div>
+
+      <div role="tabpanel" style={{ flex: 1, minHeight: 0, minWidth: 0, overflowX: 'hidden', overflowY: 'auto', padding: '20px 16px 24px' }}>
+        {tab === 'changes' && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 28 }}>
             <ChangesSection status={status} selectedFiles={selectedFiles} onSelected={setFileSelected} onSelectAll={selectAllFiles} />
             <CommitSection
               provider={provider}
@@ -1128,47 +1106,38 @@ export default function GitPane({
             />
             <HistorySection commits={commits} unpushed={ahead} />
           </div>
-        </main>
-
-        <aside style={{ width: 360, flex: 'none', display: 'flex', flexDirection: 'column', background: C.sidebar, borderLeft: `1px solid ${HAIR}` }}>
-          <div style={{ flex: 'none', padding: '14px 16px 0' }}>
-            <Seg label="Source Control panel" options={TABS} value={tab} onChange={setTab} />
-          </div>
-          <div style={{ flex: 1, minHeight: 0, minWidth: 0, overflowX: 'hidden', overflowY: 'auto', padding: '20px 16px 24px' }}>
-            {tab === 'pr' && (
-              <PullRequestTab
-                branch={branch}
-                status={baseStatus}
-                github={github}
-                gitAction={gitAction}
-                baseOptions={baseOptions}
-                base={base}
-                prDraft={prDraft}
-                mergedPr={mergedPr}
-                onNewPr={dismissMergedPr}
-                provider={provider}
-                model={aiModel}
-                mergeStrategy={mergeStrategy}
-                onBase={setPrBase}
-                onPrTitle={setPrTitle}
-                onPrDescription={setPrDescription}
-                onPreparePr={(nextBase) => void preparePr(nextBase, provider, aiModel)}
-                onMergeStrategy={setMergeStrategy}
-                onFixConflicts={resolveConflicts}
-                onCreatePr={createPr}
-                onMergePr={(strategy, pr) => {
-                  void mergePr(strategy, pr)
-                  setMergeStrategy('squash')
-                }}
-                onSignIn={() => void remoteAccount.signIn().then(() => refresh())}
-              />
-            )}
-            {tab === 'hooks' && <HooksTab hooks={hooks} />}
-            {tab === 'log' && <LogTab log={log} />}
-          </div>
-        </aside>
+        )}
+        {tab === 'pr' && (
+          <PullRequestTab
+            branch={branch}
+            status={baseStatus}
+            github={github}
+            gitAction={gitAction}
+            baseOptions={baseOptions}
+            base={base}
+            prDraft={prDraft}
+            mergedPr={mergedPr}
+            onNewPr={dismissMergedPr}
+            provider={provider}
+            model={aiModel}
+            mergeStrategy={mergeStrategy}
+            onBase={setPrBase}
+            onPrTitle={setPrTitle}
+            onPrDescription={setPrDescription}
+            onPreparePr={(nextBase) => void preparePr(nextBase, provider, aiModel)}
+            onMergeStrategy={setMergeStrategy}
+            onFixConflicts={resolveConflicts}
+            onCreatePr={createPr}
+            onMergePr={(strategy, pr) => {
+              void mergePr(strategy, pr)
+              setMergeStrategy('squash')
+            }}
+            onSignIn={() => void remoteAccount.signIn().then(() => refresh())}
+          />
+        )}
+        {tab === 'hooks' && <HooksTab hooks={hooks} />}
+        {tab === 'log' && <LogTab log={log} />}
       </div>
-    </div>,
-    document.body
+    </aside>
   )
 }

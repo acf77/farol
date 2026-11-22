@@ -532,7 +532,7 @@ function QuestionOptionButton({
         padding: '8px 10px',
         border: selected ? `1px solid ${C.accent}` : `1px solid ${C.border}`,
         borderRadius: 8,
-        background: selected ? 'rgba(214, 242, 58,0.12)' : 'transparent',
+        background: selected ? 'rgba(207, 184, 255, 0.12)' : 'transparent',
         color: C.textSoft,
         cursor: locked ? 'default' : 'pointer',
         textAlign: 'left',

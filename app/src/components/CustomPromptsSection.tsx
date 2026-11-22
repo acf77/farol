@@ -36,7 +36,7 @@ const field: React.CSSProperties = {
 const EYEBROW: React.CSSProperties = {
   fontSize: 11,
   fontWeight: 600,
-  letterSpacing: '.06em',
+  letterSpacing: '.08em',
   textTransform: 'uppercase',
   color: C.faint
 }

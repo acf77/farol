@@ -1,31 +1,32 @@
 /** Palette sampled from Farol's charcoal desktop references. */
 
 export const C = {
-  /** App shell and chat canvas (Pipelines Sidebar design). */
-  app: 'oklch(0.17 0.006 95)',
-  /** Hairline between flat panes. */
-  hair: 'oklch(1 0 0 / 0.07)',
-  sidebar: 'oklch(0.23 0.005 95)',
-  panel: 'oklch(0.28 0.006 95)',
+  /** App shell and chat canvas (Paper token --color-ground). */
+  app: '#181817',
+  /** Hairline between flat panes (--color-hairline). */
+  hair: '#F0F0EC14',
+  /** Raised surface (--color-raised). */
+  sidebar: '#232322',
+  panel: '#2D2D2B',
 
-  border: 'oklch(0.36 0.006 95)',
+  border: '#3E3E3A',
 
-  text: 'oklch(0.94 0.006 95)',
-  textSoft: 'oklch(0.87 0.006 95)',
-  textMuted: 'oklch(0.7 0.006 95)',
-  faint: 'oklch(0.56 0.006 95)',
-  fainter: 'oklch(0.43 0.006 95)',
+  text: '#F0F0EC',
+  textSoft: '#D8D8D3',
+  textMuted: '#A1A19A',
+  faint: '#777772',
+  fainter: '#595956',
 
-  textRow: 'oklch(0.8 0.006 95)',
+  textRow: '#C4C4BE',
 
-  /** Signal lime: selection, primary action, and keyboard focus. */
-  accent: 'oklch(0.91 0.19 115)',
-  accentInk: 'oklch(0.18 0.025 115)',
-  green: 'oklch(0.78 0.09 160)',
-  red: 'oklch(0.69 0.2 25)',
-  /** Lavender identifies agent and model work. */
-  purpleSoft: 'oklch(0.84 0.1 300)',
-  yellow: 'oklch(0.84 0.17 85)',
+  /** Violet: selection, primary action, running state, and keyboard focus. */
+  accent: '#CFB8FF',
+  accentInk: '#1E1830',
+  green: '#87C9AE',
+  red: '#FF625A',
+  /** Violet identifies agent and model work. */
+  purpleSoft: '#CFB8FF',
+  yellow: '#FFBE2E',
   yellowDim: 'oklch(0.48 0.1 85)'
 } as const
 
@@ -34,7 +35,7 @@ export const LINE = {
   def: '#F0F0EC',
   dim: '#A1A19A',
   cmd: '#F7F7F2',
-  head: '#D6F23A',
+  head: '#CFB8FF',
   step: '#F0F0EC',
   ok: '#87C9AE',
   err: '#FF625A',
@@ -65,9 +66,10 @@ export const ELLIPSIS: React.CSSProperties = {
   whiteSpace: 'nowrap'
 }
 
-export const MONO = 'ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, Consolas, monospace'
+export const MONO =
+  '"Atkinson Hyperlegible Mono", ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, Consolas, monospace'
 export const UI =
-  '-apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif'
+  '"Atkinson Hyperlegible Next", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif'
 
 export function seg(kind: LineKind) {
   return {

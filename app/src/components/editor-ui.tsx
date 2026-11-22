@@ -109,7 +109,7 @@ export function SettingsGroup({ title, children }: { title: string; children: Re
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
       {title ? (
-        <span style={{ fontSize: 11, fontWeight: 600, letterSpacing: '.06em', color: C.faint, marginBottom: 6 }}>{title}</span>
+        <span style={{ fontSize: 11, fontWeight: 600, letterSpacing: '.08em', color: C.faint, marginBottom: 6 }}>{title}</span>
       ) : null}
       <div style={{ borderRadius: 9, background: C.app, border: '1px solid oklch(1 0 0 / 0.06)' }}>{children}</div>
     </div>

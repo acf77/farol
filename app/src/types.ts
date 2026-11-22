@@ -174,7 +174,7 @@ export interface RunState {
 export type RunsByBranch = Record<string, Record<string, RunState>>
 
 /** The toolbar's layout presets. `split` is chat beside terminal — not a split within a terminal tab. */
-export type View = 'chat' | 'code' | 'terminal' | 'split'
+export type View = 'chat' | 'code' | 'terminal' | 'browser' | 'split'
 
 /** One line in the pipelines rail's live log block. */
 export interface DetailLog {

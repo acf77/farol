@@ -37,7 +37,6 @@ interface Props {
 }
 
 const PIPELINE_PANEL_WIDTH = 320
-const SOFT = 'oklch(1 0 0 / 0.06)'
 const FAIL_TEXT = 'oklch(0.72 0.17 25)'
 
 type PipelineStatus = 'idle' | 'running' | 'pass' | 'fail' | 'cancelled'
@@ -46,9 +45,10 @@ function statusOf(run: RunState | undefined): PipelineStatus {
   return run?.status ?? 'idle'
 }
 
-/** The design's status swatch: lime run-ring, red, hollow or muted. */
+/** The design's status swatch: violet while running, mint when passed, red, hollow or muted. */
 function dotColor(status: PipelineStatus | StepState | undefined): string {
-  if (status === 'pass' || status === 'running') return C.accent
+  if (status === 'running') return C.accent
+  if (status === 'pass') return C.green
   if (status === 'fail') return C.red
   if (status === 'cancelled') return C.faint
   return C.border
@@ -71,7 +71,7 @@ function runLine(pipeline: Pipeline, run: RunState | undefined): { text: string;
     const index = Math.max(0, nodes.findIndex((n) => run.stepResults[n.id] === 'running'))
     return { text: `Step ${index + 1} of ${nodes.length} · ${nodes[index]?.name ?? ''}`, color: C.accent }
   }
-  if (status === 'pass') return { text: `Passed · ${ago(run.startedAt)}`, color: C.faint }
+  if (status === 'pass') return { text: `Passed · ${ago(run.startedAt)}`, color: C.textMuted }
   if (status === 'fail') return { text: `Failed · ${ago(run.startedAt)}`, color: FAIL_TEXT }
   const done = nodes.filter((n) => run.stepResults[n.id] === 'pass').length
   return { text: `Cancelled at ${done}/${nodes.length} · ${ago(run.startedAt)}`, color: C.faint }
@@ -94,7 +94,7 @@ function StatusButton({ name, status, onRun, onStop }: { name: string; status: P
       style={{ width: 22, height: 22, flex: 'none', display: 'grid', placeItems: 'center', border: 0, borderRadius: '50%', background: 'transparent', cursor: 'pointer', padding: 0 }}
     >
       {status === 'pass' && (
-        <svg width="14" height="14" viewBox="0 0 12 12" fill="none" stroke={C.textSoft} strokeWidth="1.6" aria-hidden><path d="M2.5 6.2 5 8.5l4.5-5" /></svg>
+        <svg width="14" height="14" viewBox="0 0 12 12" fill="none" stroke={C.green} strokeWidth="1.6" aria-hidden><path d="M2.5 6.2 5 8.5l4.5-5" /></svg>
       )}
       {status === 'fail' && (
         <span style={{ width: 16, height: 16, boxSizing: 'border-box', borderRadius: '50%', border: `1.5px solid ${FAIL_TEXT}`, display: 'grid', placeItems: 'center' }}>
@@ -329,10 +329,10 @@ function OutputPane({
           e.preventDefault()
           setOpen((v) => !v)
         }}
-        style={{ flex: 'none', height: 36, display: 'flex', alignItems: 'center', gap: 8, padding: '0 12px 0 16px', cursor: 'pointer' }}
+        style={{ flex: 'none', height: 36, display: 'flex', alignItems: 'center', gap: 8, padding: '0 12px 0 16px', borderTop: `1px solid ${C.hair}`, cursor: 'pointer' }}
       >
-        <span style={{ fontSize: 11, fontWeight: 600, letterSpacing: '.06em', color: C.faint }}>OUTPUT</span>
-        <span title={name} style={{ flex: 1, minWidth: 0, fontSize: 11.5, color: C.textMuted, ...ELLIPSIS }}>{name}</span>
+        <span style={{ fontSize: 11, letterSpacing: '.08em', color: C.faint, textTransform: 'uppercase' }}>Output · {name}</span>
+        <span style={{ flex: 1 }} />
         <button
           type="button"
           className="bf-focus bf-icon-btn"
@@ -468,9 +468,19 @@ export default function Sidebar({
     <div className="bf-side-panel" style={{ ...shellStyle, background: C.app, borderLeft: 'none' }} onTransitionEnd={onWidthTransitionEnd}>
       <div style={{ width: PIPELINE_PANEL_WIDTH, boxSizing: 'border-box', flex: 1, minHeight: 0, overflowY: 'auto', padding: 8, display: 'flex', flexDirection: 'column', gap: 8 }}>
         <SideCard label="Pipelines" max={460}>
-        <div style={{ position: 'sticky', top: 0, zIndex: 1, background: C.sidebar, display: 'flex', flexDirection: 'column', gap: 10, padding: '12px 10px 12px 16px', borderBottom: `1px solid ${SOFT}`, marginBottom: 8 }}>
+        <div style={{ position: 'sticky', top: 0, zIndex: 1, background: C.app, display: 'flex', flexDirection: 'column', gap: 6, padding: '14px 10px 10px 16px' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-            <span style={{ flex: 1, fontSize: 13, fontWeight: 600 }}>Pipelines</span>
+            <span style={{ flex: 1, fontSize: 11, letterSpacing: '.08em', color: C.faint, textTransform: 'uppercase' }}>Pipelines</span>
+            <button
+              type="button"
+              className="bf-focus bf-icon-btn"
+              disabled={!canRunRequired}
+              onClick={() => required.filter((p) => runs[p.id]?.status !== 'running').forEach((p) => onRun(p.id))}
+              title="Run required pipelines"
+              style={{ ...headerButton, width: 'auto', padding: '0 6px', fontSize: 13, color: C.textMuted, cursor: canRunRequired ? 'pointer' : 'default', opacity: canRunRequired ? 1 : 0.4 }}
+            >
+              Run required
+            </button>
             <button
               type="button"
               className="bf-focus bf-icon-btn"
@@ -492,22 +502,9 @@ export default function Sidebar({
               <ChevronRight size={10} />
             </button>
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingRight: 6 }}>
-            <div style={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', gap: 7 }}>
-              <BranchIcon size={11} color={C.textMuted} style={{ flex: 'none' }} />
-              <span title={branch} style={{ fontFamily: MONO, fontSize: 12, color: C.textSoft, ...ELLIPSIS }}>{branch}</span>
-            </div>
-            <button
-              type="button"
-              className="bf-focus bf-hover-fill"
-              disabled={!canRunRequired}
-              onClick={() => required.filter((p) => runs[p.id]?.status !== 'running').forEach((p) => onRun(p.id))}
-              title="Run required pipelines"
-              style={{ flex: 'none', height: 26, padding: '0 10px', display: 'flex', alignItems: 'center', gap: 6, borderRadius: 7, background: C.panel, border: `1px solid ${SOFT}`, color: C.textSoft, fontFamily: 'inherit', fontSize: 11.5, fontWeight: 500, cursor: canRunRequired ? 'pointer' : 'default', opacity: canRunRequired ? 1 : 0.4 }}
-            >
-              <svg width="7" height="8" viewBox="0 0 8 9" fill="currentColor" aria-hidden><path d="M1 .8v7.4L7.2 4.5Z" /></svg>
-              <span>Run required</span>
-            </button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
+            <BranchIcon size={11} color={C.faint} style={{ flex: 'none' }} />
+            <span title={branch} style={{ fontFamily: MONO, fontSize: 12, color: C.textMuted, ...ELLIPSIS }}>{branch}</span>
           </div>
         </div>
 

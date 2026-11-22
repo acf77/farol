@@ -19,13 +19,11 @@ import {
 import { C, MONO, ELLIPSIS } from '../../theme'
 import { CLI_MODEL_MENU_WIDTH, CliModelMenu } from '../controls'
 import UsageBar from '../UsageBar'
-import { ProviderMark } from './ProviderMark'
 import TodoList from '../TodoList'
 import { PendingMessages } from './PendingMessages'
 import type { PendingMessage } from '../../types'
 import {
   AttachmentIcon,
-  ChevronsUpDown,
   ClipIcon,
   SendIcon
 } from '../icons'
@@ -394,11 +392,10 @@ async function saveAttachments(
 
 function composerSurfaceStyle(dragOver: boolean): React.CSSProperties {
   return {
-    background: dragOver ? C.panel : 'oklch(0.21 0.005 95)',
-    border: dragOver ? `1px solid ${C.accent}` : '1px solid oklch(1 0 0 / 0.08)',
+    background: C.sidebar,
+    border: dragOver ? `1px solid ${C.accent}` : '1px solid transparent',
     borderRadius: 14,
-    position: 'relative',
-    boxShadow: dragOver ? '0 0 0 1px rgba(214, 242, 58,.2)' : 'none'
+    position: 'relative'
   }
 }
 
@@ -465,8 +462,8 @@ const COMPOSER_TEXTAREA_STYLE: React.CSSProperties = {
   background: 'transparent',
   color: C.text,
   fontFamily: 'inherit',
-  fontSize: 13.5,
-  lineHeight: 1.5,
+  fontSize: 15,
+  lineHeight: '24px',
   minHeight: 54,
   maxHeight: 200,
   overflowY: 'auto',
@@ -497,13 +494,13 @@ export function ChatModeSwitch({
       aria-pressed={mode === value}
       style={{
         border: 'none',
-        borderRadius: 5,
-        padding: '4px 10px',
-        background: mode === value ? 'oklch(0.31 0.006 95)' : 'transparent',
+        borderRadius: 6,
+        padding: '4px 6px',
+        background: 'transparent',
         color: mode === value ? C.text : C.faint,
         fontFamily: 'inherit',
-        fontSize: 12,
-        fontWeight: 500,
+        fontSize: 13,
+        fontWeight: mode === value ? 500 : 400,
         cursor: locked ? 'default' : 'pointer'
       }}
     >
@@ -511,9 +508,9 @@ export function ChatModeSwitch({
     </button>
   )
   return (
-    <div role="group" aria-label="Chat mode" style={{ display: 'flex', padding: 2, borderRadius: 7, background: C.app }}>
-      {option('plan', 'Plan', 'Plan without making changes')}
+    <div role="group" aria-label="Chat mode" style={{ display: 'flex', gap: 4 }}>
       {option('build', 'Build', 'Build with file changes')}
+      {option('plan', 'Plan', 'Plan without making changes')}
     </div>
   )
 }
@@ -553,23 +550,22 @@ export function AutoApproveChip({
       aria-label={active ? 'Auto-approve' : 'Ask first'}
       style={{
         flex: 'none',
-        width: 28,
         height: 28,
-        display: 'grid',
-        placeItems: 'center',
+        marginLeft: 6,
+        paddingLeft: 12,
+        paddingRight: 6,
         border: 'none',
-        borderRadius: 7,
-        padding: 0,
-        background: active ? 'oklch(0.75 0.12 75 / 0.14)' : 'transparent',
-        color: active ? 'oklch(0.85 0.1 80)' : C.faint,
+        borderLeft: `1px solid ${C.hair}`,
+        borderRadius: 0,
+        background: 'transparent',
+        color: active ? C.yellow : C.faint,
+        fontFamily: 'inherit',
+        fontSize: 13,
         cursor: canAsk ? 'pointer' : 'default',
         opacity: canAsk ? 1 : 0.7
       }}
     >
-      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-        <path d="M8 1.8 13 3.6v4.1c0 3-2 5.2-5 6.5-3-1.3-5-3.5-5-6.5V3.6L8 1.8Z" />
-        {active ? <path d="M8 5.3v3.1M8 10.6v.1" /> : <path d="M5.8 8l1.6 1.6L10.4 6.6" />}
-      </svg>
+      {active ? 'Auto-approve' : 'Ask first'}
     </button>
   )
 }
@@ -606,10 +602,10 @@ export function EffortChip({
         padding: '0 8px',
         border: 'none',
         borderRadius: 7,
-        background: effort ? C.panel : 'transparent',
-        color: effort ? C.textRow : C.faint,
+        background: 'transparent',
+        color: effort ? C.textMuted : C.faint,
         fontFamily: 'inherit',
-        fontSize: 12,
+        fontSize: 13,
         cursor: 'pointer'
       }}
     >
@@ -702,16 +698,14 @@ function ComposerToolbar({
           border: 'none',
           borderRadius: 7,
           background: 'transparent',
-          color: C.textRow,
+          color: C.textMuted,
           fontFamily: 'inherit',
-          fontSize: 12,
+          fontSize: 13,
           cursor: 'pointer',
           padding: '0 8px 0 9px'
         }}
       >
-        <ProviderMark provider={provider} size={14} />
         <span style={{ minWidth: 0, ...ELLIPSIS }}>{aiModelLabel(provider, model) ?? 'Default'}</span>
-        <ChevronsUpDown size={9} color={C.faint} style={{ flex: 'none' }} />
       </button>
       <SendButton isBusy={isBusy} canSend={canSend} onCancel={onCancel} onSend={onSend} />
     </div>
@@ -762,8 +756,8 @@ function SendButton({
         aria-label={isBusy ? 'Stop the agent' : 'Send message'}
         style={{
           ...round,
-          background: isBusy ? 'oklch(0.31 0.006 95)' : canSend ? C.accent : C.panel,
-          color: !isBusy && canSend ? C.accentInk : C.textMuted,
+          background: isBusy ? C.panel : canSend ? C.accent : C.panel,
+          color: !isBusy && canSend ? C.accentInk : C.faint,
           cursor: isBusy || canSend ? 'pointer' : 'default'
         }}
       >

@@ -28,21 +28,21 @@ import { CaretLeft, CheckIcon, ChevronDown, ChevronRight } from './icons'
 export type BtnSize = 'sm' | 'md'
 export type BtnVariant = 'primary' | 'secondary' | 'ghost' | 'danger'
 
-const HEIGHT: Record<BtnSize, number> = { sm: 24, md: 28 }
+const HEIGHT: Record<BtnSize, number> = { sm: 26, md: 32 }
 
 function variantStyle(v: BtnVariant, disabled?: boolean): React.CSSProperties {
   if (v === 'primary') {
     return {
       border: 'none',
-      background: disabled ? 'rgba(214, 242, 58, 0.28)' : C.accent,
+      background: disabled ? 'rgba(207, 184, 255, 0.28)' : C.accent,
       color: C.accentInk,
-      fontWeight: 600
+      fontWeight: 500
     }
   }
   if (v === 'secondary') {
     return {
-      border: '1px solid #3E3E3A',
-      background: 'rgba(255,255,255,0.05)',
+      border: `1px solid ${C.hair}`,
+      background: C.sidebar,
       color: C.textSoft
     }
   }
@@ -72,8 +72,8 @@ export function Button({
       style={{
         height: HEIGHT[size],
         padding: size === 'sm' ? '0 11px' : '0 16px',
-        borderRadius: size === 'sm' ? 8 : 12,
-        fontSize: 12,
+        borderRadius: size === 'sm' ? 8 : 999,
+        fontSize: 13,
         cursor: rest.disabled ? 'default' : 'pointer',
         display: 'inline-flex',
         alignItems: 'center',

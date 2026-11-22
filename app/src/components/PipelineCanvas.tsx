@@ -503,7 +503,7 @@ export default function PipelineCanvas({
                   border: `1px solid ${ring ?? 'oklch(1 0 0 / 0.08)'}`,
                   background: C.sidebar,
                   boxShadow: ring
-                    ? `0 0 0 3px ${clash ? 'oklch(0.69 0.2 25 / 0.2)' : 'oklch(0.91 0.19 115 / 0.14)'}, 0 8px 24px rgba(0,0,0,.28)`
+                    ? `0 0 0 3px ${clash ? 'oklch(0.69 0.2 25 / 0.2)' : 'rgba(207, 184, 255, 0.14)'}, 0 8px 24px rgba(0,0,0,.28)`
                     : '0 1px 2px rgba(0,0,0,.25)',
                   transition: 'border-color .12s, box-shadow .12s',
                   cursor: 'grab'

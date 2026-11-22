@@ -21,7 +21,7 @@ export {
   Settings as SettingsIcon, Square as StopIcon, Trash2 as DeleteIcon, User as UserIcon
 }
 
-export function Spinner({ size = 13, color = '#E3F86C', style }: IconProps) {
+export function Spinner({ size = 13, color = '#E0D0FF', style }: IconProps) {
   return <LoaderCircle size={size} color={color} style={{ animation: 'bfspin 1.1s linear infinite', ...style }} />
 }
 
@@ -31,9 +31,9 @@ export function SendIcon({ size = 15, color, style }: IconProps) {
 
 export function StatusMark({ done = false, size = 22 }: { done?: boolean; size?: number }) {
   return (
-    <span style={{ width: size, height: size, borderRadius: '50%', background: done ? '#D6F23A' : '#2A2A28',
+    <span style={{ width: size, height: size, borderRadius: '50%', background: done ? '#CFB8FF' : '#2A2A28',
       display: 'grid', placeItems: 'center', flex: 'none' }}>
-      {done ? <Check size={Math.round(size * 0.5)} color="#1B1D13" /> : null}
+      {done ? <Check size={Math.round(size * 0.5)} color="#1E1830" /> : null}
     </span>
   )
 }

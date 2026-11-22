@@ -5,13 +5,10 @@ import { ChevronUp } from './icons'
 export const SIDE_RAIL_WIDTH = 44
 export const SIDE_PANEL_WIDTH = 280
 /** Toolbar row. Sidebars start below this, never inside it. */
-export const CHROME_ROW = 48
-/** One floating square in the right column: as tall as its content up to `max`, then it scrolls. */
+export const CHROME_ROW = 52
+/** One flat section in the right column: as tall as its content up to `max`, then it scrolls. */
 export const sideCardStyle: CSSProperties = {
-  background: C.sidebar,
-  border: `1px solid ${C.hair}`,
-  borderRadius: 12,
-  boxShadow: '0 6px 20px rgba(0,0,0,0.25)',
+  background: 'transparent',
   overflow: 'hidden'
 }
 
@@ -19,8 +16,8 @@ export const sideCardStyle: CSSProperties = {
 export function CardTitle({ title, count }: { title: string; count: number }) {
   return (
     <>
-      <span style={{ fontSize: 11, fontWeight: 600, letterSpacing: '.06em', color: C.faint }}>{title}</span>
-      <span style={{ padding: '1px 7px', borderRadius: 20, background: 'oklch(1 0 0 / 0.08)', fontSize: 11, fontWeight: 500, color: C.textSoft }}>{count}</span>
+      <span style={{ fontSize: 11, fontWeight: 600, letterSpacing: '.08em', color: C.faint }}>{title}</span>
+      <span style={{ padding: '1px 7px', borderRadius: 20, background: C.hair, fontSize: 11, fontWeight: 400, color: C.textMuted }}>{count}</span>
     </>
   )
 }
@@ -121,7 +118,7 @@ export function sidePanelShellStyle(
     alignSelf: 'stretch',
     display: 'flex',
     flexDirection: 'column',
-    background: C.sidebar,
+    background: C.app,
     color: C.text,
     overflow: 'hidden',
     ...(opts?.edge === 'left' ? { borderLeft: `1px solid ${C.hair}` } : { borderRight: `1px solid ${C.hair}` }),

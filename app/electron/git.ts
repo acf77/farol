@@ -805,6 +805,17 @@ async function restoreStagedFiles(
   return removed.length ? stageFiles(cwd, removed) : unstaged
 }
 
+/** Put `files` back to their state in the saved index tree; every other index entry stays as it is. */
+async function restoreSavedIndex(
+  cwd: string,
+  saved: string,
+  files: string[]
+): Promise<{ ok: boolean; message: string }> {
+  if (!files.length) return { ok: true, message: '' }
+  const res = await git(cwd, ['--literal-pathspecs', 'restore', '--staged', `--source=${saved}`, '--', ...files])
+  return { ok: res.code === 0, message: cliFirstLine(res) }
+}
+
 /** Keep only `files` that `requested` names, or all of them when nothing is requested. */
 function filterSelected(files: string[], requested?: string[]): string[] {
   if (!requested) return files
@@ -832,11 +843,13 @@ async function failedCommit(
   failure: string,
   fallback: string,
   hookRun?: GitHookRun,
-  saved?: string
+  saved?: string,
+  touched: string[] = []
 ): Promise<{ ok: false; error: string; hookRun?: GitHookRun }> {
-  // An agent commit saved the whole index before staging: put it back exactly, partial staging included.
+  // An agent commit saved the whole index before staging: put its files back exactly, partial staging
+  // included. Only the files Farol touched are restored, so staging another process added stays.
   const restored = saved
-    ? await git(cwd, ['read-tree', saved]).then((res) => ({ ok: res.code === 0, message: res.err.trim() }))
+    ? await restoreSavedIndex(cwd, saved, touched)
     : await restoreStagedFiles(cwd, added, removed)
   const message = failure || fallback
   return {
@@ -1147,8 +1160,7 @@ async function commitChecked(cwd: string, text: string, scope: GitScope | undefi
   if (!scope) return commit(cwd, text)
   const done = await commit(cwd, text)
   if (!done.ok) return done
-  // HEAD can change independently as soon as commit returns. Do not move a ref or
-  // restore the index after a successful commit: either may now belong to another process.
+  // HEAD can change independently as soon as commit returns, so only a compare-and-swap may move it.
   const head = done.commitId ? (await git(cwd, ['rev-parse', '--verify', `${done.commitId}^{commit}`])).out.trim() : ''
   if (!head) return { ok: false, message: 'Could not identify the commit; inspect the repository.', committed: true }
   const listed = await git(cwd, ['diff-tree', '--root', '--no-commit-id', '--name-only', '--no-renames', '-r', '-z', head])
@@ -1156,7 +1168,11 @@ async function commitChecked(cwd: string, text: string, scope: GitScope | undefi
     ? await scopeError(cwd, scope, selected, listed.out.split('\0').filter(Boolean), ['diff-tree', '-r'], [head])
     : 'Could not read the committed files.'
   if (!bad) return done
-  return { ok: false, message: `${bad} Inspect the commit before continuing.`, committed: true }
+  // Undo the commit only while HEAD is still it: the old-value check makes update-ref fail instead of
+  // moving a branch another process advanced. The index keeps what the hook staged.
+  const parent = (await git(cwd, ['rev-parse', '--verify', '-q', `${head}^`])).out.trim()
+  const undone = parent && (await git(cwd, ['update-ref', '-m', 'farol: undo out-of-scope commit', 'HEAD', parent, head])).code === 0
+  return undone ? { ok: false, message: bad } : { ok: false, message: `${bad} Inspect the commit before continuing.`, committed: true }
 }
 
 /** The index as a tree, so a failed agent commit can put it back exactly, partial staging included. Undefined with no scope; null when git cannot write it. */
@@ -1228,11 +1244,11 @@ async function commitAllNow(
   const { added, removed } = indexChanges(st, selected)
 
   const stageFailure = await stageSelection(cwd, st, selected, removed, scope)
-  if (stageFailure) return failedCommit(cwd, added, removed, stageFailure.message, stageFailure.fallback, undefined, saved)
+  if (stageFailure) return failedCommit(cwd, added, removed, stageFailure.message, stageFailure.fallback, undefined, saved, [...selected, ...removed])
   const done = await commitChecked(cwd, text, scope, selected)
   if (!done.ok) {
     if ('committed' in done && done.committed) return { ok: false, error: done.message }
-    return failedCommit(cwd, added, removed, done.message, 'Commit failed', done.hookRun, saved)
+    return failedCommit(cwd, added, removed, done.message, 'Commit failed', done.hookRun, saved, [...selected, ...removed])
   }
   await keepStaged(cwd, saved, removed)
   return { ok: true, message: text }

@@ -312,13 +312,12 @@ describe('commitAll', () => {
     expect(fs.readFileSync(path.join(cwd, '*.txt'), 'utf8')).toBe('working copy\n')
   })
 
-  it('refuses an extra staged path and restores the saved index before any commit', async () => {
+  it('refuses an extra staged path and restores the selected files before any commit', async () => {
     const cwd = tmpRepo()
     for (const file of ['app.ts', 'user.ts']) fs.writeFileSync(path.join(cwd, file), 'one\n')
     git(cwd, ['add', '.'])
     git(cwd, ['commit', '-m', 'init'])
     for (const file of ['app.ts', 'user.ts']) fs.writeFileSync(path.join(cwd, file), 'two\n')
-    const saved = git(cwd, ['write-tree']).trim()
     const scope = { branch: git(cwd, ['branch', '--show-current']).trim(), tree: await captureTree(cwd) }
     execCli.mockImplementation(async (...args: Parameters<typeof realExec.run>) => {
       const result = await realExec.run(...args)
@@ -329,7 +328,8 @@ describe('commitAll', () => {
     const result = await commitAll(cwd, 'selected file', ['app.ts'], scope)
 
     expect(result).toMatchObject({ ok: false, error: 'The staged files include paths outside the commit selection.' })
-    expect(git(cwd, ['write-tree']).trim()).toBe(saved)
+    // The selected file is back as saved; staging another process added in the meantime stays.
+    expect(git(cwd, ['diff', '--cached', '--name-only']).trim()).toBe('user.ts')
     expect(execCli.mock.calls.some(([, , args]) => args[0] === 'commit')).toBe(false)
     expect(git(cwd, ['log', '-1', '--format=%s']).trim()).toBe('init')
   })
@@ -352,8 +352,10 @@ describe('commitAll', () => {
       const tree = await captureTree(cwd)
       const result = await commitAll(cwd, 'selected file', ['app.ts'], { ...scope, tree })
       expect(result.error).toContain('The staged files include paths outside the commit selection.')
-      expect(git(cwd, ['log', '-1', '--format=%s']).trim()).toBe('selected file')
+      // The out-of-scope commit is undone; the hook's staging stays for the user to inspect.
+      expect(git(cwd, ['log', '-1', '--format=%s']).trim()).toBe('init')
       expect(git(cwd, ['write-tree']).trim()).not.toBe(saved)
+      expect(git(cwd, ['diff', '--cached', '--name-only']).trim().split('\n')).toContain('user.ts')
     })
 
     it('reports an agent commit whose selected file the hook rewrote', async () => {
@@ -362,7 +364,20 @@ describe('commitAll', () => {
       const result = await commitAll(cwd, 'selected file', ['app.ts'], { ...scope, tree })
       expect(result.ok).toBe(false)
       expect(result.error).toMatch(/app\.ts/)
-      expect(git(cwd, ['log', '-1', '--format=%s']).trim()).toBe('selected file')
+      expect(git(cwd, ['log', '-1', '--format=%s']).trim()).toBe('init')
+    })
+
+    it('keeps staging another process added while the commit ran', async () => {
+      const { cwd, scope } = repoWithHook('exit 1')
+      const tree = await captureTree(cwd)
+      execCli.mockImplementation(async (...args: Parameters<typeof realExec.run>) => {
+        const result = await realExec.run(...args)
+        if (args[2][0] === 'commit') git(cwd, ['add', 'user.ts'])
+        return result
+      })
+      const result = await commitAll(cwd, 'selected file', ['app.ts'], { ...scope, tree })
+      expect(result.ok).toBe(false)
+      expect(git(cwd, ['diff', '--cached', '--name-only']).trim()).toBe('user.ts')
     })
 
     it('does not move a branch or restore the index after another commit', async () => {

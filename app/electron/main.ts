@@ -70,6 +70,8 @@ import { closedProjects } from '../shared/session'
 import { owningWorktree } from '../shared/worktree'
 import { scopedRuntimeId } from '../shared/runtime'
 import net from 'net'
+import { BrowserManager } from './browser'
+import { isHttpUrl, normalizeBrowserUrl, parseBrowserBounds } from '../shared/browser'
 import { randomBytes } from 'crypto'
 import os from 'os'
 import { ProcRegistry } from './proc-sessions'
@@ -83,6 +85,11 @@ let win: BrowserWindow | null = null
 function send(channel: string, payload: unknown): void {
   if (win && !win.isDestroyed()) win.webContents.send(channel, payload)
 }
+
+const browsers = new BrowserManager(
+  () => win,
+  (checkout, state) => send('browser:state', { checkout, state })
+)
 
 let memoryLimits = { warnGb: 2, alertGb: 4 }
 const rememberMemoryLimits = (s: AppSettings): void => {
@@ -171,7 +178,7 @@ function createWindow(): void {
     minWidth: 860,
     minHeight: 520,
     show: false,
-    ...(process.platform === 'darwin' ? { titleBarStyle: 'hiddenInset' as const } : {}),
+    ...(process.platform === 'darwin' ? { titleBarStyle: 'hiddenInset' as const, trafficLightPosition: { x: 24, y: 20 } } : {}),
     backgroundColor: '#181817',
     ...(icon ? { icon } : {}),
     webPreferences: {
@@ -203,7 +210,7 @@ function createWindow(): void {
 
   // Keep navigation inside the app; send real http(s) links to the system browser.
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:\/\//i.test(url)) void openInBrowser(url)
+    openInAppBrowser(url)
     return { action: 'deny' }
   })
   win.webContents.on('will-navigate', (event) => {
@@ -320,6 +327,14 @@ async function openFeedback(template: FeedbackTemplate): Promise<boolean> {
       arch: process.arch
     })
   )
+}
+
+/** Sends an HTTP(S) link to the workspace's Browser panel. */
+function openInAppBrowser(url: string): boolean {
+  const normalized = isHttpUrl(url) ? normalizeBrowserUrl(url) : null
+  if (!normalized || !win || win.isDestroyed()) return false
+  send('browser:open', normalized)
+  return true
 }
 
 /** Opens `url` in the system browser; false when the system could not, so callers do not act as if it opened. */
@@ -1116,6 +1131,32 @@ function registerRemoteIpc(): void {
   onPaymentRequired((e) => send('remote:paymentRequired', e))
 }
 
+/** Browser pages are keyed by checkout path. The key names a view and a session only; it is never opened as a path. */
+function registerBrowserIpc(): void {
+  const key = (v: unknown): string | null => (typeof v === 'string' && v && v.length <= 4096 ? v : null)
+  ipcMain.handle('browser:show', (_e, checkout: unknown, bounds: unknown) => {
+    const k = key(checkout)
+    const b = parseBrowserBounds(bounds)
+    if (!k || !b) return null
+    browsers.show(k, b)
+    return browsers.state(k)
+  })
+  ipcMain.handle('browser:hide', (_e, checkout: unknown) => {
+    const k = key(checkout)
+    if (k) browsers.hide(k)
+  })
+  ipcMain.handle('browser:navigate', (_e, checkout: unknown, input: unknown) => {
+    const k = key(checkout)
+    return k ? browsers.navigate(k, input) : false
+  })
+  for (const action of ['back', 'forward', 'reload', 'dispose'] as const) {
+    ipcMain.handle(`browser:${action}`, (_e, checkout: unknown) => {
+      const k = key(checkout)
+      if (k) browsers[action](k)
+    })
+  }
+}
+
 function projectPathOrNull(value: unknown): string | null {
   return typeof value === 'string' && value.trim() ? value : null
 }
@@ -1185,6 +1226,7 @@ function registerIpc(): void {
   registerRemoteIpc()
   registerAppIpc()
   registerProcIpc()
+  registerBrowserIpc()
   registerKeyIpc()
 }
 
@@ -1250,6 +1292,7 @@ app.on('before-quit', (event) => {
     procCleanup.stop()
     agents.cancelAll()
     shells.disposeAll()
+    browsers.disposeAll()
     runner.cancelAll()
     procSampler.stop()
     head.stop()

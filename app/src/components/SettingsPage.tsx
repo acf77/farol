@@ -162,7 +162,7 @@ function ApiKeyField({
 const EYEBROW: React.CSSProperties = {
   fontSize: 11,
   fontWeight: 600,
-  letterSpacing: '.06em',
+  letterSpacing: '.08em',
   textTransform: 'uppercase',
   color: C.faint
 }
@@ -516,7 +516,7 @@ function ModeChain({
                     fontWeight: 600,
                     padding: '1px 6px',
                     borderRadius: 4,
-                    background: 'oklch(0.91 0.19 115 / 0.14)',
+                    background: 'rgba(207, 184, 255, 0.14)',
                     color: C.accent
                   }}
                 >
@@ -559,7 +559,7 @@ function ModeChain({
 const SPEND_COLORS: Record<SpendProvider, string> = {
   anthropic: 'oklch(0.76 0.12 55)',
   openai: 'oklch(0.78 0.09 200)',
-  openrouter: 'oklch(0.91 0.19 115)'
+  openrouter: '#CFB8FF'
 }
 const SPEND_RANGES = [
   { value: 7, label: '7 days' },

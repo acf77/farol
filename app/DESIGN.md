@@ -2,8 +2,8 @@
 name: Farol
 description: A desktop terminal workspace with runnable shell and AI pipelines.
 colors:
-  accent-signal-lime: "#D6F23A"
-  accent-signal-lime-hover: "#E3F86C"
+  accent-violet: "#CFB8FF"
+  accent-violet-hover: "#E0D0FF"
   status-run-green: "#87C9AE"
   status-fail-red: "#FF625A"
   status-ai-violet: "#B894FF"
@@ -28,49 +28,49 @@ colors:
   text-step: "#F0F0EC"
   text-row: "#C4C4BE"
   text-glyph: "#A1A19A"
-  accent-signal-lime-soft: "#E3F86C"
-  accent-ink: "#1B1D13"
+  accent-violet-soft: "#E0D0FF"
+  accent-ink: "#1E1830"
   status-stale-amber-dim: "#7A5A13"
   neutral-grey: "#777772"
 typography:
   display:
-    fontFamily: "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', sans-serif"
+    fontFamily: "'Atkinson Hyperlegible Next', -apple-system, system-ui, sans-serif"
     fontSize: "22px"
     fontWeight: 600
     lineHeight: "1.2"
     letterSpacing: "-0.4px"
   headline:
-    fontFamily: "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', sans-serif"
+    fontFamily: "'Atkinson Hyperlegible Next', -apple-system, system-ui, sans-serif"
     fontSize: "13px"
     fontWeight: 600
     lineHeight: "1.35"
     letterSpacing: "normal"
   title:
-    fontFamily: "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', sans-serif"
+    fontFamily: "'Atkinson Hyperlegible Next', -apple-system, system-ui, sans-serif"
     fontSize: "12.5px"
     fontWeight: 600
     lineHeight: "1.4"
     letterSpacing: "normal"
   body:
-    fontFamily: "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', sans-serif"
+    fontFamily: "'Atkinson Hyperlegible Next', -apple-system, system-ui, sans-serif"
     fontSize: "12px"
     fontWeight: 400
     lineHeight: "1.45"
     letterSpacing: "normal"
   label:
-    fontFamily: "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', sans-serif"
+    fontFamily: "'Atkinson Hyperlegible Next', -apple-system, system-ui, sans-serif"
     fontSize: "11px"
     fontWeight: 600
     lineHeight: "15px"
     letterSpacing: "normal"
   caption:
-    fontFamily: "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', sans-serif"
+    fontFamily: "'Atkinson Hyperlegible Next', -apple-system, system-ui, sans-serif"
     fontSize: "10px"
     fontWeight: 600
     lineHeight: "1.4"
     letterSpacing: "0.02em"
   mono:
-    fontFamily: "ui-monospace, 'SF Mono', Menlo, monospace"
+    fontFamily: "'Atkinson Hyperlegible Mono', ui-monospace, Menlo, monospace"
     fontSize: "11px"
     fontWeight: 400
     lineHeight: "1.5"
@@ -92,14 +92,14 @@ spacing:
   xl: "14px"
 components:
   button-primary:
-    backgroundColor: "{colors.accent-signal-lime}"
+    backgroundColor: "{colors.accent-violet}"
     textColor: "{colors.accent-ink}"
     typography: "{typography.title}"
     rounded: "{rounded.xl}"
     padding: "0 16px"
     height: "28px"
   button-primary-hover:
-    backgroundColor: "{colors.accent-signal-lime-hover}"
+    backgroundColor: "{colors.accent-violet-hover}"
     textColor: "{colors.accent-ink}"
   icon-button:
     backgroundColor: "transparent"
@@ -135,7 +135,7 @@ components:
     rounded: "{rounded.md}"
     padding: "6px 10px"
   menu-item-hover:
-    backgroundColor: "{colors.accent-signal-lime}"
+    backgroundColor: "{colors.accent-violet}"
     textColor: "{colors.accent-ink}"
   sidebar-row:
     backgroundColor: "transparent"
@@ -165,22 +165,22 @@ Farol is an aircraft panel, not a webpage. Every indicator earns its space, ever
 
 The panel is dark, but not for atmosphere. It is dark because the thing it houses, a real terminal at `#181817`, is the darkest surface in the app, and everything else steps up from it in near-black tints. Depth is built by stacking surfaces, not by painting shadows. Titlebar and content share Terminal Pitch so the window is one object; the sidebar is a shade between; a floating panel a shade above that.
 
-Color is almost absent, and that absence is the design. The surface is a run of warm charcoal greys, and the only saturated values in the system are signal: lime for selection and action, mint for pass, coral for fail, lavender for an AI step, and amber for stale results. A screen where more than a sliver is colored is a screen where the signals have stopped meaning anything. This system explicitly rejects the neon hacker terminal, the AI-product gradient, the CI dashboard's badge soup, and the generic Electron app that forgot which platform it was running on.
+Color is almost absent, and that absence is the design. The surface is a run of warm charcoal greys, and the only saturated values in the system are signal: violet for selection and action, mint for pass, coral for fail, lavender for an AI step, and amber for stale results. A screen where more than a sliver is colored is a screen where the signals have stopped meaning anything. This system explicitly rejects the neon hacker terminal, the AI-product gradient, the CI dashboard's badge soup, and the generic Electron app that forgot which platform it was running on.
 
 **Key Characteristics:**
 - Warm charcoal layering from Terminal Pitch `#181817` through Attached Surface `#232322` to Panel Grey `#2D2D2B`
-- One accent (`#D6F23A`), four status colors, nothing else saturated
-- Native type ramp, 10px to 22px; display titles at 22px, UI labels at 11–13px
-- Card and pane radii 12px; smaller controls 8–10px; completed work is a lime circle, not a badge
+- One accent (`#CFB8FF`), four status colors, nothing else saturated
+- Atkinson Hyperlegible type ramp, 11px to 28px; display titles at 28px weight 300, UI text at 13px
+- Card and pane radii 12px; smaller controls 8–10px; completed work is a violet circle, not a badge
 - Flat at rest; shadows exist only under things that float
-- macOS system fonts and materials, never a substitute stack
+- Atkinson Hyperlegible Next and Mono, bundled with the app so they work offline
 
 ## 2. Colors
 
 A near-monochrome field of near-black greys, interrupted only where the interface has something to report.
 
 ### Primary
-- **Signal Lime** (`#D6F23A`): The system's single action accent, sampled from the reference status controls. It marks what is selected, the primary action, and keyboard focus. It is never decoration or a large-area fill. Its companion, **Soft Lime** (`#E3F86C`), lifts primary controls on hover and carries links and run-log headings. Lime fills use Charcoal Ink (`#1B1D13`) for contrast.
+- **Soft Violet** (`#CFB8FF`): The system's single action accent, sampled from the reference status controls. It marks what is selected, the primary action, and keyboard focus. It is never decoration or a large-area fill. Its companion, **Pale Violet** (`#E0D0FF`), lifts primary controls on hover and carries links and run-log headings. Violet fills use Charcoal Ink (`#1E1830`) for contrast.
 
 ### Secondary
 The status quartet. These are not brand colors and must never be repurposed as decoration; each one is a reading on the panel.
@@ -204,7 +204,7 @@ Text runs a seven-step ramp on those surfaces: **Text Strong** (`#F0F0EC`) for t
 
 ### Named Rules
 
-**The Signal Rule.** Saturated color is a reading, never a finish. Lime, mint, coral, lavender, and amber appear only where the interface is reporting state or offering the primary action. If a saturated color appears anywhere it is not reporting something, delete it. A typical screen is under 5% saturated pixels.
+**The Signal Rule.** Saturated color is a reading, never a finish. Violet, mint, coral, lavender, and amber appear only where the interface is reporting state or offering the primary action. If a saturated color appears anywhere it is not reporting something, delete it. A typical screen is under 5% saturated pixels.
 
 **The Pitch Floor Rule.** Terminal and run-log surfaces stay at `#181817`, fully opaque, always. Contrast under the user's own shell theme outranks any surface treatment.
 
@@ -212,15 +212,15 @@ Text runs a seven-step ramp on those surfaces: **Text Strong** (`#F0F0EC`) for t
 
 ## 3. Typography
 
-**UI Font:** `-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', sans-serif`
-**Mono Font:** `ui-monospace, 'SF Mono', Menlo, monospace`
+**UI Font:** `'Atkinson Hyperlegible Next', -apple-system, system-ui, sans-serif`
+**Mono Font:** `'Atkinson Hyperlegible Mono', ui-monospace, Menlo, monospace`
 
-**Character:** The platform's own voice, unmodified. SF Pro Text carries every label, and SF Mono carries anything that is or refers to code: commands, branch names, run output, the `❯` mark. The pairing is invisible on macOS by design, which is the point. A user should never notice the app chose a typeface.
+**Character:** The platform's own voice, unmodified. Atkinson Hyperlegible Next carries every label, and Atkinson Hyperlegible Mono carries anything that is or refers to code: commands, branch names, run output, the `❯` mark. The pairing is invisible on macOS by design, which is the point. A user should never notice the app chose a typeface.
 
-The ramp is compressed at the working sizes, 10px to 13px, because this is an instrument panel and the information density is the feature. Display titles step outside that band on purpose: empty chat and empty project are allowed one 22px line. Hierarchy otherwise comes from weight (600 against 400) and from the text color ramp. There is no light weight anywhere in the system.
+The ramp is compressed at the working sizes, 11px to 15px, because this is an instrument panel and the information density is the feature. Display titles step outside that band on purpose: one 28px line at weight 300. Hierarchy otherwise comes from weight (500 against 400), from the text color ramp, and from space, not from boxes. Light (300) is for display type only.
 
 ### Hierarchy
-- **Display** (600, 22px, 1.2, −0.4px tracking): The single largest text on any screen. Empty-state headlines only, as in "No Project Open" or the chat greeting. At most one per view.
+- **Display** (300, 28px, 36px line, −0.02em tracking): The single largest text on any screen. Empty-state headlines only, as in "No Project Open" or the chat greeting. At most one per view.
 - **Headline** (600, 13px, 1.35): Dialog titles and section heads.
 - **Title** (600, 12.5px, 1.4): Buttons and menu items. The interactive ramp.
 - **Body** (400, 12px, 1.45): The workhorse. Field values, descriptions, list content. Prose is rare here; where it appears, cap it at 65 to 75ch.
@@ -230,9 +230,9 @@ The ramp is compressed at the working sizes, 10px to 13px, because this is an in
 
 ### Named Rules
 
-**The Weight-Not-Size Rule.** Working UI spans six points from caption to title, so scale cannot carry ordinary hierarchy. Promote with weight (600) or with the text color ramp. The one exception is Display at 22px, reserved for an empty view's single headline.
+**The Weight-Not-Size Rule.** Working UI spans six points from caption to title, so scale cannot carry ordinary hierarchy. Promote with weight (500) or with the text color ramp. The one exception is Display at 28px, reserved for an empty view's single headline.
 
-**The Mono Means Code Rule.** SF Mono is reserved for text the machine will read or did emit: commands, paths, branch names, run output, prompt marks. Monospace on a label, a heading, or a button is decoration borrowed from the hacker-terminal aesthetic, and is prohibited.
+**The Mono Means Code Rule.** Atkinson Hyperlegible Mono is reserved for text the machine will read or did emit: commands, paths, branch names, run output, prompt marks. Monospace on a label, a heading, or a button is decoration borrowed from the hacker-terminal aesthetic, and is prohibited.
 
 **The Nine-Pixel Floor Rule.** Nothing below 9px, and 9px only for non-essential metadata that repeats elsewhere. Any text carrying meaning that appears nowhere else is 11px or larger.
 
@@ -257,17 +257,17 @@ Shadows are reserved for the two things that genuinely float above the applicati
 ### Buttons
 Compact and unambiguous. A button looks like a control, not like a card.
 - **Shape:** 12px radius (`{rounded.xl}`) for primary actions and cards, 8px to 10px for everything smaller.
-- **Primary:** Signal Lime fill (`#D6F23A`), Charcoal Ink text at 600/12.5px, 28px tall, `0 16px` padding, no border.
-- **Hover / Focus:** Background lifts to Soft Lime (`#E3F86C`). No transform, no shadow, no scale. Focus shows a visible ring; disabled drops the pointer cursor and does not change color alone.
+- **Primary:** Soft Violet fill (`#CFB8FF`), Charcoal Ink text at 500/13px, 32px tall, pill radius, `0 16px` padding, no border.
+- **Hover / Focus:** Background lifts to Pale Violet (`#E0D0FF`). No transform, no shadow, no scale. Focus shows a visible ring; disabled drops the pointer cursor and does not change color alone.
 - **Icon buttons:** Transparent at rest with Text Dim glyph; on hover, an `rgba(255,255,255,0.08)` wash and white glyph. This wash, in the 5% to 14% range, is the universal hover language of the app.
 - **Destructive:** Never a red fill at rest. Fail Red text with an `rgba(255, 98, 90,0.12)` hover wash.
 
 ### Inputs / Fields
 - **Style:** 24px tall, `0 8px` padding, 5px radius, `rgba(255,255,255,0.05)` background, `1px solid rgba(255,255,255,0.1)` border. Fields are recessed washes on the surface, not raised boxes.
-- **Focus:** The border alone shifts to Signal Lime (`#D6F23A`). No glow, no ring expansion, no background change.
+- **Focus:** The border alone shifts to Soft Violet (`#CFB8FF`). No glow, no ring expansion, no background change.
 - **Placeholder:** Text Fainter (`#595956`) only.
 - **Error:** A lightened Fail Red (`#ff8b80`) message beneath the field at 11px. The message names what is wrong; the border does not carry the error by itself.
-- **Prompt fields** (multi-line AI step prompts) use the same treatment with `auto` height; command fields switch to SF Mono at 11px.
+- **Prompt fields** (multi-line AI step prompts) use the same treatment with `auto` height; command fields switch to Atkinson Hyperlegible Mono at 11px.
 
 ### Tabs
 Titlebar tabs, not a boxed segmented control. They sit on Terminal Pitch and read as physically continuous with the pane below them.
@@ -286,11 +286,17 @@ The checkout-shared todo list sits in a collapsible dock immediately above the c
 - **Ownership:** presentation only — the list itself remains checkout-scoped and is not session- or transcript-owned.
 
 ### Status chips
-Completed work is a 18 to 22px Signal Lime circle with Charcoal Ink check. Pending is the same circle in `#2A2A28` with no glyph. Running is the spinner; failed is a coral mark. Dots and mint fills are not a substitute for this chip.
+Passed work is a Run Green check. Pending is an empty ring. Running is the violet spinner; failed is a coral cross. Every status carries a glyph or a word.
+
+### Source control sidebar
+A 360px column beside the chat, not a page over it. The header holds the branch, its target and how many commits are ahead. Four text tabs sit under it, with a hairline under the active one: Changes (files, commit, history), Pull request, Hooks and Log. Nothing is boxed.
+
+### Browser
+One sandboxed viewport per branch under quiet chrome: back, forward, reload, a phone-size toggle and a mono address field on Sidebar Slate. Errors name the rule inline, such as "Only http and https addresses open here."
 
 ### Menus
 - **Style:** Panel Grey (`#2D2D2B`) surface, 12px radius, Menu Drop shadow, `1px solid #3E3E3A` border.
-- **Items:** `6px 10px` padding, 5px radius, 12.5px text. Hover fills the item with Signal Lime and sets text to Charcoal Ink. This is the one place a saturated fill covers a whole element, and it is justified because it marks the single item under the cursor.
+- **Items:** `6px 10px` padding, 5px radius, 12.5px text. Hover fills the item with Soft Violet and sets text to Charcoal Ink. This is the one place a saturated fill covers a whole element, and it is justified because it marks the single item under the cursor.
 
 ### Sidebar
 - **Style:** Sidebar Slate (`#232322`) with a `1px solid rgba(255,255,255,0.08)` edge against the pane area.
@@ -299,9 +305,9 @@ Completed work is a 18 to 22px Signal Lime circle with Charcoal Ink check. Pendi
 ### Pipeline Editor (Canvas)
 A pipeline is authored on a node canvas, not in a list. This is the app's one spatial surface and the only place a bezier curve is permitted.
 - **Ground:** Empty Field (`#181817`) under a 22px dot grid at `rgba(255,255,255,0.06)`, scaled and offset with the camera so the grid reads as world space rather than wallpaper.
-- **Nodes:** 8px radius, `1px solid #3E3E3A`, Sidebar Charcoal (`#232322`) for shell steps and `rgba(184, 148, 255,0.12)` for AI steps. Selected takes a Signal Lime border plus a `0 0 0 3px rgba(214, 242, 58,0.18)` ring. A node carries a caption-scale kind label (`SHELL`, `AI · Claude`, suffixed `· GATE`) above its name.
-- **Ports:** 10px circles centred on the top and bottom edges. The outbound port is solid Signal Lime, the inbound is `rgba(214, 242, 58,0.85)`. Ports must grow on node hover; a target this small cannot rely on a tooltip alone.
-- **Wires:** cubic beziers at `rgba(214, 242, 58,0.55)`, 2.5px and full Signal Lime when selected, with a transparent 14px stroke beneath for hit area. A wire in flight is a dashed straight line. Selecting a wire reveals an 18px round remove button at its midpoint.
+- **Nodes:** 8px radius, `1px solid #3E3E3A`, Sidebar Charcoal (`#232322`) for shell steps and `rgba(184, 148, 255,0.12)` for AI steps. Selected takes a Soft Violet border plus a `0 0 0 3px rgba(207, 184, 255,0.18)` ring. A node carries a caption-scale kind label (`SHELL`, `AI · Claude`, suffixed `· GATE`) above its name.
+- **Ports:** 10px circles centred on the top and bottom edges. The outbound port is solid Soft Violet, the inbound is `rgba(207, 184, 255,0.85)`. Ports must grow on node hover; a target this small cannot rely on a tooltip alone.
+- **Wires:** cubic beziers at `rgba(207, 184, 255,0.55)`, 2.5px and full Soft Violet when selected, with a transparent 14px stroke beneath for hit area. A wire in flight is a dashed straight line. Selecting a wire reveals an 18px round remove button at its midpoint.
 - **Inspector:** a 280px right rail on Sidebar Slate with a Step / Pipeline tab switch. Step holds step type, name, command or prompt, and the Gate toggle (an empty prompt shows until a node is selected). Pipeline holds name, run target, git hooks, and Chat toggles, keeping the header to breadcrumb, add-step, Cancel and Save.
 - Node shadows (`0 8px 24px rgba(0,0,0,0.35)`) are the documented exception to the Two-Shadow Rule: a node is a thing lifted off the canvas, and the shadow is what sells the plane.
 
@@ -309,12 +315,12 @@ A pipeline is authored on a node canvas, not in a list. This is the app's one sp
 The read-only counterpart in the sidebar, rendering the graph's resolved order as a vertical chain.
 - Steps carry a zero-padded mono index (`01`, `02`) and are joined by a lowercase `then`, or `and` where two steps share a parent. The failing step is marked and its descendants are annotated `skipped` in Neutral Grey (`#777772`).
 - Step kind is a badge, not a color alone: `SH` on `rgba(255,255,255,0.08)`, or the provider name on `rgba(184, 148, 255,0.18)` in AI Violet.
-- Status is a glyph at the row's end (`✓`, `✗`, `–`) or a Signal Lime spinner while running.
+- Status is a glyph at the row's end (`✓`, `✗`, `–`) or a Soft Violet spinner while running.
 - This view must express what the graph expresses. Where the canvas has branches or parallel paths, the chain shows them; it never flattens a graph into a false linear order.
 
 ### Run Log
 - Content surface is Terminal Pitch (`#181817`), monospace at 11px.
-- Ten line kinds carry distinct colors: default `#F0F0EC`, dim `#A1A19A`, command `#ffffff` bold, head `#E3F86C` bold, step `#F0F0EC` bold, ok `#87C9AE`, error `#FF625A`, ai `#B894FF`, warn `#FFBE2E`, echo `#C4C4BE`. Command, head, and step are bold; the rest are regular. Weight and prefix, not hue alone, separate the kinds.
+- Ten line kinds carry distinct colors: default `#F0F0EC`, dim `#A1A19A`, command `#ffffff` bold, head `#E0D0FF` bold, step `#F0F0EC` bold, ok `#87C9AE`, error `#FF625A`, ai `#B894FF`, warn `#FFBE2E`, echo `#C4C4BE`. Command, head, and step are bold; the rest are regular. Weight and prefix, not hue alone, separate the kinds.
 - In-progress steps use the `bfspin` rotation (`.8s linear infinite`) or the `bfpulse` opacity cycle. Both must degrade under `prefers-reduced-motion` to a static indicator that still shows the step is running.
 
 ## 6. Do's and Don'ts
@@ -323,16 +329,16 @@ The read-only counterpart in the sidebar, rendering the graph's resolved order a
 - **Do** build depth by moving surfaces along the neutral ramp (`#181817` → `#2D2D2B`), reinforced with hairline `#3E3E3A` borders.
 - **Do** keep terminal and run-log panes fully opaque at `#181817`.
 - **Do** use `rgba(255,255,255,0.05–0.14)` background washes for every hover state. That wash is the app's hover language.
-- **Do** mark completed work with a Signal Lime circle and Charcoal Ink check; pending work uses the same circle empty, in `#2A2A28`.
+- **Do** mark passed work with a Run Green check; pending work is an empty ring.
 - **Do** pair every status color with a glyph or word: "Passed", "Failed", "Skipped", "Not run on feature/x".
-- **Do** reserve SF Mono for commands, paths, branch names, and run output.
-- **Do** promote with weight (600) and the text color ramp. Display at 22px is reserved for a single empty-view headline.
+- **Do** reserve Atkinson Hyperlegible Mono for commands, paths, branch names, and run output.
+- **Do** promote with weight (500), the text color ramp and space. Display at 28px is reserved for a single headline.
 - **Do** honor `prefers-reduced-motion` on `bfspin` and `bfpulse`, degrading to a static indicator that still reports the running state.
 - **Do** check dim metadata (`#A1A19A`, `#777772`, `#595956`) for 4.5:1 against its actual surface.
 - **Do** show the real result, including git's refusal message or a missing CLI on PATH, in the interface's own type rather than swallowing it.
 
 ### Don't:
-- **Don't** build the **generic Electron app**. No browser-default buttons, no substitute font stack in place of SF Pro and SF Mono, no web-styled scrollbars over the app's own 10px `rgba(255,255,255,0.14)` thumb. If it reads as a website in a frame, rewrite it.
+- **Don't** build the **generic Electron app**. No browser-default buttons, no substitute font stack in place of SF Pro and Atkinson Hyperlegible Mono, no web-styled scrollbars over the app's own 10px `rgba(255,255,255,0.14)` thumb. If it reads as a website in a frame, rewrite it.
 - **Don't** build the **CI dashboard**. No heavy tables, no status-badge soup, no cluttered configuration forms. A pipeline is a node canvas to author and a numbered chain to read, never a grid of identical cards.
 - **Don't** build the **neon hacker terminal**. No matrix green, no glow, no text-shadow, no cyberpunk styling, and no decorative monospace on labels, headings, or buttons.
 - **Don't** build the **AI-product gradient SaaS**. No purple or blue gradients, no glassmorphism applied as decoration, no hero-metric cards, no sparkle icons. AI Violet marks a step type and nothing more.

@@ -9,7 +9,6 @@ function makeCtx(overrides: Partial<WorkspaceKeyCtx> = {}): WorkspaceKeyCtx {
     editor: null,
     paletteOpen: false,
     settingsOpen: false,
-    gitOpen: false,
     setSettingsOpen: vi.fn(),
     activeTab: 'tab-1',
     active: undefined,
