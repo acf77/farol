@@ -289,7 +289,11 @@ The checkout-shared todo list sits in a collapsible dock immediately above the c
 Passed work is a Run Green check. Pending is an empty ring. Running is the violet spinner; failed is a coral cross. Every status carries a glyph or a word.
 
 ### Source control sidebar
-A 360px column beside the chat, not a page over it. The header holds the branch, its target and how many commits are ahead. Four text tabs sit under it, with a hairline under the active one: Changes (files, commit, history), Pull request, Hooks and Log. Nothing is boxed.
+A 360px column beside the chat, not a page over it, on the app ground with no outer border. The header (20px top, 24px sides) holds the branch and its target in mono, how many commits are ahead, and a refresh icon. Four text tabs sit under it: Changes, Pull request, Hooks, Log. The active tab is weight 500 with a 1px line in the text color above the header hairline. The body scrolls, with 28px between sections and 24px side padding.
+- **Lists** are flat rows split by hairlines: files 36px, history 40px, checks 36px, merge strategies 44px, hooks 56px, conflict files 32px. No cards around lists.
+- **Fields** (commit message, title, description, base branch) sit on the raised surface: 10px radius for fields, 12px for the commit card. Body text in a field is 14px at weight 300.
+- **Remote actions** (push, create pull request, merge) are a 36px accent pill that you hold. While held, a violet sweep fills the pill and the label reads "Keep holding to …". When it cannot run it turns into a hairline-grey pill with a muted reason, such as "Waiting for checks". Beside Commit, push is a quiet text hold.
+- **States**: a clean tree shows one line and the push pill; an open pull request shows its checks, then "How to merge" once they pass; conflicts name the files and offer "Fix in Chat".
 
 ### Browser
 One sandboxed viewport per branch under quiet chrome: back, forward, reload, a phone-size toggle and a mono address field on Sidebar Slate. Errors name the rule inline, such as "Only http and https addresses open here."

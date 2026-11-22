@@ -34,6 +34,7 @@ export interface CheckRollup {
 /** A pull request as `gh pr view --json` prints it: GitHub's own GraphQL names and enums. */
 export interface PullRequestView {
   number: number
+  title?: string
   state?: string
   mergeable?: string
   baseRefName?: string
@@ -146,7 +147,7 @@ export async function findPullRequestNumber(ref: RepoRef): Promise<number | unde
   return undefined
 }
 
-const VIEW_PULL_REQUEST = `query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$number){number state mergeable baseRefName url isDraft commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){nodes{__typename ... on CheckRun{name status conclusion detailsUrl isRequired(pullRequestNumber:$number)} ... on StatusContext{context state targetUrl isRequired(pullRequestNumber:$number)}}}}}}}}}}`
+const VIEW_PULL_REQUEST = `query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$number){number title state mergeable baseRefName url isDraft commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){nodes{__typename ... on CheckRun{name status conclusion detailsUrl isRequired(pullRequestNumber:$number)} ... on StatusContext{context state targetUrl isRequired(pullRequestNumber:$number)}}}}}}}}}}`
 
 type CheckNode = CheckRollup & { isRequired?: boolean }
 

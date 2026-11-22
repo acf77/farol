@@ -13,22 +13,21 @@ import {
 } from '@shared/git-status'
 import {
   type AiProvider,
-  type GitFileKind,
   type GitHookInfo,
   type GitHubInfo,
   type GitStatus,
+  type GitStatusFile,
   type MergeStrategy,
   type PrCheck,
   type PrCheckState,
   type PrCheckSummary,
-  type PrDraft
+  type PrDraft,
+  type PullRequest
 } from '@shared/types'
 import { useGitPanel, type GitAction, type GitLogEntry, type MergedPr } from '../hooks/useGitPanel'
 import { remoteAccount } from '../remote-account'
 import { C, MONO, UI, ELLIPSIS } from '../theme'
-import { BranchDropdown, Button } from './controls'
-import { Field, HAIR, SettingsGroup, SparkIcon, fieldBox } from './editor-ui'
-import { CheckIcon, ChevronsUpDown, RefreshIcon, Spinner } from './icons'
+import { BranchDropdown } from './controls'
 
 interface Props extends ReturnType<typeof useGitPanel> {
   branch: string
@@ -60,28 +59,152 @@ function useEscapeClose(open: boolean, onClose: () => void): void {
   }, [open, onClose])
 }
 
+/* ---------------------------------------------------------------- type and layout, from Paper */
+
+const col = (gap: number): CSSProperties => ({ display: 'flex', flexDirection: 'column', gap, width: '100%' })
+const between: CSSProperties = { display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%' }
+const caps: CSSProperties = { fontSize: 11, fontWeight: 500, letterSpacing: '0.08em', lineHeight: '16px', textTransform: 'uppercase', color: C.faint }
+const lead: CSSProperties = { fontSize: 14, fontWeight: 300, lineHeight: '22px', color: C.text }
+const ui13: CSSProperties = { fontSize: 13, lineHeight: '20px' }
+const mono12: CSSProperties = { fontFamily: MONO, fontSize: 12, lineHeight: '20px' }
+const mono11: CSSProperties = { fontFamily: MONO, fontSize: 11, lineHeight: '16px' }
+const note12: CSSProperties = { fontSize: 12, fontWeight: 300, lineHeight: '16px' }
+const rule = (index: number): CSSProperties => (index ? { borderTop: `1px solid ${C.hair}` } : {})
+const bare: CSSProperties = { padding: 0, border: 0, background: 'transparent', font: 'inherit' }
+
+const AGO_UNIT: Record<string, string> = { second: 's', minute: 'm', hour: 'h', day: 'd', week: 'w', month: 'mo', year: 'y' }
+
+/** "12 minutes ago" as "12m". */
+function shortAgo(when: string): string {
+  const match = /^(\d+)\s+(second|minute|hour|day|week|month|year)s?\b/.exec(when.trim())
+  return match ? `${match[1]}${AGO_UNIT[match[2] as string]}` : when
+}
+
+/* ---------------------------------------------------------------- glyphs */
+
+function Stroke({ d, color, width = 1.1, join }: { d: string; color: string; width?: number; join?: boolean }) {
+  return <path d={d} fill="none" stroke={color} strokeWidth={width} strokeLinecap="round" strokeLinejoin={join ? 'round' : undefined} />
+}
+
+const svg = (size: number): CSSProperties & { width: number; height: number } => ({ width: size, height: size, display: 'block', flex: 'none' })
+
+function RefreshGlyph({ spinning }: { spinning: boolean }) {
+  return (
+    <svg viewBox="0 0 14 14" aria-hidden style={{ ...svg(14), animation: spinning ? 'bfspin 0.8s linear infinite' : 'none' }}>
+      <Stroke d="M11.5 7a4.5 4.5 0 1 1-1.4-3.2" color={C.textMuted} />
+      <Stroke d="M10.5 1.8v2.4H8.1" color={C.textMuted} join />
+    </svg>
+  )
+}
+
+const STATUS_PATH = {
+  passed: ['M3.5 8.5l3 3 6-7', C.green],
+  failed: ['M4.5 4.5l7 7M11.5 4.5l-7 7', C.red],
+  conflict: ['M4.5 4.5l7 7M11.5 4.5l-7 7', C.red],
+  skipped: ['M4.5 8h7', C.faint],
+  neutral: ['M4.5 8h7', C.faint]
+} as const
+
+/** 16 px status glyph used by checks and summaries. */
+function StatusGlyph({ state }: { state: PrCheckState | 'conflict' }) {
+  if (state === 'pending') {
+    return (
+      <svg viewBox="0 0 16 16" aria-hidden style={{ ...svg(16), animation: 'bfspin 0.8s linear infinite' }}>
+        <circle cx="8" cy="8" r="5" fill="none" stroke="#CFB8FF40" strokeWidth="1.25" />
+        <Stroke d="M8 3a5 5 0 0 1 5 5" color={C.accent} width={1.25} />
+      </svg>
+    )
+  }
+  const [d, color] = STATUS_PATH[state]
+  return (
+    <svg viewBox="0 0 16 16" aria-hidden style={svg(16)}>
+      <Stroke d={d} color={color} width={1.25} join />
+    </svg>
+  )
+}
+
+function UpDownGlyph() {
+  return (
+    <svg viewBox="0 0 14 14" aria-hidden style={svg(14)}>
+      <Stroke d="M4.5 5.5L7 3l2.5 2.5M4.5 8.5L7 11l2.5-2.5" color={C.faint} join />
+    </svg>
+  )
+}
+
+/* ---------------------------------------------------------------- controls */
+
+/** A quiet text action: "Unstage all", "Draft with AI", "Open on GitHub". */
+function TextAction({ children, disabled, title, onClick }: { children: ReactNode; disabled?: boolean; title?: string; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      className="bf-focus bf-link-btn"
+      disabled={disabled}
+      title={title}
+      onClick={onClick}
+      style={{ ...bare, ...ui13, flex: 'none', color: C.textMuted, cursor: disabled ? 'default' : 'pointer', opacity: disabled ? 0.4 : 1 }}
+    >
+      {children}
+    </button>
+  )
+}
+
+/** The accent pill: 36 px and full width for the main action of a tab, 32 px for Commit. */
+function Pill({ children, size = 'lg', disabled, title, onClick }: { children: ReactNode; size?: 'lg' | 'md'; disabled?: boolean; title?: string; onClick: () => void }) {
+  const lg = size === 'lg'
+  return (
+    <button
+      type="button"
+      className="bf-focus bf-btn-primary"
+      disabled={disabled}
+      title={title}
+      onClick={onClick}
+      style={{
+        ...bare,
+        ...ui13,
+        flex: 'none',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        fontWeight: 500,
+        whiteSpace: 'nowrap',
+        height: lg ? 36 : 32,
+        borderRadius: lg ? 18 : 16,
+        padding: lg ? 0 : '0 16px',
+        width: lg ? '100%' : undefined,
+        background: disabled && lg ? C.hair : C.accent,
+        color: disabled && lg ? C.textMuted : C.accentInk,
+        opacity: disabled && !lg ? 0.4 : 1,
+        cursor: disabled ? 'default' : 'pointer'
+      }}
+    >
+      {children}
+    </button>
+  )
+}
+
 const HOLD_MS = 2500
 
 /** Remote-reaching action: only fires after a 2.5 second press. */
 function HoldButton({
   label,
+  holdingLabel,
   busyLabel,
   busy,
   disabled,
   title,
-  onConfirm,
-  style,
-  primary
+  variant = 'pill',
+  onConfirm
 }: {
   label: string
+  holdingLabel: string
   busyLabel: string
   busy: boolean
   disabled: boolean
   title: string
+  /** `pill`: the full-width accent button. `text`: a quiet label beside Commit. */
+  variant?: 'pill' | 'text'
   onConfirm: () => void
-  style?: CSSProperties
-  /** Lime at rest, with a darker sweep so the hold progress stays visible. */
-  primary?: boolean
 }) {
   const [holding, setHolding] = useState(false)
   const timer = useRef<number | null>(null)
@@ -122,15 +245,16 @@ function HoldButton({
     }, HOLD_MS)
   }
 
+  const pill = variant === 'pill'
+  const inactive = disabled || busy
+  const text = holding ? C.text : pill ? (inactive ? C.textMuted : C.accentInk) : C.textMuted
   return (
-    <Button
-      variant={primary ? 'primary' : 'secondary'}
-      size="md"
-      disabled={disabled || busy}
+    <button
+      type="button"
+      disabled={inactive}
       title={holding ? 'Keep holding to confirm' : title}
       aria-label={`${label}. Hold until the button fills to confirm`}
-      aria-disabled={disabled || busy}
-      className={`bf-hold-btn${primary ? ' is-primary' : ''}${holding ? ' is-holding' : ''}`}
+      className={`bf-focus bf-hold-btn${holding ? ' is-holding' : ''}`}
       onPointerDown={(event) => {
         if (event.button !== 0) return
         event.preventDefault()
@@ -150,195 +274,110 @@ function HoldButton({
       onBlur={cancel}
       onContextMenu={(event) => event.preventDefault()}
       style={{
-        flex: 1,
-        color: holding || primary ? C.accentInk : undefined,
-        opacity: disabled && !busy ? 0.45 : undefined,
-        cursor: disabled && !busy ? 'not-allowed' : undefined,
+        ...bare,
+        ...ui13,
+        flex: 'none',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        fontWeight: pill ? 500 : 400,
+        color: text,
+        cursor: inactive ? 'default' : 'pointer',
         ['--bf-hold-ms' as string]: `${HOLD_MS}ms`,
-        ...style
+        ...(pill
+          ? { width: '100%', height: 36, borderRadius: 18, background: holding || inactive ? C.hair : C.accent }
+          : { height: 20 })
       }}
     >
-      <span className="bf-hold-fill" aria-hidden />
-      <span className="bf-hold-label">
-        {busy ? <><Spinner /> {busyLabel}</> : label}
-      </span>
-    </Button>
+      {pill && <span className="bf-hold-fill" aria-hidden />}
+      <span className="bf-hold-label">{busy ? busyLabel : holding ? holdingLabel : label}</span>
+    </button>
   )
 }
 
-const CARD_BORDER = 'rgba(240, 240, 236, 0.08)'
-const SOFT_BORDER = 'rgba(240, 240, 236, 0.08)'
-const BG = C.app
-const WELL = 'oklch(0.15 0.004 95)'
-const AI_FILL = 'rgba(207, 184, 255, 0.12)'
-const BLOCKS = 'oklch(0.82 0.12 80)'
+/** The raised surface behind title, description and message fields. */
+const raised: CSSProperties = { background: C.sidebar, boxSizing: 'border-box', width: '100%' }
 
-const sectionLabel: CSSProperties = {
-  color: C.faint,
-  fontSize: 11,
-  letterSpacing: '0.08em',
-  textTransform: 'uppercase'
-}
-
-const card: CSSProperties = {
-  borderRadius: 12,
-  background: C.sidebar,
-  border: `1px solid ${CARD_BORDER}`,
-  minWidth: 0
-}
-
-const KIND: Record<GitFileKind, { letter: string; color: string }> = {
-  modified: { letter: 'M', color: BLOCKS },
-  added: { letter: 'A', color: C.green },
-  deleted: { letter: 'D', color: C.red },
-  renamed: { letter: 'R', color: C.purpleSoft },
-  untracked: { letter: 'U', color: C.accent },
-  conflict: { letter: '!', color: C.red }
-}
-
-function splitPath(path: string): { dir: string; file: string } {
-  const slash = path.lastIndexOf('/') + 1
-  return { dir: path.slice(0, slash), file: path.slice(slash) }
-}
-
-function PathLabel({ path, size }: { path: string; size: number }) {
-  const { dir, file } = splitPath(path)
+function SectionHead({ label, meta, action }: { label: string; meta?: string; action?: ReactNode }) {
   return (
-    <span title={path} style={{ flex: 1, minWidth: 0, ...ELLIPSIS, fontFamily: MONO, fontSize: size }}>
-      <span style={{ color: C.faint }}>{dir}</span>
-      {file}
-    </span>
-  )
-}
-
-function Section({ label, meta, action, children }: { label: string; meta?: string; action?: ReactNode; children: ReactNode }) {
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-        <span style={sectionLabel}>{label}</span>
-        {meta && <span style={{ fontSize: 11, color: C.fainter }}>{meta}</span>}
-        <span style={{ flex: 1 }} />
-        {action}
-      </div>
-      {children}
+    <div style={{ ...between, height: 20, flexShrink: 0 }}>
+      <span style={caps}>{label}</span>
+      {action ?? (meta && <span style={{ fontSize: 12, lineHeight: '16px', color: C.faint }}>{meta}</span>)}
     </div>
   )
 }
 
-/** Quiet text action used beside section labels and inside status wells. */
-function LinkButton({ children, disabled, onClick }: { children: ReactNode; disabled?: boolean; onClick: () => void }) {
+/** "chat/" in faint, "Turn.tsx" in full. */
+function PathLabel({ path, color }: { path: string; color: string }) {
+  const slash = path.lastIndexOf('/') + 1
   return (
-    <button
-      type="button"
-      className="bf-focus bf-link-btn"
-      disabled={disabled}
-      onClick={onClick}
-      style={{ padding: 0, border: 'none', background: 'transparent', font: 'inherit', fontSize: 12, color: C.textRow, cursor: disabled ? 'default' : 'pointer', opacity: disabled ? 0.4 : 1 }}
-    >
-      {children}
-    </button>
+    <span title={path} style={{ ...mono12, flex: 1, minWidth: 0, color, ...ELLIPSIS }}>
+      <span style={{ color: C.faint }}>{path.slice(0, slash)}</span>
+      {path.slice(slash)}
+    </span>
   )
 }
 
-function AiButton({ busy, disabled, title, onClick, style, label = 'Draft with AI', busyLabel = 'Drafting…' }: { busy: boolean; disabled: boolean; title?: string; onClick: () => void; style?: CSSProperties; label?: string; busyLabel?: string }) {
-  return (
-    <button
-      type="button"
-      className="bf-focus bf-ai-btn"
-      disabled={disabled}
-      title={title}
-      onClick={onClick}
-      style={{ flex: 'none', whiteSpace: 'nowrap', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6, padding: '5px 10px', border: 'none', borderRadius: 7, background: AI_FILL, color: C.purpleSoft, font: 'inherit', fontSize: 12, fontWeight: 500, cursor: disabled ? 'default' : 'pointer', opacity: disabled && !busy ? 0.5 : 1, ...style }}
-    >
-      {busy ? <Spinner size={12} color={C.purpleSoft} /> : <SparkIcon />}
-      <span>{busy ? busyLabel : label}</span>
-    </button>
-  )
-}
+/* ---------------------------------------------------------------- changes tab */
 
 /** Files listed before the rest fold behind "Show more". */
 const CHANGES_PREVIEW = 5
 
-function ChangesSection({
-  status,
-  selectedFiles,
-  onSelected,
-  onSelectAll
-}: {
-  status: GitStatus | null
-  selectedFiles: string[]
-  onSelected: (file: string, selected: boolean) => void
-  onSelectAll: (files: string[]) => void
-}) {
-  const files = status ? committableChanges(status) : []
-  const selected = new Set(selectedFiles)
-  const allSelected = files.length > 0 && files.every((file) => selected.has(file.path))
-  const [expanded, setExpanded] = useState(false)
-  const collapsible = files.length > CHANGES_PREVIEW
-  const shown = collapsible && !expanded ? files.slice(0, CHANGES_PREVIEW) : files
-
+function CheckBox({ on }: { on: boolean }) {
   return (
-    <Section
-      label="Changes"
-      meta={files.length ? `${files.filter((file) => selected.has(file.path)).length} of ${files.length} staged` : undefined}
-      action={
-        files.length > 0 && (
-          <LinkButton onClick={() => onSelectAll(allSelected ? [] : files.map((file) => file.path))}>
-            {allSelected ? 'Unstage all' : 'Stage all'}
-          </LinkButton>
-        )
-      }
+    <span
+      aria-hidden
+      className="bf-file-box"
+      style={{ width: 16, height: 16, flex: 'none', borderRadius: 5, display: 'grid', placeItems: 'center', background: on ? C.accent : 'transparent', boxShadow: on ? 'none' : 'inset 0 0 0 1px #F0F0EC40' }}
     >
-      <div style={{ ...card, overflow: 'hidden' }}>
-        {!status && <div style={{ padding: 14, color: C.textMuted, fontSize: 12.5 }}>Reading working changes…</div>}
-        {status && !files.length && (
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: 14, color: C.textMuted, fontSize: 12.5 }}>
-            <CheckIcon size={12} color={C.green} />
-            <span>{status.clean ? 'Working tree clean' : 'No committable files'}</span>
-          </div>
-        )}
-        {shown.map((file, index) => {
-          const kind = KIND[file.kind]
-          const on = selected.has(file.path)
-          return (
-            <label
-              key={file.path}
-              className="bf-file-row"
-              style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '10px 14px', cursor: 'pointer', borderBottom: index === shown.length - 1 && !collapsible ? 'none' : `1px solid ${SOFT_BORDER}` }}
-            >
-              <input
-                type="checkbox"
-                checked={on}
-                onChange={(event) => onSelected(file.path, event.target.checked)}
-                style={{ position: 'absolute', opacity: 0, pointerEvents: 'none' }}
-              />
-              <span
-                aria-hidden
-                className="bf-file-box"
-                style={{ width: 15, height: 15, borderRadius: 4, flex: 'none', display: 'grid', placeItems: 'center', background: on ? C.accent : 'transparent', border: `1px solid ${on ? C.accent : C.fainter}` }}
-              >
-                {on && <CheckIcon size={9} color={C.accentInk} strokeWidth={3} />}
-              </span>
-              <span style={{ width: 12, fontFamily: MONO, fontSize: 11, fontWeight: 600, color: kind.color }}>{kind.letter}</span>
-              <PathLabel path={file.path} size={12} />
-              {!!file.added && <span style={{ fontFamily: MONO, fontSize: 11, color: C.green }}>+{file.added}</span>}
-              {!!file.removed && <span style={{ fontFamily: MONO, fontSize: 11, color: C.red }}>−{file.removed}</span>}
-            </label>
-          )
-        })}
-        {collapsible && (
-          <div style={{ display: 'flex', justifyContent: 'center', padding: '4px 14px' }}>
-            <Button variant="ghost" size="sm" aria-expanded={expanded} onClick={() => setExpanded((open) => !open)}>
-              {expanded ? 'Show less' : `Show more (${files.length - CHANGES_PREVIEW})`}
-            </Button>
-          </div>
-        )}
-      </div>
-    </Section>
+      {on && (
+        <svg viewBox="0 0 12 12" aria-hidden style={svg(12)}>
+          <Stroke d="M2.5 6.5l2.2 2.2L9.5 3.5" color={C.accentInk} width={1.5} join />
+        </svg>
+      )}
+    </span>
   )
 }
 
-function CommitSection({
+function FileRow({ file, index, on, onSelected }: { file: GitStatusFile; index: number; on: boolean; onSelected: (selected: boolean) => void }) {
+  return (
+    <label className="bf-file-row" style={{ display: 'flex', alignItems: 'center', gap: 12, height: 36, cursor: 'pointer', ...rule(index) }}>
+      <input type="checkbox" checked={on} onChange={(event) => onSelected(event.target.checked)} style={{ position: 'absolute', opacity: 0, pointerEvents: 'none' }} />
+      <CheckBox on={on} />
+      <PathLabel path={file.path} color={on ? C.text : C.textMuted} />
+      <span style={{ ...mono11, flex: 'none', color: file.added ? C.green : C.faint }}>{file.added ? `+${file.added}` : '0'}</span>
+      <span style={{ ...mono11, flex: 'none', width: 24, textAlign: 'right', color: file.removed ? C.red : C.faint }}>{file.removed ? `−${file.removed}` : '0'}</span>
+    </label>
+  )
+}
+
+function ChangesList({ files, selectedFiles, onSelected, onSelectAll }: { files: GitStatusFile[]; selectedFiles: string[]; onSelected: (file: string, selected: boolean) => void; onSelectAll: (files: string[]) => void }) {
+  const selected = new Set(selectedFiles)
+  const allSelected = files.every((file) => selected.has(file.path))
+  const [expanded, setExpanded] = useState(false)
+  const collapsible = files.length > CHANGES_PREVIEW
+  const shown = collapsible && !expanded ? files.slice(0, CHANGES_PREVIEW) : files
+  return (
+    <div style={col(8)}>
+      <SectionHead
+        label={`${files.length} ${files.length === 1 ? 'change' : 'changes'}`}
+        action={<TextAction onClick={() => onSelectAll(allSelected ? [] : files.map((file) => file.path))}>{allSelected ? 'Unstage all' : 'Stage all'}</TextAction>}
+      />
+      <div style={col(0)}>
+        {shown.map((file, index) => (
+          <FileRow key={file.path} file={file} index={index} on={selected.has(file.path)} onSelected={(on) => onSelected(file.path, on)} />
+        ))}
+        {collapsible && (
+          <div style={{ display: 'flex', alignItems: 'center', height: 36, ...rule(1) }}>
+            <TextAction onClick={() => setExpanded((open) => !open)}>{expanded ? 'Show less' : `Show more (${files.length - CHANGES_PREVIEW})`}</TextAction>
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
+function CommitBlock({
   provider,
   model,
   draft,
@@ -365,218 +404,143 @@ function CommitSection({
   onCommit: () => void
   onPush: () => void
 }) {
-  const selectedReason = selectedCount ? null : 'Select at least one file to commit.'
-  const blocked = commitReason ?? selectedReason
+  const blocked = commitReason ?? (selectedCount ? null : 'Select at least one file to commit.')
   const canGenerate = !blocked && !gitAction
   const canCommit = canGenerate && !!draft.message.trim()
-  const canPush = !pushReason && !gitAction
-
   return (
-    <Section label="Commit">
-      <div style={card}>
-        {draft.skipped.length > 0 && (
-          <div style={{ padding: '10px 14px 0', color: C.yellow, fontSize: 11, overflowWrap: 'anywhere' }}>
-            Excluded possible secrets: {draft.skipped.join(', ')}
-          </div>
-        )}
+    <div style={col(12)}>
+      {draft.skipped.length > 0 && <span style={{ ...note12, color: C.yellow }}>Excluded possible secrets: {draft.skipped.join(', ')}</span>}
+      <div style={{ ...raised, borderRadius: 12, display: 'flex', flexDirection: 'column', gap: 14, padding: '14px 16px' }}>
         <textarea
           value={draft.message}
           onChange={(event) => onDraftMessage(event.target.value)}
-          rows={4}
+          rows={2}
           disabled={gitAction === 'commit'}
           placeholder="Summarize your changes…"
           spellCheck={false}
           aria-label="Commit message"
-          style={{ display: 'block', width: '100%', boxSizing: 'border-box', padding: 14, border: 'none', background: 'transparent', color: C.text, fontFamily: MONO, fontSize: 12.5, lineHeight: 1.6, resize: 'vertical', outline: 'none' }}
+          className="bf-focus"
+          style={{ ...bare, ...lead, display: 'block', width: '100%', minHeight: 44, resize: 'none', outline: 'none', color: C.text, userSelect: 'text' }}
         />
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 10px', borderTop: `1px solid ${SOFT_BORDER}` }}>
-          <AiButton
-            busy={gitAction === 'generate'}
-            disabled={!canGenerate}
-            title={blocked ?? `Generate with ${aiSelectionLabel(provider, model)}`}
-            onClick={onPrepare}
-          />
-          <span style={{ flex: 1 }} />
+        <span style={{ alignSelf: 'flex-start' }}>
+          <TextAction disabled={!canGenerate} title={blocked ?? `Generate with ${aiSelectionLabel(provider, model)}`} onClick={onPrepare}>
+            {gitAction === 'generate' ? 'Drafting…' : 'Draft with AI'}
+          </TextAction>
+        </span>
+      </div>
+      <div style={between}>
+        {ahead > 0 ? (
           <HoldButton
-            label={`Push${ahead > 0 ? ` ${ahead}` : ''}`}
+            variant="text"
+            label={`Hold to push ${ahead}`}
+            holdingLabel={`Keep holding to push ${ahead}`}
             busyLabel="Pushing…"
             busy={gitAction === 'push'}
-            disabled={!canPush}
+            disabled={!!pushReason || !!gitAction}
             title={pushReason ?? `Hold to push ${ahead} commit${ahead === 1 ? '' : 's'}`}
             onConfirm={onPush}
-            style={{ flex: 'none', height: 30, padding: '0 14px', borderRadius: 7, background: C.panel, border: `1px solid ${SOFT_BORDER}`, color: C.text, fontSize: 12.5, fontWeight: 500 }}
           />
-          <Button
-            variant="primary"
-            size="md"
-            disabled={!canCommit}
-            title={blocked ?? (!draft.message.trim() ? 'Enter a commit message.' : undefined)}
-            onClick={onCommit}
-            style={{ height: 30, padding: '0 16px', borderRadius: 7, fontSize: 12.5, opacity: canCommit ? 1 : 0.4, background: C.accent }}
-          >
-            {gitAction === 'commit' ? <><Spinner color={C.accentInk} /> Committing…</> : `Commit${selectedCount ? ` ${selectedCount}` : ''}`}
-          </Button>
-        </div>
+        ) : (
+          <span />
+        )}
+        <Pill size="md" disabled={!canCommit} title={blocked ?? (!draft.message.trim() ? 'Enter a commit message.' : undefined)} onClick={onCommit}>
+          {gitAction === 'commit' ? 'Committing…' : `Commit${selectedCount ? ` ${selectedCount}` : ''}`}
+        </Pill>
       </div>
-    </Section>
-  )
-}
-
-function HistorySection({ commits, unpushed }: { commits: ReturnType<typeof useGitPanel>['commits']; unpushed: number }) {
-  return (
-    <Section label="History">
-      {!commits.length && <div style={{ color: C.textMuted, fontSize: 12.5 }}>No commits yet</div>}
-      <div style={{ display: 'flex', flexDirection: 'column' }}>
-        {commits.map((commit, index) => {
-          const last = index === commits.length - 1
-          return (
-            <div key={commit.hash} style={{ display: 'flex', gap: 14 }}>
-              <div style={{ width: 12, flex: 'none', display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
-                <div style={{ width: 9, height: 9, marginTop: 4, flex: 'none', borderRadius: '50%', background: index === 0 ? C.accent : BG, border: `1.5px solid ${index === 0 ? C.accent : C.fainter}` }} />
-                <div style={{ width: 1, flex: 1, marginTop: 4, background: 'oklch(0.3 0.006 95)', opacity: last ? 0 : 1 }} />
-              </div>
-              <div style={{ flex: 1, minWidth: 0, paddingBottom: 18 }}>
-                <div style={{ display: 'flex', gap: 12, alignItems: 'baseline' }}>
-                  <span title={commit.subject} style={{ flex: 1, minWidth: 0, fontSize: 13, fontWeight: 500, ...ELLIPSIS }}>{commit.subject}</span>
-                  <span style={{ flex: 'none', fontFamily: MONO, fontSize: 11, color: C.faint }}>{commit.hash}</span>
-                </div>
-                <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 3, fontSize: 11.5, color: C.faint }}>
-                  <span>{commit.author}{commit.when ? ` · ${commit.when}` : ''}</span>
-                  {index < unpushed && (
-                    <span style={{ padding: '1px 7px', borderRadius: 20, background: 'oklch(1 0 0 / 0.05)', fontSize: 10.5, color: C.textRow }}>not pushed</span>
-                  )}
-                </div>
-              </div>
-            </div>
-          )
-        })}
-      </div>
-    </Section>
-  )
-}
-
-function ConflictPaths({ title, files }: { title: string; files: string[] }) {
-  if (!files.length) return null
-  return (
-    <div style={{ borderTop: `1px solid ${SOFT_BORDER}` }}>
-      <div style={{ padding: '9px 12px 0', color: C.red, fontSize: 11 }}>{title}</div>
-      {files.map((file) => (
-        <div key={file} style={{ display: 'flex', alignItems: 'center', padding: '7px 12px' }}>
-          <PathLabel path={file} size={11.5} />
-        </div>
-      ))}
     </div>
   )
 }
 
-/** Human-readable Actions roll-up for the Pull request card. */
-function checksSummaryLabel(summary: PrCheckSummary): string {
-  if (summary.state === 'unavailable') return 'GitHub Actions status unavailable'
-  if (summary.state === 'none') return 'No GitHub Actions checks'
-  if (summary.state === 'pending') return `Checks running · ${summary.pending} pending`
-  if (summary.state === 'failed') return `Checks failing · ${summary.failed} failed`
-  return `Checks passed · ${summary.passed} passed`
-}
-
-const CHECK_LABEL: Record<PrCheckState, { text: string; color: string }> = {
-  passed: { text: 'Passed', color: C.green },
-  failed: { text: 'Failed', color: C.red },
-  pending: { text: 'Running', color: BLOCKS },
-  skipped: { text: 'Skipped', color: C.faint },
-  neutral: { text: 'Neutral', color: C.faint }
-}
-
-function CheckRows({ checks }: { checks: PrCheck[] }) {
+function CleanBlock({ status, ahead, gitAction, pushReason, onPush }: { status: GitStatus; ahead: number; gitAction: GitAction | null; pushReason: string | null; onPush: () => void }) {
+  const text = !status.clean
+    ? 'No files to commit.'
+    : ahead > 0
+      ? `Working tree clean. ${ahead} ${ahead === 1 ? 'commit is' : 'commits are'} waiting to be pushed.`
+      : 'Working tree clean. Nothing to push.'
   return (
-    <>
-      {checks.map((check) => {
-        const label = CHECK_LABEL[check.state]
-        return (
-          <div key={check.name} style={{ display: 'flex', alignItems: 'center', gap: 8, paddingLeft: 15, fontSize: 11.5 }}>
-            <span title={check.name} style={{ flex: 1, minWidth: 0, color: C.textMuted, ...ELLIPSIS }}>
-              {check.name}
-              {check.required ? ' · required' : ''}
-            </span>
-            <span style={{ flex: 'none', fontSize: 11, color: label.color }}>{label.text}</span>
-          </div>
-        )
-      })}
-    </>
-  )
-}
-
-const STRATEGY_COPY: Record<MergeStrategy, { label: string; short: string; hint: (base: string) => string }> = {
-  squash: { label: 'Squash and merge', short: 'Squash', hint: (base) => `One commit on ${base}` },
-  merge: { label: 'Merge commit', short: 'Merge', hint: () => 'Keep every commit' },
-  rebase: { label: 'Rebase and merge', short: 'Rebase', hint: () => 'Replay commits, no merge commit' }
-}
-
-/** Merge-strategy picker that opens upward from the merge row, per the design. */
-function StrategyMenu({ value, base, onChange }: { value: MergeStrategy | ''; base: string; onChange: (strategy: MergeStrategy) => void }) {
-  const [open, setOpen] = useState(false)
-  const box = useRef<HTMLDivElement>(null)
-
-  useEffect(() => {
-    if (!open) return
-    const away = (event: PointerEvent): void => {
-      if (!box.current?.contains(event.target as Node)) setOpen(false)
-    }
-    window.addEventListener('pointerdown', away)
-    return () => window.removeEventListener('pointerdown', away)
-  }, [open])
-
-  return (
-    <div
-      ref={box}
-      style={{ position: 'relative', flex: 'none' }}
-      onKeyDown={(event) => {
-        if (event.key !== 'Escape' || !open) return
-        event.stopPropagation()
-        setOpen(false)
-      }}
-    >
-      <button
-        type="button"
-        className="bf-focus"
-        aria-haspopup="menu"
-        aria-expanded={open}
-        aria-label="Merge strategy"
-        onClick={() => setOpen((on) => !on)}
-        style={{ display: 'flex', alignItems: 'center', gap: 6, height: 32, padding: '0 10px', borderRadius: 7, background: C.sidebar, border: `1px solid ${C.border}`, color: C.text, font: 'inherit', fontSize: 12, cursor: 'pointer' }}
-      >
-        <span>{value ? STRATEGY_COPY[value].short : 'Strategy'}</span>
-        <ChevronsUpDown size={9} color={C.faint} />
-      </button>
-      {open && (
-        <div role="menu" style={{ position: 'absolute', bottom: 38, left: 0, zIndex: 20, width: 200, padding: 4, borderRadius: 8, background: C.panel, border: `1px solid ${C.border}`, boxShadow: '0 12px 32px rgba(0,0,0,0.5)' }}>
-          {(Object.keys(STRATEGY_COPY) as MergeStrategy[]).map((key) => (
-            <button
-              key={key}
-              type="button"
-              role="menuitemradio"
-              aria-checked={key === value}
-              className="bf-focus bf-menu-item"
-              onClick={() => {
-                onChange(key)
-                setOpen(false)
-              }}
-              style={{ display: 'block', width: '100%', textAlign: 'left', padding: '7px 9px', border: 'none', borderRadius: 6, color: C.text, font: 'inherit', cursor: 'pointer', background: key === value ? 'oklch(1 0 0 / 0.07)' : 'transparent' }}
-            >
-              <div style={{ fontSize: 12.5 }}>{STRATEGY_COPY[key].label}</div>
-              <div style={{ fontSize: 11, color: C.faint, marginTop: 2 }}>{STRATEGY_COPY[key].hint(base)}</div>
-            </button>
-          ))}
-        </div>
+    <div style={col(16)}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+        <StatusGlyph state="passed" />
+        <span style={lead}>{text}</span>
+      </div>
+      {ahead > 0 && (
+        <HoldButton
+          label={`Hold to push ${ahead}`}
+          holdingLabel={`Keep holding to push ${ahead}`}
+          busyLabel="Pushing…"
+          busy={gitAction === 'push'}
+          disabled={!!pushReason || !!gitAction}
+          title={pushReason ?? `Hold to push ${ahead} commit${ahead === 1 ? '' : 's'}`}
+          onConfirm={onPush}
+        />
       )}
     </div>
   )
 }
 
-/**
- * Base branches a pull request from `branch` can target, and the one in effect.
- * The current branch cannot be its own base. Remote-only bases are shown by branch
- * name: `gh pr create --base` wants `staging`, not `origin/staging`.
- */
+function HistoryList({ commits, unpushed }: { commits: ReturnType<typeof useGitPanel>['commits']; unpushed: number }) {
+  return (
+    <div style={col(8)}>
+      <SectionHead label="History" meta={unpushed > 0 ? `${unpushed} not pushed` : undefined} />
+      {!commits.length && <span style={{ ...ui13, color: C.textMuted }}>No commits yet</span>}
+      <div style={col(0)}>
+        {commits.map((commit, index) => {
+          const pending = index < unpushed
+          return (
+            <div key={commit.hash} style={{ display: 'flex', alignItems: 'center', gap: 12, height: 40, ...rule(index) }}>
+              <span aria-hidden style={{ width: 6, height: 6, flex: 'none', borderRadius: 3, background: pending ? C.accent : '#F0F0EC33' }} />
+              <span title={commit.subject} style={{ ...ui13, flex: 1, minWidth: 0, color: pending ? C.text : C.textMuted, ...ELLIPSIS }}>{commit.subject}</span>
+              <span style={{ ...mono11, flex: 'none', color: C.faint }}>{shortAgo(commit.when)}</span>
+            </div>
+          )
+        })}
+      </div>
+    </div>
+  )
+}
+
+type CommitProps = Omit<Parameters<typeof CommitBlock>[0], 'commitReason' | 'pushReason' | 'selectedCount' | 'ahead'>
+
+function ChangesTab({
+  status,
+  selectedFiles,
+  commits,
+  ahead,
+  commitReason,
+  pushReason,
+  onSelected,
+  onSelectAll,
+  ...commit
+}: CommitProps & {
+  status: GitStatus | null
+  selectedFiles: string[]
+  commits: ReturnType<typeof useGitPanel>['commits']
+  commitReason: string | null
+  pushReason: string | null
+  onSelected: (file: string, selected: boolean) => void
+  onSelectAll: (files: string[]) => void
+}) {
+  const files = status ? committableChanges(status) : []
+  return (
+    <>
+      {!status && <span style={{ ...ui13, color: C.textMuted }}>Reading working changes…</span>}
+      {status && files.length === 0 && (
+        <CleanBlock status={status} ahead={ahead} gitAction={commit.gitAction} pushReason={pushReason} onPush={commit.onPush} />
+      )}
+      {files.length > 0 && (
+        <>
+          <ChangesList files={files} selectedFiles={selectedFiles} onSelected={onSelected} onSelectAll={onSelectAll} />
+          <CommitBlock {...commit} selectedCount={selectedFiles.length} ahead={ahead} commitReason={commitReason} pushReason={pushReason} />
+        </>
+      )}
+      <HistoryList commits={commits} unpushed={ahead} />
+    </>
+  )
+}
+
+/* ---------------------------------------------------------------- pull request tab */
+
+/** Base branches a pull request from `branch` can target, and the one in effect. */
 function resolvePrBase(
   branch: string,
   branches: string[],
@@ -599,60 +563,58 @@ function resolvePrBase(
   return { baseOptions, base }
 }
 
-function checksDot(state: PrCheckSummary['state']): string {
-  if (state === 'passed' || state === 'none') return C.green
-  if (state === 'failed') return C.red
-  if (state === 'pending') return C.yellow
-  return C.faint
+const STRATEGIES: { key: MergeStrategy; label: string; action: string; hint: (base: string) => string }[] = [
+  { key: 'squash', label: 'Squash', action: 'squash and merge', hint: (base) => `One commit on ${base}` },
+  { key: 'merge', label: 'Merge commit', action: 'merge', hint: () => 'Keep every commit' },
+  { key: 'rebase', label: 'Rebase', action: 'rebase and merge', hint: () => 'Replay, no merge commit' }
+]
+
+const CHECK_TEXT: Record<PrCheckState, string> = { passed: 'Passed', failed: 'Failed', pending: 'Running', skipped: 'Skipped', neutral: 'Neutral' }
+
+function PrHead({ label, title, url }: { label: string; title?: string; url?: string }) {
+  return (
+    <div style={col(6)}>
+      <div style={between}>
+        <span style={{ ...mono12, lineHeight: '16px', color: C.faint }}>{label}</span>
+        {url && <TextAction title="Open the pull request on GitHub" onClick={() => window.open(url, '_blank', 'noopener,noreferrer')}>Open on GitHub</TextAction>}
+      </div>
+      {title && <span style={{ fontSize: 16, fontWeight: 500, lineHeight: '24px', color: C.text }}>{title}</span>}
+    </div>
+  )
 }
 
-function PullRequestTab({
-  branch,
-  status,
-  github,
-  gitAction,
-  baseOptions,
-  base,
-  prDraft,
-  mergedPr,
-  provider,
-  model,
-  mergeStrategy,
-  onBase,
-  onNewPr,
-  onPrTitle,
-  onPrDescription,
-  onPreparePr,
-  onMergeStrategy,
-  onFixConflicts,
-  onCreatePr,
-  onMergePr,
-  onSignIn
-}: {
-  branch: string
-  status: GitStatus | null
-  github: GitHubInfo | null
-  gitAction: GitAction | null
-  baseOptions: string[]
-  base: string
-  prDraft: PrDraft
-  mergedPr: MergedPr | null
-  provider: AiProvider
-  model?: string
-  mergeStrategy: MergeStrategy | ''
-  onBase: (base: string) => void
-  onNewPr: () => void
-  onPrTitle: (title: string) => void
-  onPrDescription: (description: string) => void
-  onPreparePr: (base: string) => void
-  onMergeStrategy: (strategy: MergeStrategy | '') => void
-  onFixConflicts: () => void
-  onCreatePr: (base: string, title: string, body: string) => void
-  onMergePr: (strategy: MergeStrategy, pr: MergedPr) => void
-  onSignIn: () => void
-}) {
+function ChecksList({ checks }: { checks: PrCheck[] }) {
+  return (
+    <div style={col(0)}>
+      {checks.map((check, index) => (
+        <div key={check.name} style={{ display: 'flex', alignItems: 'center', gap: 12, height: 36, ...rule(index) }}>
+          <StatusGlyph state={check.state} />
+          <span title={check.name} style={{ ...ui13, flex: 1, minWidth: 0, color: C.text, ...ELLIPSIS }}>
+            {check.name}
+            {check.required && <span style={{ color: C.faint }}> · required</span>}
+          </span>
+          <span style={{ fontSize: 12, lineHeight: '16px', color: C.textMuted }}>{CHECK_TEXT[check.state]}</span>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+function ChecksBlock({ checks }: { checks: PrCheckSummary }) {
+  const list = checks.checks
+  return (
+    <div style={col(8)}>
+      <span style={caps}>Checks · {checks.passed} of {list.length} passed</span>
+      <ChecksList checks={list} />
+    </div>
+  )
+}
+
+type PrFacts = ReturnType<typeof derivePrFacts>
+
+/** What the pull request tab needs to decide which state to show. */
+function derivePrFacts(status: GitStatus | null, github: GitHubInfo | null, gitAction: GitAction | null) {
   const attached = github?.available ? github.prs[0] : undefined
-  const merged = mergedPr?.branch === branch ? mergedPr : null
   const mergeLoaded = !!status?.conflicts.length || !!github || !!status?.baseMerge
   const mergeItems = mergeLoaded ? conflictStatusItems(status, github) : []
   const working = (status?.conflicts ?? []).map((file) => file.path)
@@ -672,207 +634,332 @@ function PullRequestTab({
         : !working.length && !conflictMergeBase(status, github)
           ? 'No pull request or base branch to check.'
           : 'Commit or stash local changes before merging the pull request base'
-  const prReason = github === null
-    ? 'Reading GitHub status…'
-    : !github.available
-      ? github.message || 'GitHub is unavailable.'
-      : pullRequestBlockReason(status)
-  const canCreatePr = !attached && !prReason && !gitAction
-  const canGeneratePr = !attached && !!base && !gitAction
-  const mergeReason = attached
-    ? mergePullRequestBlockReason(attached, mergeStrategy || null)
-    : 'No open pull request from this branch.'
-  const canMerge = !!attached && !mergeReason && !gitAction
-  const checks = attached?.checks
-  const mergeLabel = !attached
-    ? ''
-    : attached.hasConflicts
-      ? 'Resolve conflicts to merge'
-      : checks?.state === 'pending'
-        ? 'Waiting for checks'
-        : `Merge #${attached.number}`
-  const hasConflict = mergeItems.some((item) => item.tone === 'conflict')
-  const hasConflictFiles = working.length > 0 || predicted.length > 0
+  const conflictFiles = [...working, ...predicted]
+  const hasConflict = mergeItems.some((item) => item.tone === 'conflict') || !!attached?.hasConflicts
+  return { attached, mergeItems, conflictFiles, canCheck, fixTitle, hasConflict }
+}
 
+function ConflictBlock({ files, base, facts, gitAction, onFix }: { files: string[]; base: string; facts: PrFacts; gitAction: GitAction | null; onFix: () => void }) {
+  const text = files.length
+    ? `${files.length} ${files.length === 1 ? 'file conflicts' : 'files conflict'} with ${base}`
+    : (facts.mergeItems.find((item) => item.tone === 'conflict')?.text ?? `Conflicts with ${base}`)
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
-      <Field label="Merge into">
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <div title={branch} style={{ flex: 1, minWidth: 0, ...ELLIPSIS, padding: '8px 10px', borderRadius: 7, background: C.app, border: `1px solid ${SOFT_BORDER}`, fontFamily: MONO, fontSize: 12, color: C.textMuted }}>
-            {branch}
-          </div>
-          <span style={{ flex: 'none', color: C.fainter }}>→</span>
-          <div style={{ flex: 1, minWidth: 0 }}>
-            <BranchDropdown
-              value={base || 'Repository default'}
-              groups={[{ label: 'Base branch', branches: baseOptions }]}
-              disabled={!!attached}
-              onChange={onBase}
-              style={{ width: '100%', height: 34, borderRadius: 7, fontFamily: MONO, fontSize: 12, background: C.app, border: `1px solid ${C.border}` }}
-            />
-          </div>
+    <>
+      <div style={col(8)}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+          <StatusGlyph state="conflict" />
+          <span style={{ ...lead, flex: 1 }}>{text}</span>
         </div>
-      </Field>
-
-      <div style={{ borderRadius: 9, background: C.app, border: `1px solid ${SOFT_BORDER}`, overflow: 'hidden' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '10px 12px' }}>
-          <span style={{ width: 7, height: 7, flex: 'none', borderRadius: '50%', background: hasConflict ? C.red : mergeItems.some((item) => item.tone === 'ok') ? C.green : C.faint }} />
-          <span style={{ flex: 1, minWidth: 0, fontSize: 12, lineHeight: 1.4, color: C.textRow }}>
-            {mergeItems[0]?.text ?? 'Merge status unknown'}
-          </span>
-          {hasConflict && (
-            <AiButton
-              label="Fix with AI"
-              busyLabel="Fixing…"
-              busy={gitAction === 'conflicts'}
-              disabled={!canCheck}
-              title={fixTitle}
-              onClick={onFixConflicts}
-            />
-          )}
-        </div>
-        {mergeItems.slice(1).map((item) => (
-          <div key={item.text} style={{ padding: '0 12px 10px 29px', color: item.tone === 'conflict' ? C.red : C.textMuted, fontSize: 11.5 }}>
-            {item.text}
+        {files.length > 0 && (
+          <div style={{ ...col(0), paddingLeft: 28, width: 'auto' }}>
+            {files.map((file, index) => (
+              <div key={file} style={{ display: 'flex', alignItems: 'center', height: 32, ...rule(index) }}>
+                <PathLabel path={file} color={C.text} />
+              </div>
+            ))}
           </div>
-        ))}
-        {hasConflictFiles && (
-          <>
-            <ConflictPaths title="Working tree conflicts" files={working} />
-            <ConflictPaths title="Predicted conflicts" files={predicted} />
-          </>
         )}
       </div>
+      <div style={col(12)}>
+        <Pill disabled={!facts.canCheck} title={facts.fixTitle} onClick={onFix}>{gitAction === 'conflicts' ? 'Fixing…' : 'Fix in Chat'}</Pill>
+        <span style={{ ...note12, color: C.textMuted, textAlign: 'center' }}>Merging unlocks once the conflicts are resolved</span>
+      </div>
+    </>
+  )
+}
 
-      {attached && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 14, padding: 14, borderRadius: 12, background: C.app, border: `1px solid ${CARD_BORDER}` }}>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <span style={{ padding: '2px 8px', borderRadius: 20, background: 'oklch(0.78 0.09 160 / 0.14)', color: C.green, fontSize: 11, fontWeight: 500 }}>
-                {attached.isDraft ? 'Draft' : 'Open'}
-              </span>
-              <span style={{ fontFamily: MONO, fontSize: 11.5, color: C.faint }}>#{attached.number}</span>
-            </div>
-            <div title={`${branch} → ${attached.base ?? base}`} style={{ fontSize: 11.5, color: C.faint, ...ELLIPSIS }}>
-              {branch} → {attached.base ?? base}
-            </div>
-          </div>
-
-          {checks && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingTop: 12, borderTop: `1px solid ${SOFT_BORDER}` }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <span style={{ width: 7, height: 7, flex: 'none', borderRadius: '50%', background: checksDot(checks.state) }} />
-                <span style={{ flex: 1, minWidth: 0, fontSize: 12.5, fontWeight: 500 }}>{checksSummaryLabel(checks)}</span>
-              </div>
-              <CheckRows checks={checks.checks} />
-            </div>
-          )}
-
-          <div style={{ display: 'flex', gap: 8 }}>
-            <StrategyMenu value={mergeStrategy} base={attached.base ?? base} onChange={onMergeStrategy} />
-            <HoldButton
-              label={mergeLabel}
-              busyLabel="Merging…"
-              busy={gitAction === 'merge'}
-              disabled={!canMerge}
-              title={mergeReason ?? `Hold to ${mergeStrategy} merge pull request #${attached.number}`}
-              onConfirm={() => {
-                if (!mergeStrategy) return
-                onMergePr(mergeStrategy, { number: attached.number, url: attached.url })
-              }}
-              style={{ height: 32, padding: 0, borderRadius: 7, fontSize: 12.5, fontWeight: 600, opacity: canMerge || gitAction === 'merge' ? 1 : 0.35 }}
-              primary
-            />
-          </div>
-
-          {attached.url && (
-            <button
-              type="button"
-              className="bf-focus bf-hover-fill"
-              title={`Open pull request #${attached.number} on GitHub`}
-              onClick={() => window.open(attached.url, '_blank', 'noopener,noreferrer')}
-              style={{ padding: '7px 0', textAlign: 'center', borderRadius: 7, background: C.panel, border: `1px solid ${SOFT_BORDER}`, color: C.text, font: 'inherit', fontSize: 12, fontWeight: 500, cursor: 'pointer' }}
-            >
-              Open on GitHub
-            </button>
-          )}
+function MergeBlock({
+  pr,
+  base,
+  checks,
+  mergeStrategy,
+  gitAction,
+  onMergeStrategy,
+  onMergePr
+}: {
+  pr: PullRequest
+  base: string
+  checks: PrCheckSummary | undefined
+  mergeStrategy: MergeStrategy | ''
+  gitAction: GitAction | null
+  onMergeStrategy: (strategy: MergeStrategy) => void
+  onMergePr: (strategy: MergeStrategy, pr: MergedPr) => void
+}) {
+  const [showChecks, setShowChecks] = useState(false)
+  const reason = mergePullRequestBlockReason(pr, mergeStrategy || null)
+  const current = STRATEGIES.find((s) => s.key === mergeStrategy)
+  const passed = checks && checks.state === 'passed' ? `${checks.passed} checks passed` : 'No checks to wait for'
+  return (
+    <>
+      <div style={col(8)}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+          <StatusGlyph state="passed" />
+          <span style={{ ...lead, flex: 1 }}>{passed} · no conflicts with {base}</span>
+          {checks && checks.checks.length > 0 && <TextAction onClick={() => setShowChecks((on) => !on)}>{showChecks ? 'Hide' : 'Show'}</TextAction>}
         </div>
-      )}
-
-      {!attached && merged && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 14, padding: 14, borderRadius: 12, background: C.app, border: `1px solid ${CARD_BORDER}` }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <span style={{ padding: '2px 8px', borderRadius: 20, background: 'oklch(0.78 0.09 160 / 0.14)', color: C.green, fontSize: 11, fontWeight: 500 }}>Merged</span>
-            <span style={{ fontFamily: MONO, fontSize: 11.5, color: C.faint }}>#{merged.number}</span>
-          </div>
-          <span style={{ fontSize: 12, color: C.textMuted, lineHeight: 1.45 }}>The latest pull request was merged.</span>
-          <Button variant="primary" onClick={onNewPr}>Create another pull request</Button>
-          {merged.url && (
-            <button
-              type="button"
-              className="bf-focus bf-hover-fill"
-              onClick={() => window.open(merged.url, '_blank', 'noopener,noreferrer')}
-              style={{ padding: '7px 0', textAlign: 'center', borderRadius: 7, background: C.panel, border: `1px solid ${SOFT_BORDER}`, color: C.text, font: 'inherit', fontSize: 12, fontWeight: 500, cursor: 'pointer' }}
-            >
-              Open on GitHub
-            </button>
-          )}
+        {showChecks && checks && <ChecksList checks={checks.checks} />}
+      </div>
+      <div style={col(8)}>
+        <span style={caps}>How to merge</span>
+        <div role="radiogroup" aria-label="How to merge" style={col(0)}>
+          {STRATEGIES.map((strategy, index) => {
+            const on = strategy.key === mergeStrategy
+            return (
+              <button
+                key={strategy.key}
+                type="button"
+                role="radio"
+                aria-checked={on}
+                className="bf-focus"
+                onClick={() => onMergeStrategy(strategy.key)}
+                style={{ ...bare, display: 'flex', alignItems: 'center', gap: 12, height: 44, width: '100%', textAlign: 'left', cursor: 'pointer', ...rule(index) }}
+              >
+                <span aria-hidden style={{ width: 16, height: 16, flex: 'none', borderRadius: 8, display: 'grid', placeItems: 'center', boxShadow: on ? `inset 0 0 0 1px ${C.accent}` : 'inset 0 0 0 1px #F0F0EC40' }}>
+                  {on && <span style={{ width: 8, height: 8, borderRadius: 4, background: C.accent }} />}
+                </span>
+                <span style={{ ...ui13, flex: 1, color: on ? C.text : C.textMuted }}>{strategy.label}</span>
+                <span style={{ ...note12, color: on ? C.textMuted : C.faint }}>{strategy.hint(base)}</span>
+              </button>
+            )
+          })}
         </div>
-      )}
+      </div>
+      <HoldButton
+        label={`Hold to ${current?.action ?? 'merge'}`}
+        holdingLabel="Keep holding to merge"
+        busyLabel="Merging…"
+        busy={gitAction === 'merge'}
+        disabled={!!reason || !!gitAction}
+        title={reason ?? `Hold to ${mergeStrategy} merge pull request #${pr.number}`}
+        onConfirm={() => {
+          if (mergeStrategy) onMergePr(mergeStrategy, { number: pr.number, url: pr.url })
+        }}
+      />
+    </>
+  )
+}
 
-      {!attached && !merged && (
+function OpenPr({
+  pr,
+  base,
+  facts,
+  gitAction,
+  mergeStrategy,
+  onMergeStrategy,
+  onFixConflicts,
+  onMergePr
+}: {
+  pr: PullRequest
+  base: string
+  facts: PrFacts
+  gitAction: GitAction | null
+  mergeStrategy: MergeStrategy | ''
+  onMergeStrategy: (strategy: MergeStrategy) => void
+  onFixConflicts: () => void
+  onMergePr: (strategy: MergeStrategy, pr: MergedPr) => void
+}) {
+  const checks = pr.checks
+  const waiting = checks?.state === 'pending' || checks?.state === 'failed'
+  return (
+    <>
+      <PrHead label={`#${pr.number} · ${pr.isDraft ? 'Draft' : 'Open'}`} title={pr.title} url={pr.url} />
+      {facts.hasConflict ? (
+        <ConflictBlock files={facts.conflictFiles} base={base} facts={facts} gitAction={gitAction} onFix={onFixConflicts} />
+      ) : waiting && checks ? (
         <>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 18 }}>
-              <span style={{ flex: 1, fontSize: 12, color: C.textMuted }}>Title</span>
-            </div>
-            <input
-              className="bf-input bf-focus"
-              value={prDraft.title}
-              onChange={(event) => onPrTitle(event.target.value)}
-              placeholder="Defaults to the latest commit"
-              aria-label="Pull request title"
-              style={fieldBox}
-            />
-          </div>
-          <Field label="Description" htmlFor="pr-description">
-            <textarea
-              id="pr-description"
-              className="bf-input bf-focus"
-              value={prDraft.description}
-              onChange={(event) => onPrDescription(event.target.value)}
-              rows={7}
-              placeholder="Optional"
-              aria-label="Pull request description"
-              spellCheck={false}
-              style={{ ...fieldBox, padding: '9px 10px', fontSize: 12.5, lineHeight: 1.55, resize: 'vertical' }}
-            />
-          </Field>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            <AiButton
-              busy={gitAction === 'generatePr'}
-              disabled={!canGeneratePr}
-              title={!base ? 'Choose a base branch before generating.' : gitAction ? 'Wait for the current Git action to finish' : `Generate with ${aiSelectionLabel(provider, model)}`}
-              onClick={() => onPreparePr(base)}
-              style={{ width: '100%', padding: '8px 10px' }}
-            />
-            <HoldButton
-              label="Create pull request"
-              busyLabel="Creating pull request…"
-              busy={gitAction === 'pr'}
-              disabled={!canCreatePr}
-              title={prReason ?? 'Hold to create a pull request on GitHub'}
-              onConfirm={() => onCreatePr(base, prDraft.title, prDraft.description)}
-              style={{ flex: 'none', width: '100%', height: 'auto', padding: '9px 0', borderRadius: 8, fontSize: 12.5, fontWeight: 600 }}
-              primary
-            />
-            {prReason && !canCreatePr && !gitAction && (
-                <span style={{ fontSize: 11.5, color: C.faint, lineHeight: 1.45 }}>{prReason}</span>
-            )}
-            {github?.signInRequired && <Button variant="primary" onClick={onSignIn}>Sign in with GitHub</Button>}
-          </div>
+          <ChecksBlock checks={checks} />
+          <Pill disabled onClick={() => undefined}>{checks.state === 'failed' ? 'Checks failing' : 'Waiting for checks'}</Pill>
         </>
+      ) : (
+        <MergeBlock pr={pr} base={base} checks={checks} mergeStrategy={mergeStrategy} gitAction={gitAction} onMergeStrategy={onMergeStrategy} onMergePr={onMergePr} />
       )}
+    </>
+  )
+}
+
+function MergedPrBlock({ merged, onNewPr }: { merged: MergedPr; onNewPr: () => void }) {
+  return (
+    <>
+      <PrHead label={`#${merged.number} · Merged`} url={merged.url} />
+      <span style={lead}>The latest pull request was merged.</span>
+      <Pill onClick={onNewPr}>Create another pull request</Pill>
+    </>
+  )
+}
+
+function Labeled({ label, action, children }: { label: string; action?: ReactNode; children: ReactNode }) {
+  return (
+    <div style={col(8)}>
+      <div style={between}>
+        <span style={caps}>{label}</span>
+        {action}
+      </div>
+      {children}
+    </div>
+  )
+}
+
+function NewPr({
+  branch,
+  base,
+  baseOptions,
+  facts,
+  github,
+  status,
+  prDraft,
+  provider,
+  model,
+  gitAction,
+  onBase,
+  onPrTitle,
+  onPrDescription,
+  onPreparePr,
+  onFixConflicts,
+  onCreatePr,
+  onSignIn
+}: {
+  branch: string
+  base: string
+  baseOptions: string[]
+  facts: PrFacts
+  github: GitHubInfo | null
+  status: GitStatus | null
+  prDraft: PrDraft
+  provider: AiProvider
+  model?: string
+  gitAction: GitAction | null
+  onBase: (base: string) => void
+  onPrTitle: (title: string) => void
+  onPrDescription: (description: string) => void
+  onPreparePr: (base: string) => void
+  onFixConflicts: () => void
+  onCreatePr: (base: string, title: string, body: string) => void
+  onSignIn: () => void
+}) {
+  const reason = github === null ? 'Reading GitHub status…' : !github.available ? github.message || 'GitHub is unavailable.' : pullRequestBlockReason(status)
+  const canCreate = !reason && !gitAction
+  const canGenerate = !!base && !gitAction
+  const generateTitle = !base
+    ? 'Choose a base branch before generating.'
+    : gitAction
+      ? 'Wait for the current Git action to finish'
+      : `Generate with ${aiSelectionLabel(provider, model)}`
+  return (
+    <>
+      {facts.hasConflict && <ConflictBlock files={facts.conflictFiles} base={base} facts={facts} gitAction={gitAction} onFix={onFixConflicts} />}
+      <Labeled label="Into">
+        <BranchDropdown
+          value={base || 'Repository default'}
+          groups={[{ label: 'Base branch', branches: baseOptions }]}
+          onChange={onBase}
+          chevron={<UpDownGlyph />}
+          style={{ ...raised, height: 40, padding: '0 14px', borderRadius: 10, border: 0, ...mono12, color: C.text }}
+        />
+      </Labeled>
+      <Labeled label="Title">
+        <input
+          className="bf-focus"
+          value={prDraft.title}
+          onChange={(event) => onPrTitle(event.target.value)}
+          placeholder="Defaults to the latest commit"
+          aria-label={`Pull request title for ${branch}`}
+          style={{ ...raised, ...lead, height: 40, padding: '0 14px', borderRadius: 10, border: 0, outline: 'none', userSelect: 'text' }}
+        />
+      </Labeled>
+      <Labeled label="Description" action={<TextAction disabled={!canGenerate} title={generateTitle} onClick={() => onPreparePr(base)}>{gitAction === 'generatePr' ? 'Drafting…' : 'Draft with AI'}</TextAction>}>
+        <textarea
+          className="bf-focus"
+          value={prDraft.description}
+          onChange={(event) => onPrDescription(event.target.value)}
+          placeholder="Optional"
+          aria-label="Pull request description"
+          spellCheck={false}
+          style={{ ...raised, ...lead, height: 168, padding: '12px 14px', borderRadius: 10, border: 0, outline: 'none', resize: 'none', userSelect: 'text', whiteSpace: 'pre-wrap' }}
+        />
+      </Labeled>
+      <div style={col(12)}>
+        <HoldButton
+          label="Hold to create pull request"
+          holdingLabel="Keep holding to create"
+          busyLabel="Creating pull request…"
+          busy={gitAction === 'pr'}
+          disabled={!canCreate}
+          title={reason ?? 'Hold to create a pull request on GitHub'}
+          onConfirm={() => onCreatePr(base, prDraft.title, prDraft.description)}
+        />
+        {reason && !canCreate && !gitAction && <span style={{ ...note12, color: C.textMuted, textAlign: 'center' }}>{reason}</span>}
+        {github?.signInRequired && <Pill onClick={onSignIn}>Sign in with GitHub</Pill>}
+      </div>
+    </>
+  )
+}
+
+type NewPrProps = Parameters<typeof NewPr>[0]
+
+function PullRequestTab({
+  status,
+  github,
+  mergedPr,
+  mergeStrategy,
+  onNewPr,
+  onMergeStrategy,
+  onMergePr,
+  ...form
+}: Omit<NewPrProps, 'facts' | 'status' | 'github'> & {
+  status: GitStatus | null
+  github: GitHubInfo | null
+  mergedPr: MergedPr | null
+  mergeStrategy: MergeStrategy | ''
+  onNewPr: () => void
+  onMergeStrategy: (strategy: MergeStrategy) => void
+  onMergePr: (strategy: MergeStrategy, pr: MergedPr) => void
+}) {
+  const facts = derivePrFacts(status, github, form.gitAction)
+  const merged = mergedPr?.branch === form.branch ? mergedPr : null
+  if (facts.attached) {
+    return (
+      <OpenPr
+        pr={facts.attached}
+        base={facts.attached.base ?? form.base}
+        facts={facts}
+        gitAction={form.gitAction}
+        mergeStrategy={mergeStrategy}
+        onMergeStrategy={onMergeStrategy}
+        onFixConflicts={form.onFixConflicts}
+        onMergePr={onMergePr}
+      />
+    )
+  }
+  if (merged) return <MergedPrBlock merged={merged} onNewPr={onNewPr} />
+  return <NewPr {...form} facts={facts} github={github} status={status} />
+}
+
+/* ---------------------------------------------------------------- hooks and log */
+
+const HOOK_NOTE: Record<string, string> = {
+  'pre-commit': 'Runs before every commit',
+  'pre-push': 'Runs before every push',
+  'commit-msg': 'Checks the message format',
+  'prepare-commit-msg': 'Prepares the commit message',
+  'post-commit': 'Runs after every commit',
+  'post-merge': 'Runs after a merge',
+  'post-checkout': 'Runs after a checkout'
+}
+
+function HookRows({ title, hooks, blocking, strong }: { title: string; hooks: GitHookInfo[]; blocking: Map<string, string>; strong: boolean }) {
+  return (
+    <div style={col(8)}>
+      <span style={caps}>{title}</span>
+      <div style={col(0)}>
+        {hooks.map((hook, index) => (
+          <div key={hook.name} title={hook.path} style={{ ...col(2), height: 56, justifyContent: 'center', ...rule(index) }}>
+            <span style={{ ...mono12, color: strong && hook.enabled ? C.text : C.textMuted }}>{hook.name}</span>
+            <span style={{ ...note12, color: strong ? C.textMuted : C.faint }}>
+              {hook.enabled ? (blocking.has(hook.name) ? `Can stop a ${blocking.get(hook.name)}` : (HOOK_NOTE[hook.name] ?? `Git ${hook.name} hook`)) : 'Disabled'}
+            </span>
+          </div>
+        ))}
+      </div>
     </div>
   )
 }
@@ -882,69 +969,41 @@ function HooksTab({ hooks }: { hooks: GitHookInfo[] | null }) {
   const blocking = new Map<string, string>()
   for (const kind of ['commit', 'push'] as const) {
     for (const hook of activeHooks(list, kind)) {
-      blocking.set(hook.name, [...(blocking.get(hook.name)?.split(' & ') ?? []), kind].join(' & '))
+      blocking.set(hook.name, [...(blocking.get(hook.name)?.split(' or ') ?? []), kind].join(' or '))
     }
   }
-  const groups = [
-    { title: 'BLOCKING', rows: list.filter((hook) => blocking.has(hook.name)) },
-    { title: 'OTHER', rows: list.filter((hook) => !blocking.has(hook.name)) }
-  ].filter((group) => group.rows.length)
-
+  const first = list.filter((hook) => blocking.has(hook.name))
+  const rest = list.filter((hook) => !blocking.has(hook.name))
+  if (!list.length) {
+    return <span style={{ ...ui13, color: C.textMuted }}>{hooks ? 'No hooks installed in this repository.' : 'Reading hooks…'}</span>
+  }
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 24 }}>
-      <span style={{ fontSize: 11.5, color: C.faint, lineHeight: 1.45 }}>
-        {!hooks
-          ? 'Reading hooks…'
-          : list.length
-            ? 'Hooks installed in .git/hooks. Farol hands the output of a failing hook to Chat.'
-            : 'No hooks installed in this repository.'}
-      </span>
-      {groups.map((group) => (
-        <SettingsGroup key={group.title} title={group.title}>
-          {group.rows.map((hook, index) => (
-            <div
-              key={hook.name}
-              title={hook.path}
-              style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '10px 13px', borderBottom: index === group.rows.length - 1 ? 'none' : `1px solid ${SOFT_BORDER}` }}
-            >
-              <span style={{ width: 7, height: 7, flex: 'none', borderRadius: '50%', background: hook.enabled ? C.green : 'transparent', border: hook.enabled ? 'none' : `1px solid ${C.fainter}` }} />
-              <div style={{ flex: 1, minWidth: 0 }}>
-                <div style={{ fontFamily: MONO, fontSize: 12.5, color: hook.enabled ? C.text : C.faint }}>{hook.name}</div>
-                {hook.enabled && blocking.has(hook.name) && (
-                  <div style={{ fontSize: 11, color: BLOCKS, marginTop: 3 }}>Can block {blocking.get(hook.name)}</div>
-                )}
-              </div>
-              {!hook.enabled && <span style={{ fontSize: 11, color: C.faint, flex: 'none' }}>disabled</span>}
-            </div>
-          ))}
-        </SettingsGroup>
-      ))}
-    </div>
+    <>
+      {first.length > 0 && <HookRows title="Blocking · can stop a commit or push" hooks={first} blocking={blocking} strong />}
+      {rest.length > 0 && <HookRows title="Other" hooks={rest} blocking={blocking} strong={false} />}
+    </>
   )
 }
 
 function LogTab({ log }: { log: GitLogEntry[] }) {
   const entries = [...log].reverse()
+  if (!entries.length) return <span style={{ ...ui13, color: C.textMuted }}>Nothing yet.</span>
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-      <span style={{ fontSize: 11.5, color: C.faint }}>Git commands and hook runs, newest first.</span>
-      <div role="log" aria-live="polite" style={{ borderRadius: 9, background: WELL, border: `1px solid ${SOFT_BORDER}`, fontFamily: MONO, fontSize: 11, lineHeight: 1.6 }}>
-        {!entries.length && <div style={{ padding: '14px 12px', color: C.faint }}>Nothing yet.</div>}
-        {entries.map((entry, index) => (
-          <div key={entry.id} style={{ padding: '8px 12px', borderBottom: index === entries.length - 1 ? 'none' : '1px solid oklch(1 0 0 / 0.05)' }}>
-            <div style={{ display: 'flex', gap: 8, alignItems: 'baseline' }}>
-              <span style={{ flex: 'none', color: C.fainter }}>{entry.time}</span>
-              <span style={{ flex: 1, minWidth: 0, wordBreak: 'break-word', color: !entry.ok ? C.red : entry.action === 'Hooks' ? BLOCKS : C.textSoft }}>{entry.action}</span>
-            </div>
-            {entry.message && (
-              <div style={{ paddingLeft: 60, color: C.faint, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{entry.message}</div>
-            )}
-          </div>
-        ))}
-      </div>
+    <div role="log" aria-live="polite" style={col(0)}>
+      {entries.map((entry, index) => (
+        <div key={entry.id} style={{ display: 'flex', gap: 14, padding: '8px 0', ...rule(index) }}>
+          <span style={{ ...mono12, flex: 'none', width: 40, color: C.faint }}>{entry.time.slice(0, 5)}</span>
+          <span style={{ ...mono12, flex: 1, minWidth: 0, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', color: entry.ok ? C.text : C.red }}>
+            {entry.action}
+            {entry.message && <>{'\n'}<span style={{ color: C.textMuted }}>{entry.message}</span></>}
+          </span>
+        </div>
+      ))}
     </div>
   )
 }
+
+/* ---------------------------------------------------------------- the panel */
 
 const TABS = [
   { value: 'changes', label: 'Changes' },
@@ -953,6 +1012,71 @@ const TABS = [
   { value: 'log', label: 'Log' }
 ] as const
 type Tab = (typeof TABS)[number]['value']
+
+function PanelHeader({
+  branch,
+  base,
+  ahead,
+  known,
+  loading,
+  refreshError,
+  tab,
+  onTab,
+  onRefresh
+}: {
+  branch: string
+  base: string
+  ahead: number
+  known: boolean
+  loading: boolean
+  refreshError: string | null
+  tab: Tab
+  onTab: (tab: Tab) => void
+  onRefresh: () => void
+}) {
+  return (
+    <header style={{ ...col(16), flex: 'none', padding: '20px 24px 0', borderBottom: `1px solid ${C.hair}`, boxSizing: 'border-box' }}>
+      <div style={{ ...between, height: 20, flexShrink: 0 }}>
+        <span title={branch} style={{ ...mono12, minWidth: 0, color: C.text, ...ELLIPSIS }}>
+          {branch}
+          {base && <span style={{ color: C.faint }}> → {base}</span>}
+        </span>
+        <span style={{ display: 'flex', alignItems: 'center', gap: 10, flex: 'none' }}>
+          <span style={{ fontSize: 12, lineHeight: '16px', color: C.textMuted }}>{loading ? 'Updating…' : known ? (ahead ? `${ahead} ahead` : 'Up to date') : ''}</span>
+          <button
+            type="button"
+            className="bf-focus bf-icon-btn"
+            disabled={loading}
+            onClick={onRefresh}
+            title={refreshError ?? 'Refresh status and GitHub checks'}
+            aria-label="Refresh"
+            style={{ ...bare, width: 20, height: 20, display: 'grid', placeItems: 'center', borderRadius: 5, cursor: loading ? 'default' : 'pointer' }}
+          >
+            <RefreshGlyph spinning={loading} />
+          </button>
+        </span>
+      </div>
+      <div role="tablist" aria-label="Source Control panel" style={{ display: 'flex', alignItems: 'center', gap: 20 }}>
+        {TABS.map((t) => {
+          const on = t.value === tab
+          return (
+            <button
+              key={t.value}
+              type="button"
+              role="tab"
+              aria-selected={on}
+              className="bf-focus"
+              onClick={() => onTab(t.value)}
+              style={{ ...bare, ...ui13, paddingBottom: 12, borderBottom: on ? `1px solid ${C.text}` : '1px solid transparent', fontWeight: on ? 500 : 400, color: on ? C.text : C.faint, cursor: 'pointer' }}
+            >
+              {t.label}
+            </button>
+          )
+        })}
+      </div>
+    </header>
+  )
+}
 
 export default function GitPane({
   branch,
@@ -1006,8 +1130,7 @@ export default function GitPane({
   const { baseOptions, base } = resolvePrBase(branch, branches, remotes, attachedBase ?? '', prBase)
 
   // Until the poll reports on the base now in effect, don't show the previous base's result.
-  const baseStatus =
-    status?.baseMerge && status.baseMerge.base !== base ? { ...status, baseMerge: undefined } : status
+  const baseStatus = status?.baseMerge && status.baseMerge.base !== base ? { ...status, baseMerge: undefined } : status
 
   // A base picked for one branch should not carry over to another.
   useEffect(() => {
@@ -1021,107 +1144,51 @@ export default function GitPane({
 
   if (!open) return null
 
-  const commitReason = status ? commitBlockReason(status) : 'Reading working changes…'
-  const pushReason = status ? pushBlockReason(status) : 'Reading remote status…'
   const ahead = status?.ahead ?? 0
 
   return (
     <aside
       role="complementary"
       aria-label="Source Control"
-      style={{ width: 360, flex: 'none', alignSelf: 'stretch', minHeight: 0, display: 'flex', flexDirection: 'column', background: C.app, color: C.text, fontFamily: UI, fontSize: 13, overflow: 'hidden', borderLeft: `1px solid ${HAIR}` }}
+      style={{ width: 360, flex: 'none', alignSelf: 'stretch', minHeight: 0, display: 'flex', flexDirection: 'column', background: C.app, color: C.text, fontFamily: UI, fontSize: 12, lineHeight: '16px', overflow: 'hidden' }}
     >
-      <header style={{ flex: 'none', display: 'flex', alignItems: 'center', gap: 8, padding: '16px 12px 0 16px' }}>
-        <div style={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', gap: 7, fontFamily: MONO, fontSize: 12 }}>
-          <span title={branch} style={{ minWidth: 0, ...ELLIPSIS }}>{branch}</span>
-          {base && (
-            <>
-              <span style={{ color: C.faint }}>→</span>
-              <span title={base} style={{ minWidth: 0, color: C.faint, ...ELLIPSIS }}>{base}</span>
-            </>
-          )}
-        </div>
-        {loading && <span style={{ fontSize: 12, color: C.faint }}>Updating…</span>}
-        {status && <span style={{ flex: 'none', fontSize: 12, color: C.textMuted }}>{ahead ? `${ahead} ahead` : 'Up to date'}</span>}
-        <button
-          type="button"
-          className="bf-focus bf-icon-btn"
-          disabled={loading}
-          onClick={refresh}
-          title={refreshError ?? 'Refresh status and GitHub checks'}
-          aria-label="Refresh"
-          style={{ width: 26, height: 26, flex: 'none', border: 'none', borderRadius: 7, display: 'grid', placeItems: 'center', background: 'transparent', color: C.textMuted, cursor: loading ? 'default' : 'pointer' }}
-        >
-          <RefreshIcon size={13} />
-        </button>
-        <button
-          type="button"
-          className="bf-focus bf-icon-btn"
-          autoFocus
-          onClick={onClose}
-          title="Close Source Control"
-          aria-label="Close Source Control"
-          style={{ width: 26, height: 26, flex: 'none', border: 'none', borderRadius: 7, background: 'transparent', color: C.textMuted, fontSize: 15, lineHeight: 1, cursor: 'pointer' }}
-        >
-          ×
-        </button>
-      </header>
-
-      <div role="tablist" aria-label="Source Control panel" style={{ flex: 'none', display: 'flex', gap: 4, padding: '12px 12px 0', borderBottom: `1px solid ${HAIR}` }}>
-        {TABS.map((t) => {
-          const on = t.value === tab
-          return (
-            <button
-              key={t.value}
-              type="button"
-              role="tab"
-              aria-selected={on}
-              className="bf-focus"
-              onClick={() => setTab(t.value)}
-              style={{ padding: '6px 6px 9px', border: 'none', borderBottom: `1px solid ${on ? C.text : 'transparent'}`, marginBottom: -1, background: 'transparent', font: 'inherit', fontSize: 13, fontWeight: on ? 500 : 400, color: on ? C.text : C.faint, cursor: 'pointer' }}
-            >
-              {t.label}
-            </button>
-          )
-        })}
-      </div>
-
-      <div role="tabpanel" style={{ flex: 1, minHeight: 0, minWidth: 0, overflowX: 'hidden', overflowY: 'auto', padding: '20px 16px 24px' }}>
+      <PanelHeader branch={branch} base={base} ahead={ahead} known={!!status} loading={loading} refreshError={refreshError} tab={tab} onTab={setTab} onRefresh={refresh} />
+      <div role="tabpanel" style={{ ...col(28), flex: 1, minHeight: 0, overflowX: 'hidden', overflowY: 'auto', padding: '20px 24px 24px', boxSizing: 'border-box' }}>
         {tab === 'changes' && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 28 }}>
-            <ChangesSection status={status} selectedFiles={selectedFiles} onSelected={setFileSelected} onSelectAll={selectAllFiles} />
-            <CommitSection
-              provider={provider}
-              model={aiModel}
-              draft={draft}
-              selectedCount={selectedFiles.length}
-              gitAction={gitAction}
-              commitReason={commitReason}
-              pushReason={pushReason}
-              ahead={ahead}
-              onDraftMessage={setDraftMessage}
-              onPrepare={() => void prepareCommit(provider, aiModel)}
-              onCommit={confirmCommit}
-              onPush={push}
-            />
-            <HistorySection commits={commits} unpushed={ahead} />
-          </div>
+          <ChangesTab
+            status={status}
+            selectedFiles={selectedFiles}
+            commits={commits}
+            ahead={ahead}
+            commitReason={status ? commitBlockReason(status) : 'Reading working changes…'}
+            pushReason={status ? pushBlockReason(status) : 'Reading remote status…'}
+            provider={provider}
+            model={aiModel}
+            draft={draft}
+            gitAction={gitAction}
+            onSelected={setFileSelected}
+            onSelectAll={selectAllFiles}
+            onDraftMessage={setDraftMessage}
+            onPrepare={() => void prepareCommit(provider, aiModel)}
+            onCommit={confirmCommit}
+            onPush={push}
+          />
         )}
         {tab === 'pr' && (
           <PullRequestTab
             branch={branch}
+            base={base}
+            baseOptions={baseOptions}
             status={baseStatus}
             github={github}
             gitAction={gitAction}
-            baseOptions={baseOptions}
-            base={base}
             prDraft={prDraft}
             mergedPr={mergedPr}
-            onNewPr={dismissMergedPr}
             provider={provider}
             model={aiModel}
             mergeStrategy={mergeStrategy}
             onBase={setPrBase}
+            onNewPr={dismissMergedPr}
             onPrTitle={setPrTitle}
             onPrDescription={setPrDescription}
             onPreparePr={(nextBase) => void preparePr(nextBase, provider, aiModel)}

@@ -241,7 +241,7 @@ button:disabled {
   position: absolute;
   inset: 0 auto 0 0;
   width: 0;
-  background: var(--bf-accent);
+  background: #CFB8FF59;
   pointer-events: none;
 }
 .bf-hold-btn.is-holding .bf-hold-fill {
@@ -253,10 +253,6 @@ button:disabled {
   .bf-hold-btn.is-holding .bf-hold-fill {
     transition-duration: var(--bf-hold-ms, 2.5s) !important;
   }
-}
-/* Darker than the pressed primary (#BDD927), or the sweep vanishes into it. */
-.bf-hold-btn.is-primary .bf-hold-fill {
-  background: #9bb21a;
 }
 .bf-hold-label {
   position: relative;
@@ -632,7 +628,7 @@ button:disabled {
 
 /* Source Control: link-style actions, AI draft buttons and file rows. */
 .bf-link-btn:hover:not(:disabled) {
-  color: oklch(0.94 0.006 95) !important;
+  color: #F0F0EC !important;
   background: transparent !important;
 }
 .bf-ai-btn:hover:not(:disabled) {

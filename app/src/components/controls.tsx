@@ -341,6 +341,7 @@ function MenuTrigger({
   label,
   disabled,
   style,
+  chevron,
   children
 }: {
   anchor: ReturnType<typeof useMenuAnchor>
@@ -348,6 +349,7 @@ function MenuTrigger({
   label?: string
   disabled?: boolean
   style?: React.CSSProperties
+  chevron?: React.ReactNode
   children: React.ReactNode
 }) {
   return (
@@ -380,7 +382,7 @@ function MenuTrigger({
       }}
     >
       <span style={{ minWidth: 0, ...ELLIPSIS }}>{children}</span>
-      <ChevronDown size={10} color={C.textMuted} style={{ flex: 'none' }} />
+      {chevron ?? <ChevronDown size={10} color={C.textMuted} style={{ flex: 'none' }} />}
     </button>
   )
 }
@@ -776,7 +778,8 @@ export function BranchDropdown({
   groups,
   disabled,
   onChange,
-  style
+  style,
+  chevron
 }: {
   id?: string
   value: string
@@ -784,11 +787,12 @@ export function BranchDropdown({
   disabled?: boolean
   onChange: (branch: string) => void
   style?: React.CSSProperties
+  chevron?: React.ReactNode
 }) {
   const anchor = useMenuAnchor()
   return (
     <>
-      <MenuTrigger anchor={anchor} id={id} disabled={disabled} style={style}>
+      <MenuTrigger anchor={anchor} id={id} disabled={disabled} style={style} chevron={chevron}>
         {value}
       </MenuTrigger>
       {anchor.pos && (

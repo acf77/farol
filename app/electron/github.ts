@@ -37,7 +37,7 @@ import {
 const GH_TIMEOUT = 30_000
 const PR_CREATE_TIMEOUT = 120_000
 const PR_MERGE_TIMEOUT = 120_000
-const PR_FIELDS = 'number,state,mergeable,baseRefName,url,isDraft,statusCheckRollup'
+const PR_FIELDS = 'number,title,state,mergeable,baseRefName,url,isDraft,statusCheckRollup'
 
 const PENDING_STATUSES = new Set(['QUEUED', 'IN_PROGRESS', 'PENDING', 'WAITING', 'REQUESTED'])
 const PENDING_STATES = new Set(['PENDING', 'EXPECTED'])
@@ -105,8 +105,10 @@ export function noPullRequestMessage(text: string): boolean {
 function parsePr(raw: PullRequestView, checks?: PrCheckSummary): PullRequest {
   const base = raw.baseRefName?.trim()
   const url = raw.url?.trim()
+  const title = raw.title?.trim()
   return {
     number: raw.number,
+    ...(title ? { title } : {}),
     hasConflicts: raw.mergeable === 'CONFLICTING',
     ...(raw.isDraft ? { isDraft: true } : {}),
     ...(base ? { base } : {}),

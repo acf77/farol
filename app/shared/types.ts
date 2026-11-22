@@ -247,6 +247,8 @@ export interface PrDraft {
 
 export interface PullRequest {
   number: number
+  /** PR title, when GitHub reported it. */
+  title?: string
   hasConflicts: boolean
   /** PR base branch, when GitHub reported it. */
   base?: string

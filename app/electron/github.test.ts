@@ -196,7 +196,7 @@ describe('parseStatusCheckRollup', () => {
 describe('githubInfo through the API', () => {
   it('returns the branch PR with its checks, which of them are required, and draft state', async () => {
     view = pullRequest(
-      { mergeable: 'CONFLICTING', baseRefName: 'staging', url: 'https://github.com/acme/repo/pull/9', isDraft: true },
+      { title: ' Add subagents ', mergeable: 'CONFLICTING', baseRefName: 'staging', url: 'https://github.com/acme/repo/pull/9', isDraft: true },
       [
         checkRun('build', 'COMPLETED', 'SUCCESS'),
         checkRun('test', 'IN_PROGRESS', null),
@@ -208,6 +208,7 @@ describe('githubInfo through the API', () => {
       prs: [
         {
           number: 9,
+          title: 'Add subagents',
           hasConflicts: true,
           isDraft: true,
           base: 'staging',
@@ -323,6 +324,7 @@ describe('githubInfo without the API', () => {
       'pr view': ok(
         JSON.stringify({
           number: 12,
+          title: 'Fix the thing',
           mergeable: 'CONFLICTING',
           baseRefName: 'staging',
           url: 'https://github.com/acme/repo/pull/12',
@@ -340,6 +342,7 @@ describe('githubInfo without the API', () => {
       prs: [
         {
           number: 12,
+          title: 'Fix the thing',
           hasConflicts: true,
           isDraft: true,
           base: 'staging',
