@@ -16,7 +16,7 @@ export const sideCardStyle: CSSProperties = {
 export function CardTitle({ title, count }: { title: string; count: number }) {
   return (
     <>
-      <span style={{ fontSize: 11, fontWeight: 600, letterSpacing: '.08em', color: C.faint }}>{title}</span>
+      <span style={{ fontSize: 11, lineHeight: '16px', fontWeight: 500, letterSpacing: '0.06em', color: C.faint }}>{title}</span>
       <span style={{ padding: '1px 7px', borderRadius: 20, background: C.hair, fontSize: 11, fontWeight: 400, color: C.textMuted }}>{count}</span>
     </>
   )
@@ -46,7 +46,7 @@ export function SideCard({ label, max = 360, title, count = 0, aside, children }
           className="bf-focus"
           aria-expanded={open}
           onClick={() => setOpen((v) => !v)}
-          style={{ flex: 'none', height: 36, display: 'flex', alignItems: 'center', gap: 8, padding: '0 12px 0 16px', border: 0, background: 'transparent', fontFamily: 'inherit', cursor: 'pointer' }}
+          style={{ flex: 'none', height: 28, display: 'flex', alignItems: 'center', gap: 8, padding: 0, border: 0, background: 'transparent', fontFamily: 'inherit', cursor: 'pointer' }}
         >
           <CardTitle title={title} count={count} />
           <span style={{ flex: 1 }} />

@@ -54,7 +54,7 @@ export default function FilesChanged({ status, onOpen }: { status: GitStatus | n
       count={files.length}
       aside={<span style={{ fontFamily: MONO, fontSize: 11, color: C.textMuted }}>+{added} −{removed}</span>}
     >
-    <div style={{ padding: '0 8px 12px 16px' }}>
+    <div style={{ paddingTop: 8 }}>
       {shown.map((file) => (
         <FileRow key={file.path} file={file} onOpen={onOpen} />
       ))}

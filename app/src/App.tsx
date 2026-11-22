@@ -2637,7 +2637,6 @@ export function ProjectWorkspace({
 
         <Sidebar
           pipelines={pipelines}
-          branch={runBranch}
           runs={branchRuns}
           logs={detailLogs}
           gitStatus={gitPanel.status}
