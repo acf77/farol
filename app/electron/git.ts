@@ -72,6 +72,17 @@ async function upstreamRemote(cwd: string): Promise<string | undefined> {
   return res.out.trim() || undefined
 }
 
+/** The remote and full ref the current branch tracks, read from its config; undefined when either is missing. */
+async function upstreamTarget(cwd: string): Promise<{ remote: string; ref: string } | undefined> {
+  const head = await git(cwd, ['symbolic-ref', '-q', 'HEAD'])
+  const branch = head.out.trim().replace(/^refs\/heads\//, '')
+  if (head.code !== 0 || !branch) return undefined
+  const [remote, ref] = await Promise.all(
+    ['remote', 'merge'].map(async (key) => (await git(cwd, ['config', '--get', `branch.${branch}.${key}`])).out.trim())
+  )
+  return remote && ref.startsWith('refs/heads/') ? { remote, ref } : undefined
+}
+
 /** Only an https://github.com remote spends the one-use token grant; a hook can redeem a grant git never asked for. */
 async function isGithubHttps(cwd: string, remote: string, push: boolean): Promise<boolean> {
   const res = await git(cwd, ['remote', 'get-url', ...(push ? ['--push'] : []), '--', remote])
@@ -880,7 +891,10 @@ async function pushNow(
   const st = await status(cwd)
   const blocked = pushBlockReason(st)
   if (blocked) return { ok: false, message: blocked }
-  const args = !st.upstream && st.remote ? ['push', '-u', st.remote, 'HEAD'] : ['push']
+  // Always name the remote and ref: a bare `git push` follows push.default or remote.<name>.push and can publish other branches.
+  const target = st.upstream ? await upstreamTarget(cwd) : undefined
+  if (st.upstream && !target) return { ok: false, message: 'Could not read the upstream branch to push to.' }
+  const args = target ? ['push', target.remote, `HEAD:${target.ref}`] : st.remote ? ['push', '-u', st.remote, 'HEAD'] : ['push']
   const res = await gitRemote(cwd, args, HOOK_RUN_TIMEOUT_MS, !st.upstream ? st.remote : undefined)
   const line = cliFirstLine(res)
   if (res.code === 0) return { ok: true, message: line || 'Pushed' }
@@ -1162,6 +1176,9 @@ async function commitChecked(cwd: string, text: string, scope: GitScope | undefi
   if (!done.ok) return done
   // HEAD can change independently as soon as commit returns, so only a compare-and-swap may move it.
   const head = done.commitId ? (await git(cwd, ['rev-parse', '--verify', `${done.commitId}^{commit}`])).out.trim() : ''
+  // Move the exact ref the turn began on, never the symbolic HEAD: a hook may have switched branches since.
+  // A turn that began detached has no branch, so only a HEAD that is still detached may be moved.
+  const branchRef = scope.branch ? `refs/heads/${scope.branch}` : (await git(cwd, ['symbolic-ref', '-q', 'HEAD'])).code === 0 ? '' : 'HEAD'
   if (!head) return { ok: false, message: 'Could not identify the commit; inspect the repository.', committed: true }
   const listed = await git(cwd, ['diff-tree', '--root', '--no-commit-id', '--name-only', '--no-renames', '-r', '-z', head])
   const bad = listed.code === 0
@@ -1171,7 +1188,7 @@ async function commitChecked(cwd: string, text: string, scope: GitScope | undefi
   // Undo the commit only while HEAD is still it: the old-value check makes update-ref fail instead of
   // moving a branch another process advanced. The index keeps what the hook staged.
   const parent = (await git(cwd, ['rev-parse', '--verify', '-q', `${head}^`])).out.trim()
-  const undone = parent && (await git(cwd, ['update-ref', '-m', 'farol: undo out-of-scope commit', 'HEAD', parent, head])).code === 0
+  const undone = parent && branchRef && (await git(cwd, ['update-ref', '-m', 'farol: undo out-of-scope commit', branchRef, parent, head])).code === 0
   return undone ? { ok: false, message: bad } : { ok: false, message: `${bad} Inspect the commit before continuing.`, committed: true }
 }
 

@@ -473,7 +473,7 @@ export default function ChatPane({
           {isEmpty ? (
             <ChatGreeting usable={usable} name={userName} />
           ) : (
-            <div style={{ maxWidth: 700, margin: '0 auto', padding: '32px 28px 24px', display: 'flex', flexDirection: 'column', gap: 22 }}>
+            <div style={{ maxWidth: 784, width: '100%', margin: '0 auto', padding: '36px 32px 24px', display: 'flex', flexDirection: 'column', gap: 32 }}>
               {messages.map((m, i) => (
                 <MessageErrorBoundary key={i}>
                   <Turn m={m} i={i} messages={messages} isBusy={isBusy} provider={provider} model={model}

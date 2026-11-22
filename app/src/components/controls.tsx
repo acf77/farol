@@ -437,10 +437,10 @@ function MenuShell({
           flexDirection: 'column',
           overflow: 'hidden',
           background: C.panel,
-          border: `1px solid ${C.border}`,
           borderRadius: 8,
-          boxShadow: '0 12px 32px rgba(0,0,0,0.5)',
-          padding: 4
+          boxShadow: '0 8px 24px #00000059',
+          gap: 2,
+          padding: 6
         }}
       >
         {children}
@@ -509,7 +509,7 @@ function MenuItem({
       style={{ ...menuItem, color: selected ? C.text : C.textMuted }}
     >
       <span style={{ ...ELLIPSIS }}>{label}</span>
-      {selected && <CheckIcon size={12} />}
+      {selected && <CheckIcon size={14} color={C.accent} strokeWidth={1.25} />}
     </button>
   )
 }

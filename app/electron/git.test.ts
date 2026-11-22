@@ -358,6 +358,19 @@ describe('commitAll', () => {
       expect(git(cwd, ['diff', '--cached', '--name-only']).trim().split('\n')).toContain('user.ts')
     })
 
+    it('undoes an out-of-scope commit on the branch it began on, even when a hook switched branches after it', async () => {
+      const { cwd, scope } = repoWithHook('git add user.ts')
+      const post = path.join(cwd, '.git', 'hooks', 'post-commit')
+      fs.writeFileSync(post, '#!/bin/sh\ngit branch -f other HEAD\ngit checkout -q other\n')
+      fs.chmodSync(post, 0o755)
+      const tree = await captureTree(cwd)
+      const result = await commitAll(cwd, 'selected file', ['app.ts'], { ...scope, tree })
+      expect(result.ok).toBe(false)
+      expect(git(cwd, ['rev-parse', '--abbrev-ref', 'HEAD']).trim()).toBe('other')
+      expect(git(cwd, ['log', '-1', '--format=%s', scope.branch]).trim()).toBe('init')
+      expect(git(cwd, ['log', '-1', '--format=%s', 'other']).trim()).toBe('selected file')
+    })
+
     it('reports an agent commit whose selected file the hook rewrote', async () => {
       const { cwd, scope } = repoWithHook("echo hooked > app.ts\ngit add app.ts")
       const tree = await captureTree(cwd)
@@ -948,6 +961,29 @@ describe('status and push without upstream', () => {
     })
     await expect(push(cwd)).resolves.toMatchObject({ ok: true })
     await expect(status(cwd)).resolves.toMatchObject({ upstream: true, ahead: 0 })
+  })
+
+  it('pushes only the tracked branch, whatever push.default and the other branches say', async () => {
+    const cwd = cloneRepo()
+    const origin = git(cwd, ['remote', 'get-url', 'origin']).trim()
+    git(origin, ['config', 'receive.denyCurrentBranch', 'ignore'])
+    git(cwd, ['config', 'push.default', 'matching'])
+    git(cwd, ['branch', 'other', 'main'])
+    git(cwd, ['push', 'origin', 'other'])
+    git(cwd, ['checkout', 'other'])
+    fs.writeFileSync(path.join(cwd, 'o.txt'), 'o\n')
+    git(cwd, ['add', 'o.txt'])
+    git(cwd, ['commit', '-m', 'on other'])
+    git(cwd, ['branch', '--set-upstream-to=origin/other', 'other'])
+    git(cwd, ['checkout', 'main'])
+    fs.writeFileSync(path.join(cwd, 'm.txt'), 'm\n')
+    git(cwd, ['add', 'm.txt'])
+    git(cwd, ['commit', '-m', 'on main'])
+    const otherBefore = git(origin, ['rev-parse', 'other']).trim()
+
+    await expect(push(cwd)).resolves.toMatchObject({ ok: true })
+    expect(git(origin, ['log', '-1', '--format=%s', 'main']).trim()).toBe('on main')
+    expect(git(origin, ['rev-parse', 'other']).trim()).toBe(otherBefore)
   })
 
   it('holds a branch switch until the push is done, so the push publishes the branch it began on', async () => {

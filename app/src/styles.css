@@ -182,14 +182,16 @@ button:disabled {
 }
 
 .bf-menu-item {
-  padding: 6px 10px;
-  border-radius: 5px;
-  font-size: 12.5px;
+  min-height: 32px;
+  padding: 0 10px;
+  border-radius: 6px;
+  font-size: 13px;
+  line-height: 20px;
   cursor: pointer;
 }
 .bf-menu-item:hover {
-  background: var(--bf-accent) !important;
-  color: var(--bf-accent-ink) !important;
+  background: #f0f0ec14 !important;
+  color: #f0f0ec !important;
 }
 
 .bf-btn-primary:hover:not(:disabled) {
@@ -283,13 +285,13 @@ button:disabled {
 .bf-todo-dock-toggle {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 12px;
   width: 100%;
-  min-height: 38px;
-  padding: 0 14px;
+  box-sizing: border-box;
+  padding: 18px 20px 16px;
   border: 0;
-  border-bottom: 1px solid oklch(1 0 0 / 0.07);
-  border-radius: 13px 13px 0 0;
+  border-bottom: 1px solid #f0f0ec14;
+  border-radius: 12px 12px 0 0;
   background: transparent;
   color: inherit;
   font: inherit;
@@ -299,8 +301,12 @@ button:disabled {
 
 .bf-todo-dock-progress {
   flex: none;
-  color: var(--bf-text);
-  font-weight: 600;
+  color: var(--bf-text-faint);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
   white-space: nowrap;
 }
 
@@ -310,39 +316,37 @@ button:disabled {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font-size: 13px;
+  line-height: 20px;
   color: var(--bf-text-muted);
 }
 
 .bf-todo-dock-chevron {
-  display: flex;
   margin-left: auto;
   flex: none;
-  transition: transform 180ms ease;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--bf-text-muted);
 }
 
 .bf-todo-dock-body {
   max-height: min(360px, 40vh);
   overflow-y: auto;
-  padding: 10px 14px 6px;
-  border-bottom: 1px solid oklch(1 0 0 / 0.07);
+  padding: 16px 20px;
+  border-bottom: 1px solid #f0f0ec14;
 }
 
 .bf-todo-dock-list {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 10px;
 }
 
 .bf-todo-row {
   display: flex;
   align-items: flex-start;
-  gap: 8px;
-  padding: 8px 4px;
-  border-radius: 8px;
-}
-
-.bf-todo-row[data-status='pending'] {
-  opacity: 0.94;
+  gap: 12px;
+  padding: 0;
 }
 
 .bf-todo-status {
@@ -351,8 +355,14 @@ button:disabled {
   padding-top: 2px;
 }
 
+.bf-todo-text {
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--bf-text);
+}
+
 .bf-todo-text.is-done {
-  color: var(--bf-text-muted);
+  color: var(--bf-text-faint);
   text-decoration: line-through;
 }
 
@@ -385,7 +395,6 @@ button:disabled {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .bf-todo-dock-chevron,
   .bf-todo-actions {
     transition: none;
   }
@@ -459,7 +468,7 @@ button:disabled {
  */
 :root {
   --bf-chat-fade-height: 120px;
-  --bf-chat-fade-color: oklch(0.17 0.006 95);
+  --bf-chat-fade-color: #181817;
 }
 
 .bf-chat-scroll {
@@ -549,12 +558,15 @@ button:disabled {
 
 /* Inline code inside assistant Markdown turns. */
 .bf-md-code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 12px;
-  padding: 1px 5px;
-  border-radius: 4px;
-  background: oklch(1 0 0 / 0.07);
-  color: var(--bf-text);
+  font-family: 'Atkinson Hyperlegible Mono', ui-monospace, Menlo, monospace;
+  font-size: 14px;
+  font-weight: 400;
+  color: #f0f0ec;
+}
+
+/* Quiet text actions in the chat: composer chips and pipeline row links. */
+.bf-chat-text-btn:hover:not(:disabled) {
+  color: #f0f0ec !important;
 }
 
 /* Agent-authored tables stay semantic and scroll within narrow chat panes. */
@@ -685,4 +697,9 @@ button:disabled {
 }
 @media (prefers-reduced-motion: reduce) {
   .bf-mem-pop { animation: none; }
+}
+
+/* While files hover over the composer the placeholder reads as an instruction, not a hint. */
+.bf-composer-drop textarea::placeholder {
+  color: #a1a19a;
 }

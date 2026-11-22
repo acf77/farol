@@ -515,6 +515,7 @@ function ChangesTab({
   status: GitStatus | null
   selectedFiles: string[]
   commits: ReturnType<typeof useGitPanel>['commits']
+  ahead: number
   commitReason: string | null
   pushReason: string | null
   onSelected: (file: string, selected: boolean) => void

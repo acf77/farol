@@ -12,12 +12,6 @@ import { ApprovalCard, AssistantFooter, DelegateCard, PipelineMsgCard, QuestionC
 const quiet = (x: AgentMessage): boolean =>
   x.role === 'assistant' && !x.pipeline && !x.plan && !stripControlMarkers(x.text).trim()
 
-function fmtClock(epoch: number): string {
-  const d = new Date(epoch)
-  const h = d.getHours() % 12 || 12
-  return `${h}:${String(d.getMinutes()).padStart(2, '0')} ${d.getHours() < 12 ? 'AM' : 'PM'}`
-}
-
 export function Turn({
   m,
   i,
@@ -49,15 +43,16 @@ export function Turn({
 }) {
   if (m.role === 'user') {
     return (
-      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 6 }}>
+      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 8 }}>
         <div
           style={{
-            maxWidth: 440,
-            padding: '10px 14px',
-            background: 'oklch(0.26 0.005 95)',
-            borderRadius: '14px 14px 4px 14px',
-            fontSize: 13.5,
-            lineHeight: 1.5,
+            maxWidth: 480,
+            padding: '12px 18px',
+            background: C.sidebar,
+            borderRadius: 12,
+            fontSize: 15,
+            lineHeight: '24px',
+            color: C.text,
             whiteSpace: 'pre-wrap',
             overflowWrap: 'anywhere',
             userSelect: 'text'
@@ -65,9 +60,6 @@ export function Turn({
         >
           {m.text}
         </div>
-        {m.at && (
-          <span style={{ fontSize: 11, color: C.fainter }}>{fmtClock(m.at)}</span>
-        )}
       </div>
     )
   }
@@ -105,8 +97,9 @@ export function Turn({
       ) : (
         <div
           style={{
-            fontSize: 13,
-            lineHeight: 1.6,
+            fontSize: 15,
+            lineHeight: '24px',
+            fontWeight: 300,
             color: C.textMuted,
             textWrap: 'pretty',
             whiteSpace: 'pre-wrap',

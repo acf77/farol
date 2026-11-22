@@ -9,7 +9,6 @@ import { Button } from '../controls'
 import { ProviderMark } from './ProviderMark'
 import { TraceCollapsible, TraceLine } from './trace'
 import {
-  CheckIcon,
   ChevronRight,
   Spinner,
   StatusMark,
@@ -317,6 +316,17 @@ function UndoAction({ busy, onUndo }: { busy: boolean; onUndo: (restore: boolean
   )
 }
 
+/** The 16px status glyphs Paper draws with a 1.25 stroke: check (passed), cross (failed), dash (cancelled). */
+function PipelineStatusMark({ status }: { status: 'passed' | 'failed' | 'cancelled' | 'running' }) {
+  const d = status === 'passed' ? 'M3.5 8.5l3 3 6-7' : status === 'failed' ? 'M4.5 4.5l7 7M11.5 4.5l-7 7' : 'M4.5 8h7'
+  const stroke = status === 'passed' ? C.green : status === 'failed' ? C.red : C.faint
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden style={{ display: 'block' }}>
+      <path d={d} fill="none" stroke={stroke} strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  )
+}
+
 export function PipelineMsgCard({
   pc,
   text,
@@ -353,49 +363,28 @@ export function PipelineMsgCard({
             }
           }
         : {})}
-      style={{ display: 'flex', alignItems: 'baseline', gap: 12, padding: '6px 0', fontSize: 13, ...(more ? { cursor: 'pointer', borderRadius: 6 } : {}) }}
+      style={{ display: 'flex', alignItems: 'center', gap: 14, minHeight: 20, fontSize: 14, lineHeight: '20px', ...(more ? { cursor: 'pointer', borderRadius: 6 } : {}) }}
     >
-      <span aria-hidden style={{ width: 16, flex: 'none', alignSelf: 'center', display: 'grid', placeItems: 'center' }}>
-        {pc.status === 'running' ? (
-          <Spinner size={14} />
-        ) : pc.status === 'passed' ? (
-          <CheckIcon size={14} color={C.textMuted} strokeWidth={2} />
-        ) : (
-          <span
-            style={{
-              width: 14,
-              height: 14,
-              boxSizing: 'border-box',
-              borderRadius: '50%',
-              display: 'grid',
-              placeItems: 'center',
-              border: `1.5px solid ${pc.status === 'failed' ? C.red : C.faint}`,
-              color: C.red,
-              fontSize: 9,
-              lineHeight: 1
-            }}
-          >
-            {pc.status === 'failed' ? '✕' : null}
-          </span>
-        )}
+      <span aria-hidden style={{ width: 16, height: 16, flex: 'none', display: 'grid', placeItems: 'center' }}>
+        {pc.status === 'running' ? <Spinner size={16} color={C.accent} /> : <PipelineStatusMark status={pc.status} />}
       </span>
-      <span style={{ flex: 1, minWidth: 0, overflowWrap: 'anywhere', userSelect: 'text' }}>
-        <span style={{ fontWeight: 500, color: C.text }}>{pc.pipelineName}</span>
-        <span style={{ marginLeft: 10, color: C.faint, whiteSpace: 'pre-wrap' }}>{rowText}</span>
-        {more && <span style={{ marginLeft: 10, color: C.faint }}>{label.replace(/:$/, '')}</span>}
+      <span style={{ flex: 1, minWidth: 0, overflowWrap: 'anywhere', fontWeight: 300, color: C.textMuted, userSelect: 'text' }}>
+        <span style={{ fontWeight: 400, color: C.text }}>{pc.pipelineName}</span>
+        <span style={{ marginLeft: 6, whiteSpace: 'pre-wrap' }}>{rowText}</span>
+        {more && <span style={{ marginLeft: 6, color: C.faint }}>{label.replace(/:$/, '')}</span>}
       </span>
       {more && (
-        <span aria-hidden style={{ flex: 'none', display: 'grid', placeItems: 'center', padding: '2px 6px', color: C.textMuted }}>
+        <span aria-hidden style={{ flex: 'none', display: 'grid', placeItems: 'center', color: C.textMuted }}>
           <ChevronRight size={13} style={{ transition: 'transform 150ms', transform: open ? 'rotate(90deg)' : undefined }} />
         </span>
       )}
       {!pc.git && (
         <button
           type="button"
-          className="bf-focus bf-icon-btn"
+          className="bf-focus bf-chat-text-btn"
           onClick={() => onOpenPipeline(pc.tabId)}
           title="Jump to this run's terminal tab"
-          style={{ flex: 'none', fontSize: 12.5, color: C.textMuted, padding: '2px 6px', borderRadius: 6, border: 'none', background: 'transparent', fontFamily: 'inherit', cursor: 'pointer' }}
+          style={{ flex: 'none', fontSize: 13, lineHeight: '20px', color: C.textMuted, padding: 0, border: 'none', background: 'transparent', fontFamily: 'inherit', cursor: 'pointer' }}
         >
           Logs
         </button>
@@ -403,7 +392,7 @@ export function PipelineMsgCard({
     </div>
   )
   const list = more && open && (
-    <pre style={{ margin: '0 0 6px 28px', paddingLeft: 14, borderLeft: `1px solid ${C.hair}`, fontFamily: MONO, fontSize: 12, color: C.faint, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', userSelect: 'text' }}>{more}</pre>
+    <pre style={{ margin: '8px 0 0 30px', paddingLeft: 14, borderLeft: `1px solid ${C.hair}`, fontFamily: MONO, fontSize: 12, color: C.faint, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', userSelect: 'text' }}>{more}</pre>
   )
   if (!nudge.show) return list ? <div>{row}{list}</div> : row
   return (
@@ -412,7 +401,7 @@ export function PipelineMsgCard({
       {list}
       <div
         role="status"
-        style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8, margin: '2px 0 6px 28px', fontSize: 12.5, color: C.textMuted }}
+        style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8, margin: '8px 0 0 30px', fontSize: 12.5, color: C.textMuted }}
       >
         <span style={{ marginRight: 4 }}>Green. Did Farol do what you expected?</span>
         <Button

@@ -7,7 +7,7 @@ import {
   Settings, Square, Trash2, User
 } from 'lucide-react'
 
-interface IconProps { size?: number; color?: string; style?: CSSProperties }
+interface IconProps { size?: number; color?: string; strokeWidth?: number; style?: CSSProperties }
 
 export {
   ChevronsUpDown,
@@ -25,8 +25,8 @@ export function Spinner({ size = 13, color = '#E0D0FF', style }: IconProps) {
   return <LoaderCircle size={size} color={color} style={{ animation: 'bfspin 1.1s linear infinite', ...style }} />
 }
 
-export function SendIcon({ size = 15, color, style }: IconProps) {
-  return <ArrowUp size={size} color={color} style={style} />
+export function SendIcon({ size = 15, color, strokeWidth, style }: IconProps) {
+  return <ArrowUp size={size} color={color} strokeWidth={strokeWidth} style={style} />
 }
 
 export function StatusMark({ done = false, size = 22 }: { done?: boolean; size?: number }) {

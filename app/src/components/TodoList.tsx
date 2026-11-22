@@ -10,7 +10,7 @@ import {
 } from '@shared/todos'
 import { C } from '../theme'
 import { Button, ConfirmButton } from './controls'
-import { CancelIcon, CheckIcon, ChevronDown, CircleIcon, DeleteIcon, EditIcon, PlayIcon, Spinner } from './icons'
+import { CancelIcon, DeleteIcon, EditIcon, PlayIcon, Spinner } from './icons'
 
 const STATUS_LABELS = {
   pending: 'Pending',
@@ -30,10 +30,18 @@ const fieldStyle: React.CSSProperties = {
 }
 
 function StatusGlyph({ status }: { status: Todo['status'] }) {
-  if (status === 'pending') return <CircleIcon size={14} color={C.textMuted} />
-  if (status === 'in_progress') return <Spinner size={14} color={C.accent} />
-  if (status === 'completed') return <CheckIcon size={14} color={C.green} />
-  return <CancelIcon size={14} color={C.textMuted} />
+  if (status === 'in_progress') return <Spinner size={16} color={C.accent} />
+  const mark =
+    status === 'completed' ? { d: 'M3.5 8.5l3 3 6-7', stroke: C.green } : status === 'cancelled' ? { d: 'M4.5 8h7', stroke: C.faint } : null
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden style={{ display: 'block' }}>
+      {mark ? (
+        <path d={mark.d} fill="none" stroke={mark.stroke} strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round" />
+      ) : (
+        <circle cx="8" cy="8" r="5" fill="none" stroke={C.faint} strokeWidth="1.25" />
+      )}
+    </svg>
+  )
 }
 
 function TodoEditor({
@@ -174,7 +182,7 @@ export function TodoDockView({
   const showList = open || editing !== null
 
   return (
-    <section className="bf-todo-dock" style={{ width: '100%', color: C.textSoft, fontSize: 12 }}>
+    <section className="bf-todo-dock" style={{ width: '100%', color: C.text, fontSize: 13, lineHeight: '20px' }}>
       <button
         ref={triggerRef}
         className="bf-focus bf-hover-fill bf-todo-dock-toggle"
@@ -183,16 +191,18 @@ export function TodoDockView({
         aria-controls={id}
         onClick={onToggle}
       >
-        <span className="bf-todo-dock-progress">{headerLabel(todos, error)}</span>
+        <span className="bf-todo-dock-progress">
+          {todos?.length ? `Todo · ${todoProgress(todos).done} of ${todos.length}` : headerLabel(todos, error)}
+          {todos?.length ? <span className="bf-sr-only"> {headerLabel(todos, error)}</span> : null}
+        </span>
         {preview && !showList && (
           <span className="bf-todo-dock-preview">{preview}</span>
         )}
         <span
           aria-hidden="true"
           className="bf-todo-dock-chevron"
-          style={{ transform: showList ? 'rotate(180deg)' : undefined }}
-        >
-          <ChevronDown size={12} />
+>
+          {showList ? 'Hide' : 'Show'}
         </span>
       </button>
       <div
