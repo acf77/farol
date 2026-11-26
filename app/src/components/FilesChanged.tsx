@@ -31,7 +31,7 @@ function FileRow({ file, onOpen }: { file: GitStatusFile; onOpen: (path: string)
       <span aria-hidden style={{ width: 14, flex: 'none', alignSelf: 'center', display: 'grid', placeItems: 'center', color: C.textMuted }}>
         {created ? '+' : <EditIcon size={12} />}
       </span>
-      <span style={{ flex: 'none', color: file.kind === 'deleted' ? C.faint : C.textSoft, textDecoration: file.kind === 'deleted' ? 'line-through' : 'none' }}>
+      <span style={{ flex: '0 1 auto', minWidth: 0, color: file.kind === 'deleted' ? C.faint : C.textSoft, textDecoration: file.kind === 'deleted' ? 'line-through' : 'none', ...ELLIPSIS }}>
         {parts.at(-1)}
       </span>
       <span style={{ flex: 1, minWidth: 0, fontSize: 12, color: C.faint, ...ELLIPSIS }}>{parts.length > 1 ? parts.at(-2) : ''}</span>

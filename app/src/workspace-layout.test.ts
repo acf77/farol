@@ -28,6 +28,30 @@ describe('workspace layout', () => {
     expect(surfacesOf(revealSurface(defaultLayout(), 'browser').root).sort()).toEqual(['browser', 'chat'])
   })
 
+  it('puts chat on the left and the browser on the right for the Chat · Browser preset', () => {
+    const l = showView(showView(defaultLayout(), 'code'), 'chat-browser')
+    expect(computeLayout(l.root).panes).toEqual([
+      { id: 'chat', x: 0, y: 0, w: 50, h: 100 },
+      { id: 'browser', x: 50, y: 0, w: 50, h: 100 }
+    ])
+    expect(l.focus).toBe('chat')
+    expect(showView({ ...l, focus: 'browser' }, 'chat-browser').focus).toBe('browser')
+    expect(parseLayout(JSON.parse(JSON.stringify(l)))).toEqual(l)
+  })
+
+  it('reports Chat · Browser only when exactly chat and the browser are showing', () => {
+    const preset = showView(defaultLayout(), 'chat-browser')
+    expect(viewOf(preset.root)).toBe('chat-browser')
+    expect(viewOf(revealSurface(defaultLayout(), 'browser').root)).toBe('chat-browser')
+    expect(viewOf(splitFocused(showView(defaultLayout(), 'browser'), 'col', 'chat').root)).toBe('chat-browser')
+
+    expect(viewOf(showView(preset, 'browser').root)).toBe('browser')
+    expect(viewOf(showView(preset, 'split').root)).toBe('split')
+    expect(viewOf(closeSurface(preset, 'browser').root)).toBe('chat')
+    expect(viewOf(revealSurface(preset, 'terminal').root)).toBeNull()
+    expect(viewOf(revealSurface(showView(defaultLayout(), 'code'), 'browser').root)).toBeNull()
+  })
+
   it('keeps a dragged preset highlighted', () => {
     const split = showView(defaultLayout(), 'split')
     expect(viewOf(resizeSplit(split, 'w1', 70).root)).toBe('split')

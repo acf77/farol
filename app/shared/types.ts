@@ -439,6 +439,8 @@ export type AgentTaskEvent =
       runId?: string
       /** A Git action Farol ran for the agent; `detail` is its result. Not a pipeline run. */
       git?: { detail: string }
+      /** The chat's turn checkpoint the run belongs to; absent when the turn has none (Plan mode, outside git). */
+      turn?: number
     }
   /**
    * Plain-text stdout, appended to the assistant turn in progress.
@@ -497,7 +499,14 @@ export type AgentTaskEvent =
     }
   | { kind: 'user'; taskId: string; text: string }
   /** The chat's turn checkpoints changed; the turn panel should list them again. */
-  | { kind: 'turns'; taskId: string }
+  | {
+      kind: 'turns'
+      taskId: string
+      /** A turn ended: how many files it changed. */
+      finished?: { turn: number; fileCount: number }
+      /** A turn's file changes were put back; with `later`, so were those of every turn after it. */
+      undone?: { turn: number; later?: boolean }
+    }
   /** The task moved down its fallback chain after a provider-side failure. */
   | {
       kind: 'provider'
@@ -682,6 +691,15 @@ export interface FarolApi {
       reused?: boolean
       message: string
     }>
+    /**
+     * Delete a linked worktree folder; its branch stays. Refuses the main
+     * checkout. `dirty` means git refused because of uncommitted changes —
+     * retry with `force` to discard them.
+     */
+    removeWorktree(
+      projectPath: string,
+      force?: boolean
+    ): Promise<{ ok: boolean; message: string; dirty?: boolean }>
     /** `base` is the branch the conflict check compares against (default `staging`). */
     status(projectPath: string, base?: string): Promise<GitStatus>
     recentCommits(projectPath: string): Promise<GitCommit[]>
@@ -785,6 +803,8 @@ export interface FarolApi {
     revertPreview(taskId: string, turn: number, cwd?: string): Promise<{ files: TurnFile[]; fileCount: number } | { message: string }>
     /** Put the working copy back to before `turn`, after a safety checkpoint. Files only; refused while the agent works. */
     revertTurn(taskId: string, turn: number, cwd?: string): Promise<RevertOutcome>
+    /** Reverse exactly what `turn` changed, keeping later edits. Changes nothing when they overlap or while the agent works. */
+    undoTurn(taskId: string, turn: number, cwd?: string): Promise<RevertOutcome>
     /** Reply to an `asking` turn. `answers: null` dismisses the questions. */
     answer(
       taskId: string,
@@ -893,6 +913,8 @@ export interface FarolApi {
     reload(checkout: string): Promise<void>
     /** Closes the checkout's page. */
     dispose(checkout: string): Promise<void>
+    /** Whether something accepts connections on this port of 127.0.0.1 (400ms limit; no other host). */
+    probe(port: number): Promise<boolean>
     onState(cb: (event: BrowserEvent) => void): () => void
     onOpen(cb: (url: string) => void): () => void
   }

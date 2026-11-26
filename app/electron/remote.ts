@@ -5,7 +5,7 @@ import type { RemoteAccount, RemoteSignInStart } from '../shared/types'
 import { checkoutSnapshot, snapshotPlan } from './checkout-snapshot'
 import { buildManifest } from './snapshot-manifest'
 import { ServiceError, syncSnapshot, type SyncedSnapshot } from './snapshot-sync'
-import { GitHubSignInRequired, SIGN_IN_REQUIRED, snapshotSummary, syncSummary } from '../shared/remote'
+import { GitHubSignInRequired, SIGN_IN_REQUIRED, serviceHost, snapshotSummary, syncSummary } from '../shared/remote'
 import type { RemoteWorkspace } from './sandbox'
 import { clearSecret, peekSecret, setSecret } from './secrets'
 import { SERVICE_URL } from './service-url'
@@ -304,8 +304,15 @@ async function avatarData(url: string | undefined): Promise<string | undefined> 
   }
 }
 
+/** Hostname of the built-in service for quiet UI labels; never tokens or a full URL. */
+function accountHost(): { host?: string } {
+  const host = serviceHost(SERVICE_URL)
+  return host ? { host } : {}
+}
+
 /** Who the stored session belongs to. A session the service rejects reads as signed out. */
 export async function remoteAccount(): Promise<RemoteAccount> {
+  const host = accountHost()
   try {
     const res = await serviceCall('/v1/me', { signal: AbortSignal.timeout(15_000), token: session() })
     const me = (await res.json()) as { name?: string; displayName?: string; avatarUrl?: string }
@@ -314,11 +321,16 @@ export async function remoteAccount(): Promise<RemoteAccount> {
       state: 'signedIn',
       login: me.name ?? '',
       ...(me.displayName ? { displayName: me.displayName } : {}),
-      ...(avatar ? { avatar } : {})
+      ...(avatar ? { avatar } : {}),
+      ...host
     }
   } catch (err) {
-    if (err instanceof SignInRequired) return { state: 'signedOut' }
-    return { state: 'error', message: 'Cannot reach the remote service. Check your connection and try again.' }
+    if (err instanceof SignInRequired) return { state: 'signedOut', ...host }
+    return {
+      state: 'error',
+      message: 'Cannot reach the remote service. Check your connection and try again.',
+      ...host
+    }
   }
 }
 

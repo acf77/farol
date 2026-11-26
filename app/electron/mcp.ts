@@ -27,10 +27,10 @@ import type { GitAction } from '../shared/git-action'
 import { DELEGATE_ENV, servedTools, servesPipelineTools, TASK_ENV, TOKEN_ENV } from '../shared/mcp-config'
 import { requestBridge } from './bridge-client'
 
-const APP_DOWN =
-  'Farol is not running, or this project is not open in it. Pipelines run inside the app so their progress is visible, so start Farol and open this project, then try again.'
-const GIT_APP_DOWN =
-  'Farol is not running, or this project is not open in it. Git actions run inside the app so a pipeline can gate them and the Git panel shows them, so start Farol and open this project, then try again.'
+const appDown = (what: string, why: string): string =>
+  `Farol is not running, or this project is not open in it. ${what} run inside the app ${why}, so start Farol and open this project, then try again.`
+const APP_DOWN = appDown('Pipelines', 'so their progress is visible')
+const GIT_APP_DOWN = appDown('Git actions', 'so a pipeline can gate them and the Git panel shows them')
 
 const text = (s: string) => ({ content: [{ type: 'text' as const, text: s }] })
 const fail = (s: string) => ({ isError: true, ...text(s) })

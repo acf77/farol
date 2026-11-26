@@ -1,5 +1,17 @@
 import { describe, expect, it } from 'vitest'
-import { snapshotPaths, snapshotSummary, syncSummary } from './remote'
+import { serviceHost, snapshotPaths, snapshotSummary, syncSummary } from './remote'
+
+describe('serviceHost', () => {
+  it('keeps only the hostname', () => {
+    expect(serviceHost('https://farol.example/v1?x=1')).toBe('farol.example')
+    expect(serviceHost('http://user:pass@localhost:8787/path')).toBe('localhost')
+  })
+
+  it('rejects empty or invalid URLs', () => {
+    expect(serviceHost('')).toBeUndefined()
+    expect(serviceHost('not-a-url')).toBeUndefined()
+  })
+})
 
 describe('snapshotPaths', () => {
   it('keeps tracked and untracked paths once', () => {

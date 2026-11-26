@@ -1,10 +1,11 @@
 import { useState } from 'react'
 import type { AiProvider } from '@shared/types'
 import { AI_LABELS, aiModelLabel, aiSelectionLabel } from '@shared/ai'
-import type { AgentMessage } from '../../types'
+import type { AgentMessage, AgentPipelineStep } from '../../types'
 import { C, MONO, ELLIPSIS } from '../../theme'
 import { stripControlMarkers } from '../../markdown'
 import { FEEDBACK_NUDGE_KEY, createNudgeSlot, nudgeDone } from '../../feedback-nudge'
+import { canUndoPipeline, filesChangedLabel } from '../../pipeline-chat'
 import { Button } from '../controls'
 import { ProviderMark } from './ProviderMark'
 import { TraceCollapsible, TraceLine } from './trace'
@@ -327,14 +328,154 @@ function PipelineStatusMark({ status }: { status: 'passed' | 'failed' | 'cancell
   )
 }
 
+/** `38s`, `1m 49s`: whole seconds, since a step table is read at a glance. */
+function fmtStepTime(ms: number): string {
+  if (ms < 1000) return `${Math.round(ms)}ms`
+  const s = Math.round(ms / 1000)
+  if (s < 60) return `${s}s`
+  return `${Math.floor(s / 60)}m ${s % 60}s`
+}
+
+const STEP_WORD: Record<AgentPipelineStep['status'], string> = {
+  passed: 'Passed',
+  failed: 'Failed',
+  skipped: 'Skipped',
+  running: 'Running',
+  pending: 'Waiting'
+}
+
+function StepGlyph({ status }: { status: AgentPipelineStep['status'] }) {
+  if (status === 'running') return <Spinner size={16} color={C.accent} />
+  // A step that did not run reads as a dash, like a cancelled run.
+  return <PipelineStatusMark status={status === 'passed' || status === 'failed' ? status : 'cancelled'} />
+}
+
+/** Paper's step table: 40px rows of glyph, 96px name, result and duration, split by hairlines. */
+function PipelineStepTable({ steps }: { steps: AgentPipelineStep[] }) {
+  return (
+    <div role="list" aria-label="Pipeline steps" style={{ display: 'flex', flexDirection: 'column', marginTop: 8 }}>
+      {steps.map((step, i) => {
+        const idle = step.status === 'skipped' || step.status === 'pending'
+        return (
+          <div
+            key={i}
+            role="listitem"
+            style={{ display: 'flex', alignItems: 'center', gap: 14, height: 40, boxSizing: 'border-box', borderTop: i ? `1px solid ${C.hair}` : undefined }}
+          >
+            <span aria-hidden style={{ width: 16, height: 16, flex: 'none', display: 'grid', placeItems: 'center' }}>
+              <StepGlyph status={step.status} />
+            </span>
+            <span style={{ ...ELLIPSIS, width: 96, flex: 'none', fontSize: 14, lineHeight: '20px', color: idle ? C.textMuted : C.text }} title={step.name}>
+              {step.name}
+            </span>
+            <span style={{ ...ELLIPSIS, flex: 1, minWidth: 0, fontSize: 14, lineHeight: '20px', fontWeight: 300, color: C.textMuted, userSelect: 'text' }}>
+              {STEP_WORD[step.status] ?? step.status}
+              {step.detail ? ` · ${step.detail}` : ''}
+            </span>
+            {step.durationMs !== undefined && (
+              <span style={{ flex: 'none', fontFamily: MONO, fontSize: 12, lineHeight: '16px', color: C.faint }}>
+                {fmtStepTime(step.durationMs)}
+              </span>
+            )}
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+
+const textActionStyle: React.CSSProperties = {
+  flex: 'none', fontSize: 13, lineHeight: '20px', color: C.textMuted, padding: 0, border: 'none', background: 'transparent', fontFamily: 'inherit', cursor: 'pointer'
+}
+
+/** Undo for the turn a run validated: one quiet text button that says, in place, why it could not. */
+function PipelineUndo({ busy, onUndo }: { busy: boolean; onUndo: () => Promise<UndoResult> }) {
+  const [phase, setPhase] = useState<{ kind: 'idle' } | { kind: 'working' } | { kind: 'failed'; message: string }>({ kind: 'idle' })
+  const run = async () => {
+    setPhase({ kind: 'working' })
+    const result = await onUndo().catch((error: unknown): UndoResult => ({ ok: false, message: String(error) }))
+    setPhase(result.ok ? { kind: 'idle' } : { kind: 'failed', message: result.message })
+  }
+  const disabled = busy || phase.kind === 'working'
+  return (
+    <>
+      {phase.kind === 'failed' && (
+        <span role="alert" style={{ flex: '0 1 auto', minWidth: 0, overflowWrap: 'anywhere', fontSize: 12, color: C.red }}>{phase.message}</span>
+      )}
+      <button
+        type="button"
+        className="bf-focus bf-chat-text-btn"
+        disabled={disabled}
+        title={busy ? 'Wait for the agent to finish' : 'Revert only what this turn changed'}
+        onClick={() => void run()}
+        style={{ ...textActionStyle, ...(disabled ? { cursor: 'default', opacity: 0.5 } : {}) }}
+      >
+        {phase.kind === 'working' ? <Spinner size={10} /> : 'Undo'}
+      </button>
+    </>
+  )
+}
+
+/** The line under a finished run: outcome, step count, time, files its turn changed, then View diff and Undo when wired. */
+function PipelineSummary({
+  pc,
+  steps,
+  busy,
+  onViewDiff,
+  onUndo
+}: {
+  pc: NonNullable<AgentMessage['pipeline']>
+  steps: AgentPipelineStep[]
+  busy: boolean
+  onViewDiff?: (() => void) | undefined
+  onUndo?: (() => Promise<UndoResult>) | undefined
+}) {
+  const changed = filesChangedLabel(pc.filesChanged)
+  const facts = [
+    `${steps.length} step${steps.length === 1 ? '' : 's'}`,
+    ...(pc.durationMs !== undefined ? [fmtStepTime(pc.durationMs)] : []),
+    ...(changed ? [changed] : [])
+  ]
+  return (
+    <div style={{ display: 'flex', alignItems: 'center', gap: 14, minHeight: 20, marginTop: 12, fontSize: 14, lineHeight: '20px' }}>
+      <span aria-hidden style={{ width: 16, height: 16, flex: 'none', display: 'grid', placeItems: 'center' }}>
+        <PipelineStatusMark status={pc.status} />
+      </span>
+      <span style={{ flex: 1, minWidth: 0, overflowWrap: 'anywhere', fontWeight: 300, color: C.textMuted }}>
+        <span style={{ fontWeight: 400, color: C.text }}>{pc.pipelineName} {pc.status}</span>
+        {` · ${facts.join(' · ')}`}
+      </span>
+      {onViewDiff && (
+        <button type="button" className="bf-focus bf-chat-text-btn" onClick={onViewDiff} style={textActionStyle}>
+          View diff
+        </button>
+      )}
+      {pc.undone && <span style={{ flex: 'none', fontSize: 13, lineHeight: '20px', color: C.faint }}>Undone</span>}
+      {onUndo && canUndoPipeline(pc) && <PipelineUndo busy={busy} onUndo={onUndo} />}
+    </div>
+  )
+}
+
 export function PipelineMsgCard({
   pc,
   text,
-  onOpenPipeline
+  busy = false,
+  onOpenPipeline,
+  onViewDiff,
+  onUndo
 }: {
   pc: NonNullable<AgentMessage['pipeline']>
   text: string
+  /** The agent is working, so Undo waits. */
+  busy?: boolean
   onOpenPipeline: (tabId: string) => void
+  /** Opens the Code view; the summary row offers "View diff" only when this is passed. */
+  onViewDiff?: () => void
+  /**
+   * Reverses the file changes of the turn the run validated. The summary row offers "Undo" only when
+   * this is passed and the card names a turn that ended with changes still in place.
+   */
+  onUndo?: () => Promise<UndoResult>
 }) {
   const nudge = useFeedbackNudge(pc.runId ?? pc.tabId, pc.status === 'passed' && !pc.git)
   const [open, setOpen] = useState(false)
@@ -394,11 +535,18 @@ export function PipelineMsgCard({
   const list = more && open && (
     <pre style={{ margin: '8px 0 0 30px', paddingLeft: 14, borderLeft: `1px solid ${C.hair}`, fontFamily: MONO, fontSize: 12, color: C.faint, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', userSelect: 'text' }}>{more}</pre>
   )
-  if (!nudge.show) return list ? <div>{row}{list}</div> : row
+  const steps = !pc.git && pc.steps?.length ? pc.steps : undefined
+  const table = steps && <PipelineStepTable steps={steps} />
+  const summary = steps && pc.status !== 'running' && (
+    <PipelineSummary pc={pc} steps={steps} busy={busy} onViewDiff={onViewDiff} onUndo={onUndo} />
+  )
+  if (!nudge.show) return list || table ? <div>{row}{list}{table}{summary}</div> : row
   return (
     <div>
       {row}
       {list}
+      {table}
+      {summary}
       <div
         role="status"
         style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8, margin: '8px 0 0 30px', fontSize: 12.5, color: C.textMuted }}

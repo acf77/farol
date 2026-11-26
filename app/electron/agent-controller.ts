@@ -20,6 +20,7 @@ import {
   isAiProvider,
   managedAiCommand,
   managedGitRefusal,
+  FAROL_FILES_REFUSAL,
   managedToolRefusal,
   normalizeAi,
   normalizeMode,
@@ -43,6 +44,7 @@ import {
   revertToTurn,
   startTurn,
   turnPreview,
+  undoTurn,
   type TurnRecord
 } from './checkpoints'
 import { AgentStreamParser } from '../shared/agent-stream'
@@ -70,7 +72,7 @@ import {
   type ControlLineState
 } from '../shared/control-line'
 import { formatGitResult, gitActionsFrom, isGitReadAction, GIT_ACTION_NAMES, type GitAction, type GitActionResult } from '../shared/git-action'
-import { repoRoot, type GitScope } from './git'
+import { alone, repoRoot, type GitScope } from './git'
 import { isInside, realPath } from './confine'
 import { execCli } from './exec-cli'
 import {
@@ -225,6 +227,10 @@ interface Task {
   delegateRuns: Map<string, DelegateRun>
   /** The tree at the start of the turn, handed to its first attempt so it is not captured twice. */
   turnBefore?: string
+  /** The previous turn's end snapshot, still being taken; the next turn waits for it so its edits are not in it. */
+  turnEnded?: Promise<void>
+  /** The running turn's checkpoint number, once saved: pipeline runs name it so their cards can undo the turn. */
+  turnNumber?: number
   /** Paths the agent changed in this turn, across its attempts: what an agent commit contains. */
   turnFiles: Set<string>
   /** The working copy when the turn's last attempt ended, which validation saw: what an agent commit must match. */
@@ -382,6 +388,8 @@ function blockedMarker(assistant: string): string | null {
 }
 
 import { providerFailure } from '../shared/provider-failure'
+import { CHECKOUT_LOCKED, checkoutLocked, insideCheckout, trackWork } from './checkout-lock'
+import { waitUntil } from './wait-until'
 
 function failureContext(pipeline: Pipeline, result: PipelineRunResult): string {
   const failed = result.steps.filter((step) => !step.ok && !step.skipped)
@@ -629,10 +637,25 @@ function noteWrite(scan: { filesChanged: boolean; changedTargets: string[] }, de
   if (target && !scan.changedTargets.includes(target)) scan.changedTargets.push(target)
 }
 
+/** The real path of a target that may not exist yet: its nearest existing parent, resolved, plus the rest. */
+async function resolveThroughParents(target: string): Promise<string | undefined> {
+  for (let ancestor = target; ; ancestor = path.dirname(ancestor)) {
+    const real = await realPath(ancestor)
+    if (real) return path.resolve(real, path.relative(ancestor, target))
+    if (path.dirname(ancestor) === ancestor) return undefined
+  }
+}
+
+/** A request from the renderer must name where it works, as text, before any path is resolved. */
+function hasProjectFolders(request: AgentTaskRequest): boolean {
+  return [request.cwd, request.checkout].every((dir) => typeof dir === 'string' && dir !== '')
+}
+
 export class AgentController {
   private tasks = new Map<string, Task>()
   /** Chats whose files a revert is restoring; the agent must not start meanwhile. */
-  private reverting = new Set<string>()
+  /** Checkout folders where a revert or undo runs: nothing else starts in them until it ends. */
+  private restoring = new Set<string>()
 
   constructor(
     private runner: ValidationRunner,
@@ -649,28 +672,33 @@ export class AgentController {
     private gitActions?: GitActions
   ) {}
 
+  /** A new message in a chat that already has a task: it follows up unless the chat is busy. */
+  private continueTask(existing: Task, request: AgentTaskRequest, mode: ReturnType<typeof normalizeMode>, clean: string): { ok: boolean; message?: string } {
+    if (existing.running) return { ok: false, message: 'An agent task with this id is already running.' }
+    existing.request = {
+      ...(existing.pendingRequest ?? existing.request),
+      ...request,
+      prompt: existing.request.prompt,
+      mode,
+      pipelines: request.pipelines.filter((pipeline) => pipeline.nodes.length)
+    }
+    existing.pendingRequest = undefined
+    existing.fallbacks = [...(request.fallbacks ?? [])]
+    existing.sameModelAttempts = 0
+    this.emit({ kind: 'user', taskId: request.id, text: clean })
+    this.followUp(existing, clean)
+    return { ok: true }
+  }
+
   start(request: AgentTaskRequest): { ok: boolean; message?: string } {
     const clean = request.prompt.trim()
     const mode = normalizeMode(request.mode)
     if (!clean) return { ok: false, message: 'Enter a task for the agent.' }
+    if (!hasProjectFolders(request)) return { ok: false, message: 'The agent needs a project folder.' }
+    if (checkoutLocked(request.cwd)) return { ok: false, message: CHECKOUT_LOCKED }
+    if (this.restoringIn(request.cwd)) return { ok: false, message: 'Wait for the revert to finish.' }
     const existing = this.tasks.get(request.id)
-    if (existing) {
-      if (this.reverting.has(request.id)) return { ok: false, message: 'Wait for the revert to finish.' }
-      if (existing.running) return { ok: false, message: 'An agent task with this id is already running.' }
-      existing.request = {
-        ...(existing.pendingRequest ?? existing.request),
-        ...request,
-        prompt: existing.request.prompt,
-        mode,
-        pipelines: request.pipelines.filter((pipeline) => pipeline.nodes.length)
-      }
-      existing.pendingRequest = undefined
-      existing.fallbacks = [...(request.fallbacks ?? [])]
-      existing.sameModelAttempts = 0
-      this.emit({ kind: 'user', taskId: request.id, text: clean })
-      this.followUp(existing, clean)
-      return { ok: true }
-    }
+    if (existing) return this.continueTask(existing, request, mode, clean)
     if (mode !== 'plan' && !request.pipelines.some((pipeline) => pipeline.nodes.length)) {
       return { ok: false, message: 'Create a non-empty validation pipeline first.' }
     }
@@ -745,7 +773,8 @@ export class AgentController {
     const clean = text.trim()
     if (!task) return { ok: false, message: 'This agent task is no longer available.' }
     if (!clean) return { ok: false, message: 'Enter a message.' }
-    if (this.reverting.has(taskId)) return { ok: false, message: 'Wait for the revert to finish.' }
+    if (this.restoringIn(cwd ?? task.request.cwd)) return { ok: false, message: 'Wait for the revert to finish.' }
+    if (checkoutLocked(cwd ?? task.request.cwd)) return { ok: false, message: CHECKOUT_LOCKED }
     const next = { ...(task.pendingRequest ?? task.request) }
     this.applyMessageOverrides(next, provider, model, mode, pipelines, fallbacks)
     next.effort = effort
@@ -1034,22 +1063,11 @@ export class AgentController {
     })
   }
 
-  /** Resolve missing targets through their nearest existing parent before checking Git metadata. */
+  /** A write may only land inside this chat's folder, and never in Git metadata or the files Farol runs. */
   private async writeApprovalRefusal(task: Task, input: unknown): Promise<string | undefined> {
     const fields = input as Record<string, string>
-    const target = path.resolve(task.request.cwd, fields.file_path ?? fields.notebook_path)
-    let ancestor = target
-    let resolved: string | undefined
-    while (!resolved) {
-      const real = await realPath(ancestor)
-      if (real) resolved = path.resolve(real, path.relative(ancestor, target))
-      else {
-        const parent = path.dirname(ancestor)
-        if (parent === ancestor) return 'Cannot verify the file path.'
-        ancestor = parent
-      }
-    }
-    const file = resolved
+    const file = await resolveThroughParents(path.resolve(task.request.cwd, fields.file_path ?? fields.notebook_path))
+    if (!file) return 'Cannot verify the file path.'
     const root = await realPath(task.request.cwd)
     if (!root || !isInside(root, file)) return 'The file path is outside this Chat folder.'
     const metadata = await execCli('git', root, ['rev-parse', '--path-format=absolute', '--git-dir', '--git-common-dir'], 10_000)
@@ -1058,7 +1076,8 @@ export class AgentController {
     if (dirs.length !== 2 || dirs.some((dir) => !dir || isInside(dir, file))) {
       return 'Direct Git metadata writes are disabled. Use Farol Git actions.'
     }
-    return undefined
+    const farol = [root, (await realPath(task.request.checkout)) ?? root].map((dir) => path.join(dir, '.farol'))
+    return farol.some((dir) => isInside(dir, file)) ? FAROL_FILES_REFUSAL : undefined
   }
 
   /** The developer's answer to an approval request. */
@@ -1294,31 +1313,79 @@ export class AgentController {
     return dir ? previewRevert(dir, taskId, turn).catch((error) => ({ message: errorMessage(error) })) : Promise.resolve({ message: 'This chat has no checkout.' })
   }
 
+  /** True while a revert or undo runs in the checkout that holds `cwd`, or in one inside it. */
+  private restoringIn(cwd: string): boolean {
+    return [...this.restoring].some((dir) => insideCheckout(dir, cwd) || insideCheckout(cwd, dir))
+  }
+
+  /**
+   * What a revert and an undo need first: a checkout that is not being deleted, no agent working in
+   * it (any chat's, not only this one), and no other restore. Taking it keeps new work out until
+   * `restoring` is cleared.
+   */
+  private claimRestore(taskId: string, cwd: string | undefined, verb: string): { dir: string } | { refused: RevertOutcome } {
+    const refuse = (message: string) => ({ refused: { ok: false as const, message } })
+    const dir = this.checkpointCwd(taskId, cwd)
+    if (!dir) return refuse('This chat has no checkout.')
+    if (checkoutLocked(dir)) return refuse(CHECKOUT_LOCKED)
+    const working = [...this.tasks.values()].some(
+      (task) => task.running && (insideCheckout(task.request.cwd, dir) || insideCheckout(dir, task.request.cwd))
+    )
+    if (working) return refuse(`Stop the agent, or wait for it to finish, before ${verb}.`)
+    if (this.restoringIn(dir)) return refuse('A revert is already running.')
+    this.restoring.add(dir)
+    return { dir }
+  }
+
   /**
    * Put the files back to before a turn. Files only: the agent's own memory
    * still holds the later turns, so its next turn is told what changed.
-   * Refused while it works, since it would write over the restored files.
+   * Refused while any agent works in the checkout, since it would write over the restored files.
    */
   async revertTurn(taskId: string, turn: number, cwd?: string): Promise<RevertOutcome> {
+    const claim = this.claimRestore(taskId, cwd, 'reverting')
+    if ('refused' in claim) return claim.refused
+    const { dir } = claim
     const task = this.tasks.get(taskId)
-    const dir = this.checkpointCwd(taskId, cwd)
-    if (!dir) return { ok: false, message: 'This chat has no checkout.' }
-    if (task?.running) return { ok: false, message: 'Stop the agent, or wait for it to finish, before reverting.' }
-    if (this.reverting.has(taskId)) return { ok: false, message: 'A revert is already running.' }
-    this.reverting.add(taskId)
     try {
-      const outcome = await revertToTurn(dir, taskId, turn, task?.request.checkpointLimit)
+      const outcome = await alone(dir, () => trackWork(dir, revertToTurn(dir, taskId, turn, task?.request.checkpointLimit)))
       if (outcome.ok) {
         task?.notes.push(
           `Note from Farol: the developer reverted the files to how they were before turn ${turn}. ${outcome.fileCount} file(s) changed back. Your memory of the later turns is still there, but their file changes are gone: read files again before you edit them.`
         )
       }
-      this.emit({ kind: 'turns', taskId })
+      this.emit({ kind: 'turns', taskId, ...(outcome.ok ? { undone: { turn, later: true } } : {}) })
       return outcome
     } catch (error) {
       return { ok: false, message: errorMessage(error) }
     } finally {
-      this.reverting.delete(taskId)
+      this.restoring.delete(dir)
+    }
+  }
+
+  /**
+   * Undo one turn: reverse exactly its file changes, keeping every later edit.
+   * Refused, with nothing changed, when later edits overlap or any agent works in the checkout.
+   * It waits behind Git actions in the same checkout, so none runs in the middle of it.
+   */
+  async undoTurn(taskId: string, turn: number, cwd?: string): Promise<RevertOutcome> {
+    const claim = this.claimRestore(taskId, cwd, 'undoing')
+    if ('refused' in claim) return claim.refused
+    const { dir } = claim
+    const task = this.tasks.get(taskId)
+    try {
+      const outcome = await alone(dir, () => trackWork(dir, undoTurn(dir, taskId, turn, task?.request.checkpointLimit)))
+      if (outcome.ok) {
+        task?.notes.push(
+          `Note from Farol: the developer undid the file changes of turn ${turn}. ${outcome.fileCount} file(s) changed back. Your memory of that turn is still there, but its file changes are gone: read files again before you edit them.`
+        )
+      }
+      this.emit({ kind: 'turns', taskId, ...(outcome.ok ? { undone: { turn } } : {}) })
+      return outcome
+    } catch (error) {
+      return { ok: false, message: errorMessage(error) }
+    } finally {
+      this.restoring.delete(dir)
     }
   }
 
@@ -1333,11 +1400,18 @@ export class AgentController {
     task.guidance.length = 0
     if (task.delegateRuns.size) {
       task.delegateRuns.clear()
-      void releaseTrees(task.request.cwd, taskId).catch(() => undefined)
+      void trackWork(task.request.cwd, releaseTrees(task.request.cwd, taskId)).catch(() => undefined)
     }
-    void releaseCheckpoints(task.request.cwd, taskId)
+    void trackWork(task.request.cwd, releaseCheckpoints(task.request.cwd, taskId))
     this.cancel(taskId)
     if (!task.running) this.tasks.delete(taskId)
+  }
+
+  /** Dispose every chat working inside `dir`. Resolves false when one has not let go within `timeoutMs`. */
+  disposeIn(dir: string, timeoutMs = 5000): Promise<boolean> {
+    const ids = [...this.tasks.values()].filter((t) => insideCheckout(dir, t.request.cwd)).map((t) => t.request.id)
+    ids.forEach((id) => this.dispose(id))
+    return waitUntil(() => !ids.some((id) => this.tasks.has(id)), timeoutMs)
   }
 
   /** Chats the main process still holds, whatever their state. */
@@ -1358,7 +1432,8 @@ export class AgentController {
   }
 
   private pipelineStatus(task: Task, activity: PipelineActivity): void {
-    this.emit({ kind: 'pipeline', taskId: task.request.id, ...activity })
+    const turn = task.turnNumber
+    this.emit({ kind: 'pipeline', taskId: task.request.id, ...activity, ...(turn === undefined ? {} : { turn }) })
   }
 
   /** Park the cycle until the user answers — no validation on this turn. */
@@ -2279,8 +2354,17 @@ export class AgentController {
     }
   }
 
-  /** One user message: checkpoint the files before it runs and after it ends, around the attempts. */
+  /** One user message, with a setup failure ending the task as a failed run instead of escaping unhandled. */
   private async cycle(task: Task, first: Opening): Promise<void> {
+    try {
+      await this.runCycle(task, first)
+    } catch (error) {
+      this.handleCycleError(task, 0, error)
+    }
+  }
+
+  /** Checkpoint the files before the message runs and after it ends, around the attempts. */
+  private async runCycle(task: Task, first: Opening): Promise<void> {
     const request = task.request
     const cwd = (await realPath(request.cwd)) ?? path.resolve(request.cwd)
     const turn: TurnContext = Object.freeze({
@@ -2293,17 +2377,25 @@ export class AgentController {
     task.request = { ...request, cwd: turn.cwd, checkout: turn.checkout }
     task.turnFiles.clear()
     task.validatedTree = undefined
+    await task.turnEnded
     task.turnBranch = await this.gitActions?.branch(turn.cwd).catch(() => undefined)
     this.markSharedCheckout(task, turn)
     const before = await this.turnCapture(task)
     task.turnBefore = before?.tree
+    task.turnNumber = undefined
     const record = before ? startTurn(turn.cwd, task.request.id, before, turnPreview(first.text)) : undefined
-    void record?.started.then(() => this.emit({ kind: 'turns', taskId: task.request.id }))
+    void record?.started.then((number) => {
+      if (task.turn === turn) task.turnNumber = number
+      this.emit({ kind: 'turns', taskId: task.request.id })
+    })
     try {
       await this.runAttempts(task, first)
     } finally {
-      if (task.turn === turn) task.turnBefore = undefined
-      if (record) void this.endTurn(task, record, turn)
+      if (task.turn === turn) {
+        task.turnBefore = undefined
+        task.turnNumber = undefined
+      }
+      if (record) task.turnEnded = this.endTurn(task, record, turn).catch(() => undefined)
     }
   }
 
@@ -2312,8 +2404,12 @@ export class AgentController {
     const after = await this.turnCapture(task, turn)
     // A cleared chat has released its checkpoints; writing now would bring them back.
     if (task.disposeWhenIdle) return
-    await record.finish(after, task.request.checkpointLimit)
-    this.emit({ kind: 'turns', taskId: task.request.id })
+    const done = await record.finish(after, task.request.checkpointLimit)
+    this.emit({
+      kind: 'turns',
+      taskId: task.request.id,
+      ...(done ? { finished: { turn: done.turn, fileCount: done.fileCount } } : {})
+    })
   }
 
   private async runAttempts(task: Task, first: Opening): Promise<void> {

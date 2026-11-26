@@ -10,7 +10,7 @@ import {
 } from '@shared/todos'
 import { C } from '../theme'
 import { Button, ConfirmButton } from './controls'
-import { CancelIcon, DeleteIcon, EditIcon, PlayIcon, Spinner } from './icons'
+import { CancelIcon, Spinner } from './icons'
 
 const STATUS_LABELS = {
   pending: 'Pending',
@@ -42,6 +42,19 @@ function StatusGlyph({ status }: { status: Todo['status'] }) {
       )}
     </svg>
   )
+}
+
+/** Quiet text action: muted at rest, lit on hover through `bf-chat-text-btn`. */
+const textAction: React.CSSProperties = {
+  flex: 'none',
+  padding: '0 4px',
+  border: 'none',
+  background: 'transparent',
+  color: C.textMuted,
+  font: 'inherit',
+  fontSize: 13,
+  lineHeight: '20px',
+  cursor: 'pointer'
 }
 
 function TodoEditor({
@@ -180,6 +193,8 @@ export function TodoDockView({
   const id = bodyId ?? generatedId
   const preview = todos ? activeTodo(todos)?.content : undefined
   const showList = open || editing !== null
+  // The next open item gets a standing Run link; the rest keep Run in the hover actions.
+  const nextIndex = todos ? todos.findIndex((todo) => todo.status === 'pending') : -1
 
   return (
     <section className="bf-todo-dock" style={{ width: '100%', color: C.text, fontSize: 13, lineHeight: '20px' }}>
@@ -189,6 +204,7 @@ export function TodoDockView({
         type="button"
         aria-expanded={showList}
         aria-controls={id}
+        title="Shared by every chat in this checkout."
         onClick={onToggle}
       >
         <span className="bf-todo-dock-progress">
@@ -216,7 +232,6 @@ export function TodoDockView({
           else onDismiss()
         }}
       >
-        <p style={{ margin: '0 0 8px', color: C.textMuted, lineHeight: 1.45 }}>Shared by every chat in this checkout.</p>
         {error && (
           <div role="alert" style={{ color: C.red, overflowWrap: 'anywhere', marginBottom: 8 }}>
             {error}
@@ -232,6 +247,20 @@ export function TodoDockView({
             <ol className="bf-todo-dock-list" style={{ margin: 0, padding: 0, listStyle: 'none' }}>
               {todos.map((todo, index) => {
                 const done = todo.status === 'completed' || todo.status === 'cancelled'
+                const next = index === nextIndex
+                const runLink = (
+                  <button
+                    type="button"
+                    className="bf-focus bf-chat-text-btn"
+                    disabled={saving || !canRun}
+                    aria-label={`Run todo ${index + 1}`}
+                    title={canRun ? 'Send this todo to the agent' : 'Available when the agent can take a message'}
+                    onClick={() => onRun(todo.content)}
+                    style={{ ...textAction, cursor: saving || !canRun ? 'default' : 'pointer', opacity: saving || !canRun ? 0.5 : 1 }}
+                  >
+                    Run
+                  </button>
+                )
                 const note = sourceNote(todo, chatId)
                 return (
                   <li key={index} className="bf-todo-row" data-status={todo.status}>
@@ -250,41 +279,40 @@ export function TodoDockView({
                         <div style={{ marginTop: 2, fontSize: 11, color: C.textMuted, overflowWrap: 'anywhere' }}>{note}</div>
                       )}
                     </div>
+                    {next && runLink}
                     <div className="bf-todo-actions">
-                      <Button
+                      {!done && !next && runLink}
+                      <button
                         type="button"
-                        variant="ghost"
-                        disabled={saving || !canRun}
-                        aria-label={`Run todo ${index + 1}`}
-                        title="Send this todo to the agent"
-                        onClick={() => onRun(todo.content)}
-                        style={{ padding: '0 6px' }}
+                        className="bf-focus bf-chat-text-btn"
+                        disabled={saving}
+                        aria-label={`Edit todo ${index + 1}`}
+                        title="Edit todo"
+                        onClick={() => onEdit(index)}
+                        style={{ ...textAction, color: C.faint }}
                       >
-                        <PlayIcon />
-                      </Button>
-                      <Button type="button" variant="ghost" disabled={saving} aria-label={`Edit todo ${index + 1}`} title="Edit todo" onClick={() => onEdit(index)} style={{ padding: '0 6px' }}>
-                        <EditIcon />
-                      </Button>
+                        Edit
+                      </button>
                       {!saving && (
                         <ConfirmButton
-                          label={<span role="img" aria-label={`Delete todo ${index + 1}`}><DeleteIcon /></span>}
+                          label={<span role="img" aria-label={`Delete todo ${index + 1}`}>Delete</span>}
                           confirmLabel="Delete todo?"
                           title="Delete todo from every chat in this checkout"
-                          style={{ padding: '0 6px' }}
+                          style={{ padding: '0 4px', fontSize: 13, color: C.faint }}
                           onConfirm={() => void onSave(todos.filter((_, i) => i !== index), todos)}
                         />
                       )}
-                      <Button
+                      <button
                         type="button"
-                        variant="ghost"
+                        className="bf-focus bf-chat-text-btn"
                         disabled={saving || done}
                         aria-label={`Cancel todo ${index + 1}`}
                         title="Mark todo as cancelled"
                         onClick={() => void onSave(todos.map((item, i) => i === index ? { ...item, status: 'cancelled' } : item), todos)}
-                        style={{ padding: '0 6px' }}
+                        style={{ ...textAction, color: C.faint, opacity: saving || done ? 0.5 : 1, cursor: saving || done ? 'default' : 'pointer' }}
                       >
-                        <CancelIcon />
-                      </Button>
+                        Cancel
+                      </button>
                     </div>
                   </li>
                 )

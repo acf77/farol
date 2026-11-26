@@ -10,10 +10,12 @@ import { GitHubUnavailable, parseGitHubRemote, repoRef } from './github-api'
 const ok = (out: string) => ({ code: 0, out, err: '' })
 
 /** `git rev-parse` prints `branch`; `git remote -v` prints `remotes`. */
-function git(branch: string, remotes: string): void {
-  execCli.mockImplementation(async (_bin: string, _cwd: string, args: string[]) =>
-    args[0] === 'rev-parse' ? ok(branch) : ok(remotes)
-  )
+function git(branch: string, remotes: string, config: Record<string, string> = {}): void {
+  execCli.mockImplementation(async (_bin: string, _cwd: string, args: string[]) => {
+    if (args[0] === 'rev-parse') return ok(branch)
+    if (args[0] === 'config') return ok(config[args[2] ?? ''] ?? '')
+    return ok(remotes)
+  })
 }
 
 afterEach(() => execCli.mockReset())
@@ -70,6 +72,15 @@ describe('repoRef', () => {
   it('sends pull requests to the upstream repository of a fork', async () => {
     git('feat/x\n', 'origin\thttps://github.com/me/repo.git (fetch)\nupstream\thttps://github.com/acme/repo.git (fetch)\n')
     await expect(repoRef('/repo')).resolves.toEqual({ owner: 'acme', repo: 'repo', headOwner: 'me', branch: 'feat/x' })
+  })
+
+  it('names the remote and branch a push goes to when they differ from the local ones', async () => {
+    git(
+      'feature\n',
+      'origin\thttps://github.com/me/repo.git (fetch)\nreview\thttps://github.com/alice/repo.git (fetch)\n',
+      { 'branch.feature.remote': 'review', 'branch.feature.merge': 'refs/heads/alice-feature' }
+    )
+    await expect(repoRef('/repo')).resolves.toMatchObject({ headOwner: 'alice', branch: 'alice-feature' })
   })
 
   it('reports no branch on a detached HEAD', async () => {

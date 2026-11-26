@@ -1,3 +1,5 @@
+import { waitUntil } from './wait-until'
+
 /**
  * Kill a process and, on Unix, its process group. AI CLIs and pipeline
  * shells spawn children; signalling only the parent leaves them running,
@@ -32,4 +34,23 @@ export function killPty(proc: { pid: number; kill: (signal?: string) => void } |
   } catch {
     /* already gone */
   }
+}
+
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM'
+  }
+}
+
+/** The pids that are still running. */
+export function stillRunning(pids: number[]): number[] {
+  return pids.filter(alive)
+}
+
+/** Wait until every pid is gone. Resolves false when one is still running after `timeoutMs`. */
+export function waitForExit(pids: number[], timeoutMs = 3000): Promise<boolean> {
+  return waitUntil(() => !stillRunning(pids).length, timeoutMs)
 }

@@ -4,6 +4,7 @@ import { C, MONO } from '../theme'
 import type { View } from '../types'
 import { SURFACES, SURFACE_LABEL, type Surface } from '../workspace-layout'
 import { REMOTE_ENABLED } from '@shared/features'
+import { gitBadge, type GitRailState } from '../git-rail'
 import AccountMenu from './AccountMenu'
 import { CHROME_ROW } from './side-panel'
 import ActivityDot from './ActivityDot'
@@ -28,6 +29,12 @@ interface Props {
   onInstallUpdate: () => void
   onOpenSettings: () => void
   onOpenCommands: () => void
+  /** Working-tree state, for the count on the source control toggle. */
+  git?: GitRailState | null
+  /** The right column is open on its Changes tab. */
+  sourceControlOpen?: boolean
+  /** Show or hide the Changes tab (⌘⇧G). Without it, the toggle is not drawn. */
+  onToggleSourceControl?: () => void
 }
 
 const drag = { WebkitAppRegion: 'drag' } as React.CSSProperties
@@ -42,13 +49,17 @@ const menuItem: React.CSSProperties = {
   color: C.text
 }
 
-const VIEWS: { key: View; label: string; shortcut: string }[] = [
-  { key: 'chat', label: 'Chat', shortcut: '⌘1' },
-  { key: 'code', label: 'Code', shortcut: '⌘2' },
-  { key: 'terminal', label: 'Terminal', shortcut: '⌘3' },
-  { key: 'browser', label: 'Browser', shortcut: '⌘4' },
-  { key: 'split', label: 'Split', shortcut: '⌘5' }
+/** `digit` is the ⌘ shortcut; the Chat · Browser preset has none, so Split keeps ⌘5. */
+const VIEWS: { key: View; label: string; digit?: string }[] = [
+  { key: 'chat', label: 'Chat', digit: '1' },
+  { key: 'code', label: 'Code', digit: '2' },
+  { key: 'terminal', label: 'Terminal', digit: '3' },
+  { key: 'browser', label: 'Browser', digit: '4' },
+  { key: 'chat-browser', label: 'Chat · Browser' },
+  { key: 'split', label: 'Split', digit: '5' }
 ]
+
+const viewTitle = (v: (typeof VIEWS)[number]): string => (v.digit ? `${v.label} (⌘${v.digit})` : v.label)
 
 /** The two-pane glyph the design uses on the split menu trigger. */
 function SplitGlyph({ size }: { size: number }) {
@@ -57,6 +68,49 @@ function SplitGlyph({ size }: { size: number }) {
       <rect x="1.5" y="2.5" width="13" height="11" rx="2" />
       <path d="M8 2.5v11" />
     </svg>
+  )
+}
+
+/** The git-branch glyph on the source control toggle: two commits, a branch and the line between. */
+function GitBranchGlyph() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" aria-hidden style={{ display: 'block', flex: 'none' }}>
+      <circle cx="4" cy="3" r="1.6" />
+      <circle cx="4" cy="11" r="1.6" />
+      <circle cx="10" cy="5.5" r="1.6" />
+      <path d="M4 4.6v4.8M10 7.1c0 2-2.5 2-6 3" />
+    </svg>
+  )
+}
+
+/** Title bar toggle for the Changes tab: the count is amber for changes, red for conflicts. */
+export function SourceControlToggle({ git, open, onToggle }: { git: GitRailState | null | undefined; open: boolean; onToggle: () => void }) {
+  const badge = gitBadge(git)
+  return (
+    <button
+      type="button"
+      className="bf-focus bf-icon-btn"
+      onClick={onToggle}
+      title="Source control (⌘⇧G)"
+      aria-label="Source control"
+      aria-pressed={open}
+      style={{
+        ...noDrag,
+        display: 'inline-flex',
+        alignItems: 'center',
+        gap: 6,
+        height: 24,
+        padding: '0 8px',
+        border: 0,
+        borderRadius: 12,
+        background: open ? C.hair : 'transparent',
+        color: open ? C.text : badge ? C.textMuted : C.faint,
+        cursor: 'pointer'
+      }}
+    >
+      <GitBranchGlyph />
+      {badge && <span style={{ fontFamily: MONO, fontSize: 11, lineHeight: '16px', color: badge.conflict ? C.red : C.yellow }}>{badge.count}</span>}
+    </button>
   )
 }
 
@@ -158,7 +212,10 @@ export default function Toolbar({
   updateVersion,
   onInstallUpdate,
   onOpenSettings,
-  onOpenCommands
+  onOpenCommands,
+  git,
+  sourceControlOpen,
+  onToggleSourceControl
 }: Props) {
   const [splitOpen, setSplitOpen] = useState(false)
 
@@ -167,7 +224,7 @@ export default function Toolbar({
     if (!project) return
     const onKey = (e: KeyboardEvent): void => {
       if (!(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey) return
-      const view = VIEWS[Number(e.key) - 1]
+      const view = VIEWS.find((v) => v.digit === e.key)
       if (!view) return
       e.preventDefault()
       onView(view.key)
@@ -237,7 +294,7 @@ export default function Toolbar({
                     onView(v.key)
                   }
                 }}
-                title={`${v.label} (${v.shortcut})`}
+                title={viewTitle(v)}
                 style={{
                   display: 'flex',
                   alignItems: 'center',
@@ -327,6 +384,8 @@ export default function Toolbar({
             Update
           </button>
         )}
+
+        {onToggleSourceControl && <SourceControlToggle git={git} open={!!sourceControlOpen} onToggle={onToggleSourceControl} />}
 
         <button
           type="button"

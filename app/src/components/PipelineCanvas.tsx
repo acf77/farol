@@ -1,17 +1,17 @@
 import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react'
-import type { AppSettings, GitOp, PipelineNode, StepType } from '@shared/types'
-import { GIT_HOOK_EVENTS, aiSelectionLabel, normalizeAi } from '@shared/types'
-import { GIT_OPS, gitStepError, gitSummary } from '@shared/git-step'
-import { defaultGate, newPipelineNode, nodeGate, parallelAsClashIds, sanitizeAs, topoSort } from '@shared/graph'
+import type { AppSettings, PipelineNode, StepType } from '@shared/types'
+import { aiSelectionLabel, normalizeAi } from '@shared/types'
+import { gitSummary } from '@shared/git-step'
+import { newPipelineNode, nodeGate, parallelAsClashIds, topoSort } from '@shared/graph'
 import { C, MONO, UI, ELLIPSIS } from '../theme'
-import { REMOTE_ENABLED } from '@shared/features'
-import { SIGN_IN_REQUIRED } from '@shared/remote'
-import { remoteAccount, useRemoteAccount } from '../remote-account'
-import { useRemoteBilling } from '../remote-billing'
-import { BillingButton } from './BillingButton'
-import { Button, CliModelDropdown } from './controls'
-import { Field, HAIR, Seg, SettingsGroup, SparkIcon, fieldBox } from './editor-ui'
+import { SparkIcon } from './editor-ui'
 import type { EditorState } from '../types'
+import {
+  NodeColumn,
+  SettingsPopover,
+  TitleBar,
+  problemCount
+} from './pipeline-editor-panels'
 
 interface Props {
   editor: EditorState
@@ -33,11 +33,6 @@ const nodeHeight = (n: PipelineNode): number =>
  */
 const PORT_GROW = 1.5
 const PORT_MOTION = 'transform 160ms cubic-bezier(0.22,1,0.36,1)'
-/** Where a pipeline's shell steps run; `local` is stored as no target. */
-const RUN_TARGETS = [
-  { value: 'local', label: 'This machine' },
-  { value: 'remote', label: 'Remote' }
-] as const
 
 function wouldCycle(nodes: PipelineNode[], childId: string, parentId: string): boolean {
   if (childId === parentId) return true
@@ -60,8 +55,9 @@ export default function PipelineCanvas({
   const [cam, setCam] = useState({ x: 48, y: 36, z: 1 })
   const [link, setLink] = useState<{ from: string; x: number; y: number } | null>(null)
   const [hover, setHover] = useState<string | null>(null)
-  const [tab, setTab] = useState<RailTab>('step')
+  const [settingsOpen, setSettingsOpen] = useState(false)
   const wrapRef = useRef<HTMLDivElement>(null)
+  const titleRef = useRef<HTMLDivElement>(null)
   const space = useRef(false)
   const pan = useRef<{ x: number; y: number; cx: number; cy: number } | null>(null)
   const drag = useRef<{ id: string; dx: number; dy: number } | null>(null)
@@ -185,6 +181,10 @@ export default function PipelineCanvas({
       }
       if (e.key === 'Escape') {
         if (typing(e)) return
+        if (settingsOpen) {
+          setSettingsOpen(false)
+          return
+        }
         if (selEdge) {
           setSelEdge(null)
           return
@@ -202,7 +202,7 @@ export default function PipelineCanvas({
       window.removeEventListener('keydown', down)
       window.removeEventListener('keyup', up)
     }
-  }, [keyboardEnabled, sel, selEdge, editor.nodes.length, onCancel, removeNode, disconnect])
+  }, [keyboardEnabled, sel, selEdge, settingsOpen, editor.nodes.length, onCancel, removeNode, disconnect])
 
   useEffect(() => {
     const el = wrapRef.current
@@ -224,11 +224,13 @@ export default function PipelineCanvas({
   const selected = editor.nodes.find((n) => n.id === sel) ?? null
   const asClashIds = parallelAsClashIds(editor.nodes)
   const saveBlocked = !editor.name.trim() || !editor.nodes.length || asClashIds.size > 0
-
+  const problems = problemCount(editor, asClashIds.size)
+  const clashTooltip = asClashIds.size ? 'Resolve duplicate output names before saving' : undefined
 
   const order = topoSort(editor.nodes) ?? editor.nodes
   const numOf = (id: string): number => order.findIndex((n) => n.id === id) + 1
   const selectedPos = selected ? numOf(selected.id) : 0
+  const toggleSettings = (): void => setSettingsOpen((o) => !o)
 
   return (
     <div
@@ -247,46 +249,26 @@ export default function PipelineCanvas({
         fontFamily: UI,
         fontSize: 13,
         overflow: 'hidden',
-        userSelect: 'none'
+        userSelect: 'none',
+        position: 'relative'
       }}
     >
-      <div
-        style={{
-          flex: 'none',
-          height: 52,
-          display: 'flex',
-          alignItems: 'center',
-          gap: 18,
-          padding: '0 16px 0 18px',
-          borderBottom: `1px solid ${HAIR}`
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-          <span style={{ color: C.faint }}>Pipelines</span>
-          <svg width="8" height="10" viewBox="0 0 8 10" fill="none" stroke={C.fainter} strokeWidth="1.4" aria-hidden>
-            <path d="M2 1.5 5.5 5 2 8.5" />
-          </svg>
-          <span style={{ fontWeight: 600, ...ELLIPSIS, whiteSpace: 'nowrap' }}>
-            {editor.name.trim() || 'Untitled pipeline'}
-          </span>
-        </div>
-        <span style={{ flex: 1 }} />
-        <div style={{ display: 'flex', gap: 8 }}>
-          <button type="button" className="bf-hover-fill" onClick={onCancel} style={cancelBtn}>
-            Cancel
-          </button>
-          <button
-            type="button"
-            className="bf-btn-primary"
-            onClick={onSave}
-            disabled={saveBlocked}
-            title={asClashIds.size ? 'Resolve duplicate output names before saving' : undefined}
-            style={{ ...saveBtn, opacity: saveBlocked ? 0.55 : 1 }}
-          >
-            Save
-          </button>
-        </div>
+      <div ref={titleRef}>
+        <TitleBar
+          editor={editor}
+          settingsOpen={settingsOpen}
+          onOpenSettings={() => setSettingsOpen(true)}
+          onToggleSettings={toggleSettings}
+          onNameChange={(name) => updateEditor((current) => ({ ...current, name }))}
+        />
       </div>
+      <SettingsPopover
+        open={settingsOpen}
+        editor={editor}
+        updateEditor={updateEditor}
+        onClose={() => setSettingsOpen(false)}
+        anchorRef={titleRef}
+      />
 
       <div style={{ flex: 1, minHeight: 0, display: 'flex' }}>
         <div
@@ -479,7 +461,6 @@ export default function PipelineCanvas({
                   e.stopPropagation()
                   setSel(n.id)
                   setSelEdge(null)
-                  setTab('step')
                 }}
                 onMouseDown={(e) => {
                   if (e.button !== 0 || space.current) return
@@ -600,40 +581,25 @@ export default function PipelineCanvas({
           </div>
         </div>
 
-        <div
-          style={{
-            width: 340,
-            flex: 'none',
-            display: 'flex',
-            flexDirection: 'column',
-            background: C.sidebar,
-            borderLeft: `1px solid ${HAIR}`
+        <NodeColumn
+          editor={editor}
+          selected={selected}
+          settings={settings}
+          position={`Step ${selectedPos} of ${editor.nodes.length}`}
+          asClash={selected ? asClashIds.has(selected.id) : false}
+          saveBlocked={saveBlocked}
+          problems={problems}
+          clashTooltip={clashTooltip}
+          onPatch={(p) => {
+            if (selected) patch(selected.id, p)
           }}
-        >
-          <div style={{ flex: 'none', padding: '14px 16px 0' }}>
-            <Seg label="Editor panel" options={RAIL_TABS} value={tab} onChange={setTab} />
-          </div>
-          <div style={{ flex: 1, minHeight: 0, overflow: 'auto', padding: '20px 16px 24px' }}>
-            {tab === 'pipeline' ? (
-              <PipelineSettings editor={editor} updateEditor={updateEditor} />
-            ) : selected ? (
-              <Inspector
-                key={selected.id}
-                node={selected}
-                settings={settings}
-                position={`Step ${selectedPos} of ${editor.nodes.length}`}
-                canDelete={editor.nodes.length > 1}
-                asClash={asClashIds.has(selected.id)}
-                onPatch={(p) => patch(selected.id, p)}
-                onDelete={() => removeNode(selected.id)}
-              />
-            ) : (
-              <div style={{ padding: '40px 8px', textAlign: 'center', color: C.faint, fontSize: 12.5, lineHeight: 1.5 }}>
-                Select a step on the canvas to edit it.
-              </div>
-            )}
-          </div>
-        </div>
+          onDelete={() => {
+            if (selected) removeNode(selected.id)
+          }}
+          onOpenSettings={() => setSettingsOpen(true)}
+          onCancel={onCancel}
+          onSave={onSave}
+        />
       </div>
     </div>
   )
@@ -643,34 +609,6 @@ export default function PipelineCanvas({
 const BG = 'oklch(0.17 0.006 95)'
 const DOT = 'oklch(1 0 0 / 0.07)'
 const AI_TINT = 'oklch(0.73 0.16 300 / 0.15)'
-
-const RAIL_TABS = [
-  { value: 'step', label: 'Step' },
-  { value: 'pipeline', label: 'Pipeline' }
-] as const
-type RailTab = (typeof RAIL_TABS)[number]['value']
-
-const cancelBtn: React.CSSProperties = {
-  padding: '6px 14px',
-  borderRadius: 7,
-  background: C.panel,
-  border: '1px solid oklch(1 0 0 / 0.06)',
-  color: C.text,
-  fontSize: 12.5,
-  fontWeight: 500,
-  cursor: 'pointer'
-}
-
-const saveBtn: React.CSSProperties = {
-  padding: '6px 16px',
-  borderRadius: 7,
-  border: 'none',
-  background: C.accent,
-  color: C.accentInk,
-  fontSize: 12.5,
-  fontWeight: 600,
-  cursor: 'pointer'
-}
 
 const chip: React.CSSProperties = {
   padding: '2px 8px',
@@ -734,403 +672,5 @@ function ShellIcon() {
       <path d="M3.5 5 6.5 8 3.5 11" />
       <path d="M8.5 11.5h4" />
     </svg>
-  )
-}
-
-function Switch({ on }: { on: boolean }) {
-  return (
-    <div
-      aria-hidden
-      style={{
-        width: 30,
-        height: 18,
-        borderRadius: 9,
-        flex: 'none',
-        position: 'relative',
-        marginTop: 1,
-        background: on ? C.accent : C.border,
-        transition: 'background .15s'
-      }}
-    >
-      <div
-        style={{
-          position: 'absolute',
-          top: 2,
-          left: on ? 14 : 2,
-          width: 14,
-          height: 14,
-          borderRadius: '50%',
-          background: on ? C.accentInk : C.text,
-          transition: 'left .15s'
-        }}
-      />
-    </div>
-  )
-}
-
-function SwitchRow({
-  checked,
-  onChange,
-  label,
-  hint,
-  padding,
-  last
-}: {
-  checked: boolean
-  onChange: (v: boolean) => void
-  label: string
-  hint: string
-  padding?: string
-  last?: boolean
-}) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      className="bf-focus"
-      onClick={() => onChange(!checked)}
-      style={{
-        display: 'flex',
-        alignItems: 'flex-start',
-        gap: 12,
-        width: '100%',
-        padding: padding ?? 0,
-        border: 'none',
-        borderBottom: last === false ? `1px solid oklch(1 0 0 / 0.06)` : 'none',
-        background: 'transparent',
-        color: 'inherit',
-        font: 'inherit',
-        textAlign: 'left',
-        cursor: 'pointer'
-      }}
-    >
-      <div style={{ flex: 1, minWidth: 0 }}>
-        <div style={{ fontSize: 13 }}>{label}</div>
-        <div style={{ fontSize: 11.5, color: C.faint, marginTop: 3, lineHeight: 1.45 }}>{hint}</div>
-      </div>
-      <Switch on={checked} />
-    </button>
-  )
-}
-
-const HOOK_COPY: Record<string, { label: string; hint: string }> = {
-  'pre-commit': { label: 'Before commit', hint: 'Runs as a pre-commit hook.' },
-  'pre-push': { label: 'Before push', hint: 'Runs as a pre-push hook.' }
-}
-
-function PipelineSettings({
-  editor,
-  updateEditor
-}: {
-  editor: EditorState
-  updateEditor: (update: (current: EditorState) => EditorState) => void
-}) {
-  const { account } = useRemoteAccount()
-  const { paymentRequired } = useRemoteBilling()
-  const rowPad = '12px 13px'
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 24 }}>
-      <Field label="Name" htmlFor="pipeline-name">
-        <input
-          id="pipeline-name"
-          className="bf-input"
-          value={editor.name}
-          onChange={(e) => updateEditor((current) => ({ ...current, name: e.target.value }))}
-          placeholder="My Pipeline"
-          aria-label="Pipeline name"
-          spellCheck={false}
-          style={fieldBox}
-        />
-      </Field>
-      {(REMOTE_ENABLED || editor.target === 'remote') && (
-      <Field label="Runs on">
-        <Seg
-          label="Run shell steps on"
-          options={RUN_TARGETS}
-          value={editor.target ?? 'local'}
-          onChange={(v) =>
-            updateEditor((current) =>
-              v === 'remote' ? { ...current, target: 'remote' } : { ...current, target: undefined, fallbackLocal: undefined }
-            )
-          }
-        />
-        {editor.target === 'remote' && account?.state === 'signedOut' && (
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: C.textSoft }}>
-            <span style={{ flex: 1 }}>{SIGN_IN_REQUIRED}</span>
-            <Button variant="primary" onClick={() => void remoteAccount.signIn()}>
-              Sign in
-            </Button>
-          </div>
-        )}
-        {editor.target === 'remote' && paymentRequired && (
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: C.textSoft }}>
-            <span style={{ flex: 1 }}>Your free remote runs are used up. Upgrade to keep running.</span>
-            <BillingButton />
-          </div>
-        )}
-        {editor.target === 'remote' && (
-          <SettingsGroup title="">
-            <SwitchRow
-              checked={editor.fallbackLocal === true}
-              onChange={(v) => updateEditor((current) => ({ ...current, fallbackLocal: v }))}
-              label="Fall back to this machine"
-              hint="If remote fails, run locally without sandbox isolation."
-              padding={rowPad}
-            />
-          </SettingsGroup>
-        )}
-      </Field>
-      )}
-      <SettingsGroup title="GIT HOOKS">
-        {GIT_HOOK_EVENTS.map((event, i) => (
-          <SwitchRow
-            key={event}
-            checked={editor.gitHooks?.includes(event) === true}
-            onChange={(v) =>
-              updateEditor((current) => {
-                const rest = (current.gitHooks ?? []).filter((e) => e !== event)
-                const gitHooks = v ? [...rest, event] : rest
-                return gitHooks.length ? { ...current, gitHooks } : { ...current, gitHooks: undefined }
-              })
-            }
-            label={HOOK_COPY[event]?.label ?? `Run on ${event}`}
-            hint={HOOK_COPY[event]?.hint ?? `Runs as a ${event} hook.`}
-            padding={rowPad}
-            last={i === GIT_HOOK_EVENTS.length - 1}
-          />
-        ))}
-      </SettingsGroup>
-      <SettingsGroup title="CHAT">
-        <SwitchRow
-          checked={editor.mandatory === true}
-          onChange={(v) => updateEditor((current) => ({ ...current, mandatory: v }))}
-          label="Mandatory in Chat"
-          hint="Chat runs this after every change it makes."
-          padding={rowPad}
-          last={false}
-        />
-        <SwitchRow
-          checked={editor.autoSelectable === true}
-          onChange={(v) => updateEditor((current) => ({ ...current, autoSelectable: v }))}
-          label="Allow Chat to auto-select"
-          hint="Chat may run this when it judges it relevant."
-          padding={rowPad}
-        />
-      </SettingsGroup>
-    </div>
-  )
-}
-
-const TYPE_OPTIONS: { value: StepType; label: string }[] = [
-  { value: 'shell', label: 'Shell' },
-  { value: 'git', label: 'Git' },
-  { value: 'ai', label: 'AI' }
-]
-
-function Inspector({
-  node,
-  settings,
-  position,
-  canDelete,
-  asClash,
-  onPatch,
-  onDelete
-}: {
-  node: PipelineNode
-  settings?: AppSettings
-  position: string
-  canDelete: boolean
-  asClash: boolean
-  onPatch: (p: Partial<PipelineNode>) => void
-  onDelete: () => void
-}) {
-  const ai = node.type === 'ai'
-  const gitError = node.type === 'git' ? gitStepError(node) : null
-  const [confirming, setConfirming] = useState(false)
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
-      <span style={{ fontSize: 11.5, color: C.faint }}>{position}</span>
-
-      <Seg
-        label="Step type"
-        options={TYPE_OPTIONS}
-        value={node.type}
-        ai
-        onChange={(t) =>
-          onPatch(
-            t === 'ai'
-              ? { type: t, ai: node.ai ?? 'claude', gate: false }
-              : { type: t, gate: true, ...(t === 'git' ? { op: node.op ?? 'diff' } : {}) }
-          )
-        }
-      />
-
-      <Field label="Name" htmlFor="step-name">
-        <input
-          id="step-name"
-          className="bf-input"
-          value={node.name}
-          onChange={(e) => onPatch({ name: e.target.value })}
-          placeholder="Step name"
-          spellCheck={false}
-          style={fieldBox}
-        />
-      </Field>
-
-      {ai ? (
-        <>
-          <Field label="Prompt" htmlFor="step-prompt">
-            <textarea
-              id="step-prompt"
-              className="bf-input bf-input-ai"
-              value={node.cmd}
-              onChange={(e) => onPatch({ cmd: e.target.value })}
-              placeholder={`Prompt for ${aiSelectionLabel(normalizeAi(node.ai), node.model)}`}
-              rows={5}
-              style={{ ...fieldBox, padding: '9px 10px', fontSize: 12.5, lineHeight: 1.55, resize: 'vertical' }}
-            />
-          </Field>
-          <Field label="Model">
-            <CliModelDropdown
-              label="Provider and model"
-              provider={normalizeAi(node.ai)}
-              model={node.model}
-              settings={settings}
-              onChange={(p, m) => onPatch({ ai: p, model: m })}
-            />
-          </Field>
-        </>
-      ) : node.type === 'git' ? (
-        <>
-          <Field label="Operation" htmlFor="step-git-op">
-            <select
-              id="step-git-op"
-              className="bf-input"
-              value={node.op ?? 'diff'}
-              onChange={(e) => onPatch({ op: e.target.value as GitOp })}
-              style={fieldBox}
-            >
-              {GIT_OPS.map((op) => (
-                <option key={op} value={op}>
-                  {op}
-                </option>
-              ))}
-            </select>
-          </Field>
-          <Field label="Compare with" htmlFor="step-git-base">
-            <input
-              id="step-git-base"
-              className="bf-input"
-              value={node.base ?? ''}
-              onChange={(e) => onPatch({ base: e.target.value.trim() || undefined })}
-              placeholder="HEAD"
-              spellCheck={false}
-              style={{ ...fieldBox, fontFamily: MONO, fontSize: 12 }}
-            />
-          </Field>
-          <Field label="Only these paths" htmlFor="step-git-paths">
-            <textarea
-              id="step-git-paths"
-              className="bf-input"
-              value={node.paths?.join('\n') ?? ''}
-              onChange={(e) => onPatch({ paths: e.target.value ? e.target.value.split('\n') : undefined })}
-              placeholder="One path or glob per line, e.g. *.go"
-              rows={3}
-              spellCheck={false}
-              style={{ ...fieldBox, padding: '9px 10px', fontFamily: MONO, fontSize: 12, lineHeight: 1.55, resize: 'vertical' }}
-            />
-          </Field>
-          {gitError ? <span style={{ fontSize: 11.5, color: C.red, lineHeight: 1.45 }}>{gitError}</span> : null}
-        </>
-      ) : (
-        <Field label="Command" htmlFor="step-command">
-          <textarea
-            id="step-command"
-            className="bf-input"
-            value={node.cmd}
-            onChange={(e) => onPatch({ cmd: e.target.value })}
-            placeholder="Shell command"
-            rows={4}
-            spellCheck={false}
-            style={{ ...fieldBox, padding: '9px 10px', fontFamily: MONO, fontSize: 12, lineHeight: 1.55, resize: 'vertical' }}
-          />
-        </Field>
-      )}
-
-      <Field label="Save output as" htmlFor="step-output">
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            padding: '0 10px',
-            borderRadius: 7,
-            background: C.app,
-            border: `1px solid ${asClash ? C.red : C.border}`,
-            fontFamily: MONO,
-            fontSize: 12
-          }}
-        >
-          <span style={{ color: C.faint }}>{'${'}</span>
-          <input
-            id="step-output"
-            value={node.as ?? ''}
-            onChange={(e) => {
-              const as = sanitizeAs(e.target.value)
-              if (as !== undefined || !e.target.value.trim()) onPatch({ as })
-            }}
-            placeholder="name"
-            spellCheck={false}
-            style={{
-              flex: 1,
-              minWidth: 0,
-              padding: '8px 2px',
-              border: 'none',
-              outline: 'none',
-              background: 'transparent',
-              color: C.text,
-              fontFamily: 'inherit',
-              fontSize: 12,
-              userSelect: 'text'
-            }}
-          />
-          <span style={{ color: C.faint }}>{'}'}</span>
-        </div>
-        <span style={{ fontSize: 11.5, color: asClash ? C.red : C.faint, lineHeight: 1.45 }}>
-          {asClash
-            ? 'Parallel step already uses this name — rename or sequence them.'
-            : "Later steps can read this step's output by that name."}
-        </span>
-      </Field>
-
-      <div style={{ height: 1, background: HAIR }} />
-
-      <SwitchRow
-        checked={node.gate ?? defaultGate(node.type)}
-        onChange={(v) => onPatch({ gate: v })}
-        label="Gate"
-        hint="If this step fails, the steps after it are skipped."
-      />
-
-      {canDelete && (
-        <button
-          type="button"
-          className="bf-focus"
-          onClick={() => (confirming ? onDelete() : setConfirming(true))}
-          onBlur={() => setConfirming(false)}
-          style={{
-            alignSelf: 'flex-start',
-            padding: '6px 0',
-            border: 'none',
-            background: 'transparent',
-            fontSize: 12.5,
-            color: confirming ? 'oklch(0.76 0.17 25)' : C.red,
-            cursor: 'pointer'
-          }}
-        >
-          {confirming ? 'Delete this step and its connections?' : 'Delete step'}
-        </button>
-      )}
-    </div>
   )
 }

@@ -8,7 +8,7 @@ import { MessageErrorBoundary } from '../ErrorBoundary'
 import { Button } from './controls'
 import { Spinner } from './icons'
 import { ChatBanner, type UndoResult } from './chat/cards'
-import { ComposerBox } from './chat/Composer'
+import { ComposerBox, showComposerFreshStartLink } from './chat/Composer'
 import { GitBar } from './chat/GitBar'
 import { Turn } from './chat/Turn'
 import ScrollToLatest from './ScrollToLatest'
@@ -46,7 +46,11 @@ interface Props {
   onApprove: (requestId: string, decision: 'once' | 'chat' | 'deny') => void
   /** Undo a subagent run's changes, or with `restore` put the checkout back to before it. */
   onUndoDelegate?: (delegateId: string, restore: boolean) => Promise<UndoResult>
+  /** Undo the file changes of one turn, from a pipeline card that names it. */
+  onUndoPipeline?: (turn: number) => Promise<UndoResult>
   onOpenPipeline: (tabId: string) => void
+  /** Open the Code view from a finished pipeline's summary row. */
+  onViewDiff?: () => void
   onNewChat: () => void
   clearChatConfirm?: boolean
   onConfirmClearChat?: () => void
@@ -390,7 +394,9 @@ export default function ChatPane({
   onAutoApproveChange,
   onApprove,
   onUndoDelegate,
+  onUndoPipeline,
   onOpenPipeline,
+  onViewDiff,
   onNewChat,
   clearChatConfirm,
   onConfirmClearChat,
@@ -425,7 +431,10 @@ export default function ChatPane({
   const usable = availableCount > 0 || mode === 'plan'
   const isEmpty = messages.length === 0
   const starters = mode === 'build' ? startersFor(pipelines) : []
-  const freshReason = onFreshStart ? freshStartReason(pane?.usage, messages) : null
+  const freshReason =
+    onFreshStart && !showComposerFreshStartLink(pane?.usage, onFreshStart)
+      ? freshStartReason(pane?.usage, messages)
+      : null
   // Dismissed for this reason until the reading changes band or the chat changes.
   const freshKey = `${pane?.taskId ?? ''}:${freshReason?.key ?? ''}`
   const [dismissedFresh, setDismissedFresh] = useState<string | null>(null)
@@ -473,11 +482,11 @@ export default function ChatPane({
           {isEmpty ? (
             <ChatGreeting usable={usable} name={userName} />
           ) : (
-            <div style={{ maxWidth: 784, width: '100%', margin: '0 auto', padding: '36px 32px 24px', display: 'flex', flexDirection: 'column', gap: 32 }}>
+            <div style={{ maxWidth: 704, boxSizing: 'border-box', width: '100%', margin: '0 auto', padding: '36px 32px 24px', display: 'flex', flexDirection: 'column', gap: 32 }}>
               {messages.map((m, i) => (
                 <MessageErrorBoundary key={i}>
                   <Turn m={m} i={i} messages={messages} isBusy={isBusy} provider={provider} model={model}
-                    onOpenPipeline={onOpenPipeline} onNewChat={onNewChat} onAnswer={onAnswer}
+                    onOpenPipeline={onOpenPipeline} onViewDiff={onViewDiff} onUndoPipeline={onUndoPipeline} onNewChat={onNewChat} onAnswer={onAnswer}
                     canExecutePlan={!!m.plan?.finished && !m.plan.consumed && !isBusy}
                     onExecutePlan={onExecutePlan} onUndoDelegate={onUndoDelegate} onApprove={onApprove} />
                 </MessageErrorBoundary>
@@ -523,6 +532,7 @@ export default function ChatPane({
         onRemovePending={onRemovePending}
         onProviderChange={onProviderChange}
         onModeChange={onModeChange}
+        onFreshStart={onFreshStart}
         effort={effort}
         onEffortChange={onEffortChange}
         autoApprove={autoApprove}

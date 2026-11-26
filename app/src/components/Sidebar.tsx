@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useId, useMemo, useState, type ReactNode } from 'react'
 import type { GitStatus, Pipeline, PipelineNode, StepState } from '@shared/types'
 import { topoSort } from '@shared/graph'
 import { ago } from '@shared/ago'
@@ -8,6 +8,8 @@ import type { DetailLog, RunState } from '../types'
 import FilesChanged from './FilesChanged'
 import TurnPanel from './chat/TurnPanel'
 import { ChevronLeft, ChevronRight } from './icons'
+import SidebarTabs, { panelId, tabId, type SidebarTab } from './SidebarTabs'
+import type { GitRailState } from '../git-rail'
 
 interface Props {
   pipelines: Pipeline[]
@@ -32,9 +34,16 @@ interface Props {
   onSetCollapsed: (collapsed: boolean) => void
   /** The open chat, for its turn checkpoints; null when there is none. */
   turns: { taskId: string; cwd: string; busy: boolean } | null
+  /** Which tab of the column shows. */
+  tab: SidebarTab
+  onTab: (tab: SidebarTab) => void
+  /** The Changes tab's body; with none (not a repository) the column has no tabs. */
+  changes?: ReactNode
+  /** Counts for the Changes tab's badge. */
+  git?: GitRailState | null
 }
 
-const PIPELINE_PANEL_WIDTH = 360
+const PIPELINE_PANEL_WIDTH = 300
 /** The Output section shows this many of the newest log lines. */
 const OUTPUT_LINES = 6
 
@@ -124,7 +133,8 @@ function CollapsedRail({
   runs,
   onSetCollapsed,
   onSelect,
-  setExpanded
+  setExpanded,
+  onShowPipelines
 }: {
   shellStyle: React.CSSProperties
   pipelines: Pipeline[]
@@ -132,6 +142,7 @@ function CollapsedRail({
   onSetCollapsed: (collapsed: boolean) => void
   onSelect: (id: string) => void
   setExpanded: (id: string) => void
+  onShowPipelines: () => void
 }) {
   return (
     <div className="bf-side-panel" style={{ ...shellStyle, padding: 8 }}>
@@ -157,6 +168,7 @@ function CollapsedRail({
             onClick={() => {
               onSelect(p.id)
               setExpanded(p.id)
+              onShowPipelines()
               onSetCollapsed(false)
             }}
             title={p.name}
@@ -390,6 +402,30 @@ function PipelineContextMenu({
   )
 }
 
+/** The Changes tab's body. It stays mounted while Pipelines shows, so the pane keeps its view and drafts. */
+function ChangesPanel({ show, idPrefix, children }: { show: boolean; idPrefix: string; children: ReactNode }) {
+  return (
+    <div
+      id={panelId(idPrefix, 'changes')}
+      role="tabpanel"
+      aria-labelledby={tabId(idPrefix, 'changes')}
+      hidden={!show}
+      style={{ width: PIPELINE_PANEL_WIDTH - 1, boxSizing: 'border-box', flex: 1, minHeight: 0, display: show ? 'flex' : 'none', flexDirection: 'column' }}
+    >
+      {children}
+    </div>
+  )
+}
+
+/** The scrolling Pipelines body; a tab panel once the column has tabs, hidden while Changes shows. */
+function pipelinesPanel(idPrefix: string, tabbed: boolean, hidden: boolean): React.HTMLAttributes<HTMLDivElement> {
+  return {
+    id: panelId(idPrefix, 'pipelines'),
+    ...(tabbed ? { role: 'tabpanel', 'aria-labelledby': tabId(idPrefix, 'pipelines') } : {}),
+    style: { width: PIPELINE_PANEL_WIDTH - 1, boxSizing: 'border-box', flex: 1, minHeight: 0, overflowY: 'auto', padding: '20px 24px 24px', display: hidden ? 'none' : 'flex', flexDirection: 'column', gap: 32 }
+  }
+}
+
 export default function Sidebar({
   pipelines,
   runs,
@@ -407,14 +443,20 @@ export default function Sidebar({
   onOpenTerminal,
   collapsed,
   onSetCollapsed,
-  turns
+  turns,
+  tab,
+  onTab,
+  changes,
+  git
 }: Props) {
+  const idPrefix = useId()
   const [expanded, setExpanded] = useState<string | null>(selected?.id ?? null)
   const [menu, setMenu] = useState<{ id: string; x: number; y: number } | null>(null)
   const { showRail, onWidthTransitionEnd } = useCollapseRail(collapsed)
   const shellStyle = sidePanelShellStyle(collapsed, { panelWidth: PIPELINE_PANEL_WIDTH, railWidth: SIDE_RAIL_WIDTH + 16, edge: 'left' })
   const required = pipelines.filter((p) => p.mandatory && p.nodes.length)
   const canRunRequired = required.some((p) => runs[p.id]?.status !== 'running')
+  const showChanges = !!changes && tab === 'changes'
 
   if (showRail) {
     return (
@@ -425,16 +467,23 @@ export default function Sidebar({
         onSetCollapsed={onSetCollapsed}
         onSelect={onSelect}
         setExpanded={setExpanded}
+        onShowPipelines={() => onTab('pipelines')}
       />
     )
   }
 
   return (
     <div className="bf-side-panel" style={shellStyle} onTransitionEnd={onWidthTransitionEnd}>
-      <div style={{ width: PIPELINE_PANEL_WIDTH - 1, boxSizing: 'border-box', flex: 1, minHeight: 0, overflowY: 'auto', padding: '20px 24px 24px', display: 'flex', flexDirection: 'column', gap: 32 }}>
+      {changes && (
+        <>
+          <SidebarTabs tab={tab} onTab={onTab} git={git} idPrefix={idPrefix} />
+          <ChangesPanel show={showChanges} idPrefix={idPrefix}>{changes}</ChangesPanel>
+        </>
+      )}
+      <div {...pipelinesPanel(idPrefix, !!changes, showChanges)}>
         <section aria-label="Pipelines" style={{ flex: '1 0 auto', display: 'flex', flexDirection: 'column', gap: 24, minWidth: 0 }}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', height: 28, flex: 'none' }}>
-            <span style={SECTION_LABEL}>Pipelines</span>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: changes ? 'flex-end' : 'space-between', height: 28, flex: 'none' }}>
+            {!changes && <span style={SECTION_LABEL}>Pipelines</span>}
             <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
               <button
                 type="button"

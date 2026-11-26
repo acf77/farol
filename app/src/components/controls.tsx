@@ -583,9 +583,49 @@ function ModelList({
 }
 
 /**
+ * One scrollable list of every provider's models as "Provider · Model" rows,
+ * for the chat composer. The model rows themselves select a provider and its
+ * default state is shown in the trigger instead of a "Provider · Default" row.
+ */
+function FlatModelList({
+  providers,
+  current,
+  selectedModel,
+  query,
+  settings,
+  onPick
+}: {
+  providers: readonly AiProvider[]
+  current: AiProvider
+  selectedModel?: string
+  query: string
+  settings?: AppSettings
+  onPick: (provider: AiProvider, model: string | undefined) => void
+}) {
+  const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
+  const rows = providers.flatMap((p) => {
+    const listed = providerModels(p, p === current ? selectedModel : undefined, settings)
+    const selectedId = p === 'cursor' ? (selectedModel ?? 'auto') : selectedModel
+    const matches = (text: string) => terms.every((t) => `${AI_LABELS[p]} ${text}`.toLowerCase().includes(t))
+    return listed
+      .filter((m) => matches(`${m.label} ${m.id}`))
+      .map((m) => ({ key: `${p}:${m.id}`, label: `${AI_LABELS[p]} · ${m.label}`, selected: p === current && selectedId === m.id, model: m.id as string | undefined, provider: p }))
+  })
+  return (
+    <div style={{ flex: 1, minHeight: 0, overflowY: 'auto' }}>
+      {rows.length === 0 && <div style={{ padding: '8px 10px', fontSize: 12, color: C.faint }}>No matching models</div>}
+      {rows.map((row) => (
+        <MenuItem key={row.key} label={row.label} selected={row.selected} onPick={() => onPick(row.provider, row.model)} />
+      ))}
+    </div>
+  )
+}
+
+/**
  * Two-step picker: choose a provider, then one of its supported model ids.
  * `Default` leaves model selection to that provider; Cursor's default is Auto.
  * `locked` skips the provider page — Settings default-model rows stay on one CLI.
+ * `flat` lists every provider's models in one filterable list instead (chat composer).
  */
 export function CliModelMenu({
   provider,
@@ -593,6 +633,7 @@ export function CliModelMenu({
   pos,
   settings,
   locked,
+  flat,
   footer,
   onPick,
   onClose
@@ -602,6 +643,7 @@ export function CliModelMenu({
   pos: MenuPos
   settings?: AppSettings
   locked?: boolean
+  flat?: boolean
   footer?: React.ReactNode
   onPick: (provider: AiProvider, model: string | undefined) => void
   onClose: () => void
@@ -613,7 +655,16 @@ export function CliModelMenu({
   const providers = pickerProviders(settings?.openrouter)
 
   const listed =
-    page === 'cli' ? [] : providerModels(page, page === current ? selectedModel : undefined, settings)
+    page === 'cli' || flat ? [] : providerModels(page, page === current ? selectedModel : undefined, settings)
+
+  if (flat) {
+    return (
+      <MenuShell pos={pos} label="Agent" onClose={onClose} footer={footer}>
+        <MenuFilter value={query} onChange={setQuery} label="Filter models" />
+        <FlatModelList providers={providers} current={current} selectedModel={selectedModel} query={query} settings={settings} onPick={onPick} />
+      </MenuShell>
+    )
+  }
 
   return (
     <MenuShell pos={pos} label={page === 'cli' ? 'Provider' : `${AI_LABELS[page]} model`} onClose={onClose} footer={footer}>

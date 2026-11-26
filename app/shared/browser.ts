@@ -6,6 +6,8 @@ export interface BrowserState {
   loading: boolean
   canGoBack: boolean
   canGoForward: boolean
+  /** Chromium's name for why the last page load failed, such as `ERR_CONNECTION_REFUSED`; empty when it did not. */
+  failure: string
 }
 
 export interface BrowserBounds {
@@ -25,7 +27,19 @@ export const EMPTY_BROWSER_STATE: BrowserState = {
   title: '',
   loading: false,
   canGoBack: false,
-  canGoForward: false
+  canGoForward: false,
+  failure: ''
+}
+
+/** The second line of the Unreachable state, in plain words. */
+export function describeLoadFailure(url: string, failure: string): string {
+  if (failure === 'ERR_CONNECTION_REFUSED') {
+    const port = /:(\d{2,5})(?:\/|$)/.exec(url)?.[1]
+    return port ? `Nothing is listening on port ${port}. Start the server and reload.` : 'Nothing is listening at this address. Start the server and reload.'
+  }
+  if (failure === 'ERR_NAME_NOT_RESOLVED') return 'This address does not exist. Check the spelling and reload.'
+  if (failure === 'ERR_INTERNET_DISCONNECTED') return 'The network is off. Connect and reload.'
+  return 'The page did not load. Check the address and reload.'
 }
 
 const MAX_BOUND = 20000

@@ -50,7 +50,7 @@ export interface SettingsResult {
  * Who this machine is signed in to the remote pipeline service as. The service's
  * address is built into the app; the session token stays in the main process.
  */
-export type RemoteAccount =
+export type RemoteAccount = (
   | { state: 'signedOut'; message?: string }
   | {
       state: 'signedIn'
@@ -60,6 +60,10 @@ export type RemoteAccount =
       avatar?: string
     }
   | { state: 'error'; message: string }
+) & {
+  /** Hostname of the built-in remote service; never a URL with credentials. */
+  host?: string
+}
 
 export type RemotePlan = 'free' | 'trial' | 'paid' | 'key'
 

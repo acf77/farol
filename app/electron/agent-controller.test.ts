@@ -139,6 +139,15 @@ describe('AgentController', () => {
     expect(execute).toHaveBeenCalledTimes(1)
   })
 
+  it('refuses a request whose project folders are missing or not text', () => {
+    const execute = vi.fn()
+    const controller = new AgentController({ run: vi.fn() }, () => {}, execute)
+    const bad = { ...request, cwd: undefined } as unknown as AgentTaskRequest
+    expect(controller.start(bad)).toMatchObject({ ok: false })
+    expect(controller.start({ ...request, checkout: '' })).toMatchObject({ ok: false })
+    expect(execute).not.toHaveBeenCalled()
+  })
+
   it('saves a todo line as soon as it is complete, before the turn ends', async () => {
     const events: AgentTaskEvent[] = []
     const store = memoryTodos()

@@ -26,6 +26,8 @@ export interface WorkspaceKeyCtx {
   setActiveTab: Dispatch<SetStateAction<string>>
   saveCodeFile: () => void
   closeCodeTab: () => void
+  /** Show the Changes tab of the right column, or go back to Pipelines when it is already showing. */
+  toggleSourceControl: () => void
 }
 
 /** A modal dialog is open (or the workspace is hidden): shortcuts stay with it. */
@@ -100,6 +102,11 @@ export function handleWorkspaceKeyDown(e: KeyboardEvent, ctx: WorkspaceKeyCtx): 
   }
   if (k === 'w') {
     handleCloseShortcut(e, ctx)
+    return
+  }
+  if (k === 'g' && e.shiftKey) {
+    e.preventDefault()
+    ctx.toggleSourceControl()
     return
   }
   if (k >= '1' && k <= '9') handleDigitShortcut(e, ctx, k)

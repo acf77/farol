@@ -143,18 +143,6 @@ button:disabled {
   will-change: width;
 }
 
-.bf-source-control-grid {
-  display: grid;
-  grid-template-columns: minmax(360px, 1fr) minmax(420px, 1fr);
-  gap: 16px;
-}
-
-@media (max-width: 900px) {
-  .bf-source-control-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
 ::-webkit-scrollbar {
   width: 9px;
   height: 9px;
@@ -191,7 +179,7 @@ button:disabled {
 }
 .bf-menu-item:hover {
   background: #f0f0ec14 !important;
-  color: #f0f0ec !important;
+  color: var(--bf-text) !important;
 }
 
 .bf-btn-primary:hover:not(:disabled) {
@@ -219,8 +207,8 @@ button:disabled {
   filter: brightness(0.92);
 }
 .bf-btn-primary:active:not(:disabled) {
-  background: #BDD927 !important;
-  filter: none;
+  background: var(--bf-accent) !important;
+  filter: brightness(0.92);
 }
 
 /*
@@ -468,7 +456,7 @@ button:disabled {
  */
 :root {
   --bf-chat-fade-height: 120px;
-  --bf-chat-fade-color: #181817;
+  --bf-chat-fade-color: var(--bf-bg);
 }
 
 .bf-chat-scroll {
@@ -561,12 +549,12 @@ button:disabled {
   font-family: 'Atkinson Hyperlegible Mono', ui-monospace, Menlo, monospace;
   font-size: 14px;
   font-weight: 400;
-  color: #f0f0ec;
+  color: var(--bf-text);
 }
 
 /* Quiet text actions in the chat: composer chips and pipeline row links. */
 .bf-chat-text-btn:hover:not(:disabled) {
-  color: #f0f0ec !important;
+  color: var(--bf-text) !important;
 }
 
 /* Agent-authored tables stay semantic and scroll within narrow chat panes. */
@@ -638,22 +626,31 @@ button:disabled {
   height: auto;
 }
 
-/* Source Control: link-style actions, AI draft buttons and file rows. */
-.bf-link-btn:hover:not(:disabled) {
-  color: #F0F0EC !important;
-  background: transparent !important;
+/* Right-column tabs: quiet hover on the idle one; the ring sits inside the flush button so .bf-side-panel's overflow clip can't cut it. */
+.bf-sidebar-tab:not(.is-active):hover {
+  color: var(--bf-text) !important;
 }
-.bf-ai-btn:hover:not(:disabled) {
-  background: oklch(0.73 0.16 300 / 0.2) !important;
-}
-.bf-file-row:focus-within .bf-file-box {
-  outline: 2px solid var(--bf-accent);
-  outline-offset: 1px;
+.bf-sidebar-tab.bf-focus:focus-visible {
+  outline-offset: -2px !important;
+  box-shadow: none !important;
 }
 
-/* Projects panel rows: hover tint, per the Pipelines Sidebar design. */
-.bf-pipe-row:hover {
-  background: oklch(1 0 0 / 0.04);
+/* Source Control: link-style actions, AI draft buttons and file rows. */
+.bf-link-btn:hover:not(:disabled) {
+  color: var(--bf-text) !important;
+  background: transparent !important;
+}
+.bf-change-row:hover,
+.bf-change-row:has(:focus-visible) {
+  color: var(--bf-text) !important;
+  background: #F0F0EC14;
+}
+.bf-change-row:has(:focus-visible) {
+  outline: 2px solid var(--bf-accent);
+  outline-offset: -2px;
+}
+.bf-commit-input::placeholder {
+  color: var(--bf-text-faint);
 }
 
 /* Empty chat: quip and starter pills. */
@@ -678,13 +675,13 @@ button:disabled {
   background: #F0F0EC0F;
 }
 .bf-rail-row:hover .bf-rail-name {
-  color: #F0F0EC !important;
+  color: var(--bf-text) !important;
 }
 
 /* Memory figure brightens on hover. */
 .bf-mem-chip:hover,
 .bf-mem-chip:focus-visible {
-  color: #F0F0EC !important;
+  color: var(--bf-text) !important;
 }
 
 /* Popover. */
@@ -701,5 +698,19 @@ button:disabled {
 
 /* While files hover over the composer the placeholder reads as an instruction, not a hint. */
 .bf-composer-drop textarea::placeholder {
-  color: #a1a19a;
+  color: var(--bf-text-muted);
+}
+
+/* Browser: the loading hairline under the toolbar creeps toward the end and waits there. */
+@keyframes bfBrowserProgress {
+  from { width: 0; }
+  to { width: 90%; }
+}
+.bf-browser-progress {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 2px;
+  background: var(--bf-accent);
+  animation: bfBrowserProgress 8s cubic-bezier(0.1, 0.6, 0.2, 1) forwards;
 }

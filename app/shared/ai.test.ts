@@ -33,7 +33,9 @@ const FAROL_TOOLS_OFF = [
   'mcp__farol__git_show',
   'mcp__farol__git_commit',
   'mcp__farol__git_push',
-  'mcp__farol__git_create_pr'
+  'mcp__farol__git_create_pr',
+  // Without a permission prompt the CLI's own rules are the only barrier to these writes.
+  ...['Edit', 'Write', 'NotebookEdit'].flatMap((tool) => ['.git', '.farol'].map((dir) => `${tool}(**/${dir}/**)`))
 ].join(',')
 
 describe('normalizeAi', () => {
@@ -178,6 +180,15 @@ describe('managedAiCommand', () => {
     }
   })
 
+  it('ends the list-valued --tools flag before the prompt, so the prompt stays positional', () => {
+    for (const model of [undefined, 'opus']) {
+      const args = managedAiCommand('claude', 'fix this', model).args
+      const next = args[args.indexOf('--tools') + 2]
+      expect(next?.startsWith('--')).toBe(true)
+      expect(args[args.length - 1]).toBe('fix this')
+    }
+  })
+
   it('intersects caller tools with the execution limit, including empty and Plan lists', () => {
     const forbidden = ['Bash', 'PowerShell', 'python', 'browser', 'Agent', 'Task', 'Skill', 'mcp__external__exec']
     for (const mode of ['build', 'plan'] as const) {
@@ -212,6 +223,9 @@ describe('managedAiCommand', () => {
       expect(managedToolRefusal(name, { command: 'git status' })).toBeDefined()
     }
     expect(managedToolRefusal('Write', { file_path: '.git/config' })).toBeDefined()
+    // Farol runs what .farol holds, so a write there would run commands outside the barrier.
+    expect(managedToolRefusal('Edit', { file_path: '/repo/.farol/pipelines.json' })).toBeDefined()
+    expect(managedToolRefusal('Write', { file_path: 'docs/.farolish/x.md' }, 'build')).toBeUndefined()
     expect(managedToolRefusal('Write', { file_path: 'app.ts' }, 'plan')).toBeDefined()
     expect(managedToolRefusal('Write', { file_path: 'app.ts' }, 'build')).toBeUndefined()
     expect(managedToolRefusal('Read', {})).toBeUndefined()
@@ -329,5 +343,59 @@ describe('omp', () => {
     expect(interactiveAiCommand('omp')).toBe('omp')
     expect(aiFixCommand('omp', 'REPORT.md')).toContain('omp "')
     expect(() => managedAiCommand('omp', 'fix this')).toThrow('cannot enforce the Git action limit')
+  })
+})
+
+describe('antigravity', () => {
+  it('is its own CLI named agy, offered in the picker', () => {
+    expect(cliFor('antigravity')).toBe('antigravity')
+    expect(pickerProviders()).toContain('antigravity')
+    expect(interactiveAiCommand('antigravity')).toBe('agy')
+    expect(aiFixCommand('antigravity', 'REPORT.md')).toContain('agy "')
+    expect(canAskApproval('antigravity')).toBe(false)
+    expect(effortSupported('antigravity')).toBe(true)
+  })
+
+  it('runs Build with every tool approved and the model before the prompt', () => {
+    const cmd = managedAiCommand('antigravity', 'fix this', 'gemini-3-pro', { effort: 'max' })
+    expect(cmd.bins).toEqual(['agy'])
+    expect(cmd.stream).toBe('ndjson')
+    expect(cmd.args).toEqual([
+      '-p',
+      '--output-format',
+      'stream-json',
+      '--print-timeout',
+      '30m',
+      '--dangerously-skip-permissions',
+      '--effort',
+      'max',
+      '--model',
+      'gemini-3-pro',
+      'fix this'
+    ])
+  })
+
+  it('runs Plan read-only and resumes a saved conversation', () => {
+    const args = managedAiCommand('antigravity', 'plan', undefined, { mode: 'plan', resume: 'c1' }).args
+    expect(args).toContain('--mode')
+    expect(args).toContain('plan')
+    expect(args).not.toContain('--dangerously-skip-permissions')
+    expect(args.slice(args.indexOf('--conversation'), args.indexOf('--conversation') + 2)).toEqual([
+      '--conversation',
+      'c1'
+    ])
+  })
+
+  it('runs a pipeline review in plan mode with plain text', () => {
+    expect(aiCommand('antigravity', 'review').args).toEqual([
+      '-p',
+      '--mode',
+      'plan',
+      '--output-format',
+      'text',
+      '--print-timeout',
+      '30m',
+      'review'
+    ])
   })
 })

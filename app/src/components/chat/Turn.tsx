@@ -20,6 +20,8 @@ export function Turn({
   provider,
   model,
   onOpenPipeline,
+  onViewDiff,
+  onUndoPipeline,
   onNewChat,
   onAnswer,
   canExecutePlan,
@@ -34,6 +36,9 @@ export function Turn({
   provider: AiProvider
   model?: string
   onOpenPipeline: (tabId: string) => void
+  onViewDiff?: (() => void) | undefined
+  /** Undo the file changes of a turn, from the card of a pipeline run that validated it. */
+  onUndoPipeline?: ((turn: number) => Promise<UndoResult>) | undefined
   onNewChat: () => void
   onAnswer: (requestId: string, answers: string[][] | null) => void
   canExecutePlan: boolean
@@ -49,7 +54,7 @@ export function Turn({
             maxWidth: 480,
             padding: '12px 18px',
             background: C.sidebar,
-            borderRadius: 12,
+            borderRadius: 14,
             fontSize: 15,
             lineHeight: '24px',
             color: C.text,
@@ -91,7 +96,7 @@ export function Turn({
   return (
     <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
       {pc ? (
-        <PipelineMsgCard pc={pc} text={m.text} onOpenPipeline={onOpenPipeline} />
+        <PipelineTurn pc={pc} text={m.text} busy={isBusy} onOpenPipeline={onOpenPipeline} onViewDiff={onViewDiff} onUndoPipeline={onUndoPipeline} />
       ) : m.role === 'assistant' ? (
         <MarkdownBody text={m.text} />
       ) : (
@@ -114,6 +119,35 @@ export function Turn({
       {canExecutePlan && <ExecutePlanButton onExecute={() => onExecutePlan(i)} />}
       {showFooter && <AssistantFooter text={m.text} provider={provider} model={model} onNewChat={onNewChat} />}
     </div>
+  )
+}
+
+/** A pipeline run's card; Undo is wired only when the card names the turn checkpoint to reverse. */
+function PipelineTurn({
+  pc,
+  text,
+  busy,
+  onOpenPipeline,
+  onViewDiff,
+  onUndoPipeline
+}: {
+  pc: NonNullable<AgentMessage['pipeline']>
+  text: string
+  busy: boolean
+  onOpenPipeline: (tabId: string) => void
+  onViewDiff?: (() => void) | undefined
+  onUndoPipeline?: ((turn: number) => Promise<UndoResult>) | undefined
+}) {
+  const turn = pc.turn
+  return (
+    <PipelineMsgCard
+      pc={pc}
+      text={text}
+      busy={busy}
+      onOpenPipeline={onOpenPipeline}
+      {...(onViewDiff ? { onViewDiff } : {})}
+      {...(onUndoPipeline && turn !== undefined ? { onUndo: () => onUndoPipeline(turn) } : {})}
+    />
   )
 }
 

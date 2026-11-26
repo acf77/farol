@@ -137,6 +137,14 @@ function AgentMenuFooter({
   )
 }
 
+/** The composer offers the Fresh start link only with a high reading and a handler. */
+export function showComposerFreshStartLink(
+  usage: ContextUsage | undefined,
+  onFreshStart?: () => void
+): boolean {
+  return !!onFreshStart && !!usage && contextIsHigh(usage)
+}
+
 function attachmentKind({ name, type }: PendingAttachment): string {
   if (
     type.startsWith('image/') ||
@@ -668,6 +676,7 @@ function ComposerToolbar({
   onEffortChange,
   onOpenAgentMenu,
   onModeChange,
+  onFreshStart,
   onAttach,
   onCancel,
   onSend
@@ -689,10 +698,13 @@ function ComposerToolbar({
   onEffortChange?: (effort: AgentEffort | undefined) => void
   onOpenAgentMenu: () => void
   onModeChange: (mode: AgentMode) => void
+  /** Offered beside the context warning; off while the agent works. */
+  onFreshStart?: () => void
   onAttach: () => void
   onCancel: () => void
   onSend: () => void
 }) {
+  const freshStartLink = showComposerFreshStartLink(contextUsage, onFreshStart)
   return (
     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 14, boxSizing: 'border-box', padding: '20px 14px 12px 20px' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 20, minHeight: 32, opacity: buildOff ? 0.45 : 1 }}>
@@ -714,7 +726,24 @@ function ComposerToolbar({
         <ContextRing usage={contextUsage} />
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
           {contextUsage && contextIsHigh(contextUsage) && (
-            <span style={{ flex: 'none', marginRight: 8, fontSize: 13, lineHeight: '20px', color: C.yellow }}>{contextShortLabel(contextUsage)} context</span>
+            <span style={{ flex: 'none', marginRight: 8, fontSize: 13, lineHeight: '20px', color: C.yellow, whiteSpace: 'nowrap' }}>
+              {contextShortLabel(contextUsage)} context
+              {freshStartLink && (
+                <>
+                  {' '}
+                  <button
+                    type="button"
+                    className="bf-focus bf-chat-text-btn"
+                    onClick={onFreshStart}
+                    disabled={isBusy || modeLocked}
+                    title={isBusy || modeLocked ? 'Available when the agent finishes' : 'Write a handoff note and start a new session'}
+                    style={{ padding: 0, border: 'none', background: 'transparent', color: C.faint, fontFamily: 'inherit', fontSize: 13, lineHeight: '20px', cursor: isBusy || modeLocked ? 'default' : 'pointer' }}
+                  >
+                    · Fresh start
+                  </button>
+                </>
+              )}
+            </span>
           )}
           <button
             ref={agentBtnRef}
@@ -813,6 +842,7 @@ export function ComposerBox({
   onRemovePending,
   onProviderChange,
   onModeChange,
+  onFreshStart,
   effort,
   onEffortChange,
   autoApprove,
@@ -844,6 +874,8 @@ export function ComposerBox({
   onRemovePending?: (id: string) => void
   onProviderChange: (provider: AiProvider, model?: string) => void
   onModeChange: (mode: AgentMode) => void
+  /** Shows a "Fresh start" link beside the high-context warning. */
+  onFreshStart?: () => void
   effort?: AgentEffort
   onEffortChange?: (effort: AgentEffort | undefined) => void
   autoApprove: boolean
@@ -1054,7 +1086,7 @@ export function ComposerBox({
     <div style={{ flex: 'none', position: 'relative', zIndex: 2, background: C.app }}>
     <div
       style={{
-        maxWidth: 784,
+        maxWidth: 704,
         width: '100%',
         margin: '0 auto',
         boxSizing: 'border-box',
@@ -1172,6 +1204,7 @@ export function ComposerBox({
           effort={effort}
           onEffortChange={onEffortChange}
           onModeChange={onModeChange}
+          onFreshStart={onFreshStart}
           onOpenAgentMenu={openAgentMenu}
           onAttach={() => fileInputRef.current?.click()}
           onCancel={onCancel}
@@ -1216,6 +1249,7 @@ export function ComposerBox({
       )}
       {modelOpen && agentMenuPos && (
         <CliModelMenu
+          flat
           provider={provider}
           model={model}
           settings={settings}

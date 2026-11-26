@@ -288,12 +288,14 @@ The checkout-shared todo list sits in a collapsible dock immediately above the c
 ### Status chips
 Passed work is a Run Green check. Pending is an empty ring. Running is the violet spinner; failed is a coral cross. Every status carries a glyph or a word.
 
-### Source control sidebar
-A 360px column beside the chat, not a page over it, on the app ground with no outer border. The header (20px top, 24px sides) holds the branch and its target in mono, how many commits are ahead, and a refresh icon. Four text tabs sit under it: Changes, Pull request, Hooks, Log. The active tab is weight 500 with a 1px line in the text color above the header hairline. The body scrolls, with 28px between sections and 24px side padding.
-- **Lists** are flat rows split by hairlines: files 36px, history 40px, checks 36px, merge strategies 44px, hooks 56px, conflict files 32px. No cards around lists.
-- **Fields** (commit message, title, description, base branch) sit on the raised surface: 10px radius for fields, 12px for the commit card. Body text in a field is 14px at weight 300.
+### Source control (Changes tab)
+Source control lives in the right column, beside the Pipelines list, not in a column of its own. A 36px tab row (`Pipelines`, `Changes`; 13px, 20px gap, hairline underneath) tops the column. The active tab is text colour with a 1px accent line on the hairline; the other is Muted. `Changes` carries a 16px mono count pill: amber `#FFBE2E` on 15% for changed files, red `#FF625A` on 15% for conflicts (the conflict count wins), none when clean. A git-branch toggle in the title bar (left of Commands, `⌘⇧G`) shows the same count and opens the tab or steps back to Pipelines. In the project rail, a branch's `3 changes · 16 ahead` line is an underlined link (muted `#A1A19A`, underline `#777772`; conflicts red with a `#FF625A66` underline) that selects that checkout and opens the tab.
+- **Branch row** is 40px with 16px sides: the branch in 12px mono, then `N ahead` (faint), `N behind` (red) or `Up to date`, plus refresh and pull icons.
+- **Files** sit in a `CHANGES` (or red `N CONFLICTS`) section: 11px caps label, 32px rows with 8px sides and a 10px gap, a 12px mono status letter (M amber, A green, U or D red), the file name at 13px (Muted, raised to text colour with a hairline fill on hover or focus; left-out files go faint), then `+N` green and `−N` red in 11px mono. A conflict row ends in an accent `Resolve` link instead of counts.
+- **Commit** is pinned under the list: 16px padding, a hairline above, 12px gaps. A 36px message field on the hairline fill (10px radius, 13px) and a full-width 32px accent pill, `Commit N files`. With conflicts the pill turns hairline-grey and reads `Commit blocked by conflicts`. `Draft with AI` and the held push sit beneath in quiet text.
+- **Clean** shows `Nothing to commit` (15px) over one muted line; the push pill appears when commits wait.
+- **More views** (Pull request, Hooks, Log) are quiet links under the history and open in place with a `‹ Changes` way back. They keep their earlier layout, set to a 16px gutter.
 - **Remote actions** (push, create pull request, merge) are a 36px accent pill that you hold. While held, a violet sweep fills the pill and the label reads "Keep holding to …". When it cannot run it turns into a hairline-grey pill with a muted reason, such as "Waiting for checks". Beside Commit, push is a quiet text hold.
-- **States**: a clean tree shows one line and the push pill; an open pull request shows its checks, then "How to merge" once they pass; conflicts name the files and offer "Fix in Chat".
 
 ### Browser
 One sandboxed viewport per branch under quiet chrome: back, forward, reload, a phone-size toggle and a mono address field on Sidebar Slate. Errors name the rule inline, such as "Only http and https addresses open here."

@@ -1,5 +1,5 @@
 import { RUN_ONBOARDING_EVENT } from '../onboarding-event'
-import { Children, useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { activePromptCount, type CustomPromptSet } from '@shared/custom-prompts'
 import type { ProviderKey } from '@shared/ai'
@@ -38,8 +38,8 @@ import {
   type SpendReport
 } from '@shared/spend'
 import { formatTokens } from '@shared/usage'
-import { C, UI } from '../theme'
-import { Button, Checkbox, CliModelDropdown, SegmentedControl, Switch } from './controls'
+import { C, MONO, UI } from '../theme'
+import { Button as SharedButton, Checkbox, CliModelDropdown, SegmentedControl, Switch } from './controls'
 import { CustomPromptsSection } from './CustomPromptsSection'
 import { ChevronDown, ChevronUp } from './icons'
 import { CHROME_ROW } from './side-panel'
@@ -73,23 +73,59 @@ const OPENROUTER_AGENT_OPTIONS = OPENROUTER_AGENTS.map((value) => ({
   label: OPENROUTER_AGENT_LABELS[value]
 }))
 
-const card: React.CSSProperties = {
-  border: `1px solid ${C.hair}`,
-  borderRadius: 12,
-  background: C.sidebar,
-  minWidth: 0
+/** Shared controls keep their behavior; these overrides apply only inside Settings. */
+const SETTINGS_STYLES = `
+.settings-page, .settings-page * { box-sizing: border-box; }
+.settings-page { font-size: 13px; line-height: 20px; }
+.settings-page button, .settings-page input, .settings-page select, .settings-page textarea { font-family: inherit; }
+.settings-rows > .settings-row:has(~ .settings-row) { border-bottom: 1px solid ${C.hair}; }
+.settings-content [role="switch"] { width: 32px !important; height: 18px !important; border-radius: 9px !important; padding: 2px !important; }
+.settings-content [role="switch"][aria-checked="false"] { background: #F0F0EC24 !important; }
+.settings-content [role="switch"] > div { width: 14px !important; height: 14px !important; border-radius: 7px !important; }
+.settings-content [role="switch"][aria-checked="true"] > div { transform: translateX(14px) !important; }
+.settings-content [role="switch"][aria-checked="false"] > div { background: ${C.textMuted} !important; }
+.settings-content button[aria-haspopup="menu"], .settings-content select {
+  height: 32px !important; padding: 0 12px !important; border: none !important;
+  border-radius: 10px !important; background: ${C.hair} !important;
+  color: ${C.text} !important; font-size: 13px !important; line-height: 20px !important;
+}
+.settings-content select { appearance: none; padding-right: 30px !important;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23A1A19A' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") !important;
+  background-repeat: no-repeat !important; background-position: right 12px center !important;
+}
+.settings-content [role="radiogroup"] { padding: 2px; border: none !important; border-radius: 10px !important; background: ${C.hair}; }
+.settings-content [role="radio"] { min-width: 84px; height: 28px; padding: 0 12px !important; border-radius: 8px; font-size: 13px !important; line-height: 20px; font-weight: 400 !important; letter-spacing: normal !important; }
+.settings-content [role="radio"][aria-checked="true"] { background: #F0F0EC24 !important; color: ${C.text} !important; }
+.settings-content [aria-label="Usage range"] { width: auto !important; }
+.settings-content [aria-label="Usage range"] [role="radio"] { width: 56px; min-width: 56px; height: 24px; padding: 0 !important; font-size: 12px !important; line-height: 16px; }
+.settings-content input[type="checkbox"] { appearance: none; width: 14px; height: 14px; border-radius: 4px; border: 1px solid #F0F0EC33; }
+.settings-content input[type="checkbox"]:checked { border-color: ${C.accent}; background: ${C.accent} url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath d='m3 6 2 2 4-4' fill='none' stroke='%231E1830' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center no-repeat; }
+.settings-content input[type="number"] { font-family: ${MONO}; }
+.settings-content .settings-admin .settings-row { min-height: 48px; }
+`
+
+const mono = MONO
+
+/** Settings keeps its button geometry local to this surface. */
+function Button({ variant = 'secondary', style, ...props }: React.ComponentProps<typeof SharedButton>) {
+  const textAction = variant === 'ghost' || variant === 'danger'
+  return <SharedButton {...props} variant={variant} style={{
+    height: 32, padding: textAction ? 0 : '0 14px', borderRadius: 16,
+    ...(variant === 'primary' ? {} : { background: 'transparent' }),
+    color: variant === 'danger' ? C.red : variant === 'primary' ? C.accentInk : textAction ? C.textMuted : C.text,
+    fontSize: 13, lineHeight: '20px', fontWeight: textAction ? 400 : 500, ...style
+  }} />
 }
 
-const mono = "ui-monospace, 'SF Mono', Menlo, monospace"
-
 const field: React.CSSProperties = {
-  height: 30,
-  padding: '0 10px',
-  borderRadius: 7,
-  border: `1px solid ${C.border}`,
-  background: C.app,
+  height: 32,
+  padding: '0 12px',
+  borderRadius: 10,
+  border: 'none',
+  background: C.hair,
   color: C.text,
-  fontSize: 12
+  fontSize: 13,
+  lineHeight: '20px'
 }
 
 /** Save, replace, or clear one encrypted provider key. */
@@ -113,7 +149,7 @@ function ApiKeyField({
   if (configured && !replace) {
     return (
       <div style={{ display: 'flex', alignItems: 'center', gap: 14, flex: 1, minWidth: 0 }}>
-        <span style={{ flex: 1, fontFamily: mono, fontSize: 12, color: C.textMuted }}>••••••••</span>
+        <span style={{ flex: 1, fontFamily: mono, fontSize: 12, lineHeight: '16px', color: C.textMuted }}>••••••••</span>
         <Button variant="ghost" onClick={() => setReplace(true)}>
           Replace
         </Button>
@@ -161,13 +197,14 @@ function ApiKeyField({
 
 const EYEBROW: React.CSSProperties = {
   fontSize: 11,
-  fontWeight: 600,
+  fontWeight: 400,
+  lineHeight: '16px',
   letterSpacing: '.08em',
   textTransform: 'uppercase',
   color: C.faint
 }
 
-/** Uppercase eyebrow over one card; `aside` sits on the right of the eyebrow. */
+/** Uppercase eyebrow over one group; `aside` sits on the right of the eyebrow. */
 function Group({
   title,
   count,
@@ -182,37 +219,32 @@ function Group({
   children: React.ReactNode
 }) {
   return (
-    <section style={{ display: 'flex', flexDirection: 'column', gap: 10, minWidth: 0 }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 24 }}>
+    <section style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6, minHeight: 24, paddingBottom: 8 }}>
         <span style={EYEBROW}>{title}</span>
-        {count && <span style={{ fontSize: 11, color: C.fainter }}>{count}</span>}
+        {count && <span style={{ fontSize: 11, lineHeight: '16px', color: C.faint }}>{count}</span>}
         <span style={{ flex: 1 }} />
         {aside}
       </div>
       {children}
-      {foot && <span style={{ fontSize: 12, color: C.faint, textWrap: 'pretty' }}>{foot}</span>}
+      {foot && <span style={{ fontSize: 13, lineHeight: '20px', fontWeight: 300, paddingTop: 8, color: C.faint, textWrap: 'pretty' }}>{foot}</span>}
     </section>
   )
 }
 
-/** Rounded card whose children are separated by hairlines. */
-function Card({ children, clip }: { children: React.ReactNode; clip?: boolean }) {
-  return (
-    <div style={{ ...card, overflow: clip ? 'hidden' : undefined }}>
-      {Children.toArray(children).map((child, i) => (
-        <div key={i} style={i ? { borderTop: `1px solid ${C.hair}` } : undefined}>
-          {child}
-        </div>
-      ))}
-    </div>
-  )
+/** Unboxed rows; only adjacent setting rows receive a separator. */
+function Rows({ children }: { children: React.ReactNode }) {
+  return <div className="settings-rows" style={{ minWidth: 0 }}>{children}</div>
 }
 
-const ROW: React.CSSProperties = { display: 'flex', alignItems: 'center', gap: 16, padding: '12px 16px' }
+const ROW: React.CSSProperties = {
+  display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+  gap: 24, minHeight: 56, padding: '6px 0'
+}
 
 function Blurb({ children }: { children: React.ReactNode }) {
   return (
-    <div style={{ padding: '14px 16px 4px', fontSize: 12, lineHeight: 1.55, color: C.faint, textWrap: 'pretty' }}>
+    <div style={{ paddingBottom: 12, fontSize: 13, lineHeight: '20px', fontWeight: 300, color: C.textMuted, textWrap: 'pretty' }}>
       {children}
     </div>
   )
@@ -233,15 +265,15 @@ function Setting({
   children: React.ReactNode
 }) {
   return (
-    <div style={ROW}>
-      <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 3 }}>
+    <div className="settings-row" style={ROW}>
+      <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
         <span style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13 }}>
           {icon}
           {title}
         </span>
-        {hint && <span style={{ fontSize: 12, color: C.faint, textWrap: 'pretty' }}>{hint}</span>}
+        {hint && <span style={{ fontSize: 13, lineHeight: '20px', fontWeight: 300, color: C.textMuted, textWrap: 'pretty' }}>{hint}</span>}
       </div>
-      <div style={{ width, flex: width ? 'none' : undefined, minWidth: 0 }}>{children}</div>
+      <div style={{ width, flex: 'none', minWidth: 0 }}>{children}</div>
     </div>
   )
 }
@@ -249,7 +281,7 @@ function Setting({
 /** Fixed-width label with its control or value beside it. */
 function Field({ label, width = 100, children }: { label: string; width?: number; children: React.ReactNode }) {
   return (
-    <div style={ROW}>
+    <div className="settings-row" style={ROW}>
       <span style={{ width, flex: 'none', fontSize: 13 }}>{label}</span>
       {children}
     </div>
@@ -257,29 +289,26 @@ function Field({ label, width = 100, children }: { label: string; width?: number
 }
 
 function Value({ children }: { children: React.ReactNode }) {
-  return <span style={{ flex: 1, minWidth: 0, fontFamily: mono, fontSize: 12, color: C.textMuted }}>{children}</span>
+  return <span style={{ flex: 1, minWidth: 0, fontFamily: mono, fontSize: 12, lineHeight: '16px', color: C.textMuted }}>{children}</span>
 }
 
 function RefreshButton({ title, disabled, onClick }: { title: string; disabled?: boolean; onClick: () => void }) {
   return (
     <Button variant="ghost" aria-label={title} title={title} disabled={disabled} onClick={onClick}>
-      <svg width="12" height="12" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.4">
-        <path d="M12 7a5 5 0 1 1-1.5-3.6" />
-        <path d="M11 1.5v2.5H8.5" />
-      </svg>
+      Refresh
     </Button>
   )
 }
 
 function StatusText({ busy, ok, error }: { busy: boolean; ok?: string | null; error?: string | null }) {
-  if (busy) return <span style={{ fontSize: 11.5, color: C.faint }}>Working…</span>
-  if (error) return <span style={{ fontSize: 11.5, color: C.red }}>{error}</span>
-  if (ok) return <span style={{ fontSize: 11.5, color: C.green }}>{ok}</span>
+  if (busy) return <span style={{ fontSize: 12, color: C.faint }}>Working…</span>
+  if (error) return <span style={{ fontSize: 12, color: C.red }}>{error}</span>
+  if (ok) return <span style={{ fontSize: 12, color: C.green }}>{ok}</span>
   return null
 }
 
 const ActionRow = ({ children }: { children: React.ReactNode }) => (
-  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 8, padding: '8px 10px' }}>
+  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 8, padding: '12px 0 0' }}>
     {children}
   </div>
 )
@@ -320,7 +349,7 @@ function ProviderKeysSection({
 
   return (
     <Group title="API keys">
-      <Card>
+      <Rows>
         <Blurb>
           With a key on, API credits pay for that provider's runs. Switch it off to use the CLI login again. The interactive Codex terminal always uses the Codex login.
         </Blurb>
@@ -349,7 +378,7 @@ function ProviderKeysSection({
         <ActionRow>
           <StatusText busy={busy} error={error} ok={null} />
         </ActionRow>
-      </Card>
+      </Rows>
     </Group>
   )
 }
@@ -391,15 +420,15 @@ function JevSection({
             fontSize: 11,
             padding: '1px 6px',
             borderRadius: 4,
-            background: 'oklch(0.73 0.16 300 / 0.12)',
-            color: C.purpleSoft
+            background: '#CFB8FF1F',
+            color: C.accent
           }}
         >
           Internal
         </span>
       }
     >
-      <Card>
+      <Rows>
         <Blurb>
           Farol&apos;s internal decisions only. Jev writes no text, so it is not offered to Chat or to pipeline steps.
         </Blurb>
@@ -428,7 +457,7 @@ function JevSection({
             Test connection
           </Button>
         </ActionRow>
-      </Card>
+      </Rows>
     </Group>
   )
 }
@@ -477,24 +506,25 @@ function ModeChain({
       title={title}
       count={String(chain.length)}
       aside={
-        <Button variant="ghost" disabled={!fallback} onClick={() => fallback && save([...chain, { agent: fallback }])}>
+        <Button variant="ghost" style={{ color: C.accent, fontWeight: 500 }} disabled={!fallback} onClick={() => fallback && save([...chain, { agent: fallback }])}>
           + Add fallback
         </Button>
       }
       foot={foot}
     >
-      <Card>
+      <Rows>
         {chain.length === 0 ? (
-          <div style={{ padding: '14px 16px', fontSize: 12.5, color: C.faint }}>
+          <div style={{ padding: '14px 0', fontSize: 13, lineHeight: '20px', fontWeight: 300, color: C.faint }}>
             {empty}
           </div>
         ) : (
           chain.map((rung, i) => (
             <div
               key={`${rung.agent}:${rung.model ?? ''}`}
-              style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '8px 10px 8px 16px' }}
+              className="settings-row"
+              style={{ display: 'flex', alignItems: 'center', gap: 12, minHeight: 48 }}
             >
-              <span style={{ width: 18, flex: 'none', fontFamily: mono, fontSize: 11.5, color: C.fainter }}>
+              <span style={{ width: 20, flex: 'none', fontFamily: mono, fontSize: 12, color: C.faint }}>
                 {i + 1}.
               </span>
               <div style={{ flex: 1, minWidth: 0 }}>
@@ -508,22 +538,22 @@ function ModeChain({
                   }
                 />
               </div>
+              <span style={{ width: 44, flex: 'none' }}>
               {i === 0 && (
                 <span
                   style={{
                     flex: 'none',
-                    fontSize: 10.5,
-                    fontWeight: 600,
-                    padding: '1px 6px',
-                    borderRadius: 4,
-                    background: 'rgba(207, 184, 255, 0.14)',
+                    fontSize: 11,
+                    lineHeight: '16px',
+                    letterSpacing: '.08em',
                     color: C.accent
                   }}
                 >
                   FIRST
                 </span>
               )}
-              <div style={{ display: 'flex', gap: 2, flex: 'none' }}>
+              </span>
+              <div style={{ display: 'flex', gap: 8, flex: 'none' }}>
                 <Button
                   variant="ghost"
                   aria-label={`Move model ${i + 1} up`}
@@ -542,6 +572,7 @@ function ModeChain({
                 </Button>
                 <Button
                   variant="danger"
+                  style={{ width: 56, justifyContent: 'flex-end' }}
                   aria-label={`Remove model ${i + 1}`}
                   onClick={() => save(chain.filter((_, at) => at !== i))}
                 >
@@ -551,15 +582,15 @@ function ModeChain({
             </div>
           ))
         )}
-      </Card>
+      </Rows>
     </Group>
   )
 }
 
 const SPEND_COLORS: Record<SpendProvider, string> = {
-  anthropic: 'oklch(0.76 0.12 55)',
-  openai: 'oklch(0.78 0.09 200)',
-  openrouter: '#CFB8FF'
+  anthropic: C.yellow,
+  openai: C.green,
+  openrouter: C.accent
 }
 const SPEND_RANGES = [
   { value: 7, label: '7 days' },
@@ -567,7 +598,7 @@ const SPEND_RANGES = [
   { value: 90, label: '90 days' }
 ] as const
 const HEAT_WEEKS = 14
-const HEAT_CELL = 13
+const HEAT_CELL = 12
 const DAY_MS = 86_400_000
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
@@ -648,12 +679,7 @@ function UsageSection() {
     }
   }
   const cuts = heatCuts([...perDay.values()])
-  const heatBase = filter === 'all' ? C.accent : SPEND_COLORS[filter]
-  const heat = [
-    'oklch(1 0 0 / 0.05)',
-    ...[0.22, 0.42, 0.68].map((a) => heatBase.replace(')', ` / ${a})`)),
-    heatBase
-  ]
+  const heat = ['#F0F0EC0D', '#CFB8FF33', '#CFB8FF66', '#CFB8FFAA', C.accent]
   const todayUtc = Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate())
   const gridStart = todayUtc - today.getUTCDay() * DAY_MS - (HEAT_WEEKS - 1) * 7 * DAY_MS
   const dateAt = (index: number): string => new Date(gridStart + index * DAY_MS).toISOString().slice(0, 10)
@@ -692,14 +718,15 @@ function UsageSection() {
           display: 'flex',
           alignItems: 'center',
           gap: 7,
-          padding: '4px 10px',
+          height: 28,
+          padding: '0 12px',
           border: 'none',
-          borderRadius: 7,
+          borderRadius: 14,
           cursor: 'pointer',
           fontFamily: 'inherit',
           fontSize: 12,
-          background: on ? 'oklch(1 0 0 / 0.07)' : 'transparent',
-          boxShadow: on ? 'inset 0 0 0 1px oklch(1 0 0 / 0.1)' : undefined,
+          background: on ? '#F0F0EC24' : 'transparent',
+          lineHeight: '16px',
           color: on ? C.text : C.textMuted
         }}
       >
@@ -732,12 +759,12 @@ function UsageSection() {
           }
           foot="Counts calls made with your API keys. Subscription logins in the Claude and Codex CLIs are not included. Providers report a day only after it ends (UTC), so today's usage appears tomorrow."
         >
-          <div style={{ ...card, padding: 16, display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
             <div style={{ display: 'flex', alignItems: 'baseline', gap: 12 }}>
-              <span style={{ fontSize: 26, fontWeight: 600, letterSpacing: '-.01em', fontVariantNumeric: 'tabular-nums' }}>
+              <span style={{ fontSize: 28, lineHeight: '36px', fontWeight: 300, letterSpacing: '-.02em', fontVariantNumeric: 'tabular-nums' }}>
                 {formatUsd(total)}
               </span>
-              <span style={{ fontSize: 12, color: C.textMuted }}>
+              <span style={{ fontSize: 13, lineHeight: '20px', fontWeight: 300, color: C.textMuted }}>
                 {formatTokens(tokens)} tokens · last {range} days
               </span>
             </div>
@@ -747,21 +774,21 @@ function UsageSection() {
               onMouseLeave={() => setHover(null)}
               style={{ display: 'flex', flexDirection: 'column', gap: 4, overflowX: 'auto' }}
             >
-              <div style={{ display: 'flex', gap: 3, paddingLeft: 30, height: 14 }}>
+              <div style={{ display: 'flex', gap: 4, paddingLeft: 30, height: 14 }}>
                 {weeks.map((w, i) => (
                   <span key={i} style={{ width: HEAT_CELL, flex: 'none', fontSize: 10.5, color: C.faint, whiteSpace: 'nowrap', overflow: 'visible' }}>
                     {w.month}
                   </span>
                 ))}
               </div>
-              <div style={{ display: 'flex', gap: 3 }}>
+              <div style={{ display: 'flex', gap: 4 }}>
                 <div
                   style={{
                     width: 27,
                     flex: 'none',
                     display: 'grid',
                     gridTemplateRows: `repeat(7, ${HEAT_CELL}px)`,
-                    gap: 3,
+                    gap: 4,
                     fontSize: 10,
                     color: C.faint
                   }}
@@ -773,7 +800,7 @@ function UsageSection() {
                   ))}
                 </div>
                 {weeks.map((w, i) => (
-                  <div key={i} style={{ display: 'grid', gridTemplateRows: `repeat(7, ${HEAT_CELL}px)`, gap: 3, flex: 'none' }}>
+                  <div key={i} style={{ display: 'grid', gridTemplateRows: `repeat(7, ${HEAT_CELL}px)`, gap: 4, flex: 'none' }}>
                     {w.days.map((date) => {
                       const future = date > todayStr
                       return (
@@ -800,10 +827,10 @@ function UsageSection() {
             <div style={{ display: 'flex', alignItems: 'center', gap: '6px 14px', flexWrap: 'wrap', fontSize: 12 }}>
               <span style={{ color: C.textMuted, fontVariantNumeric: 'tabular-nums', minWidth: 0 }}>{hoverText}</span>
               <span style={{ flex: 1 }} />
-              <div style={{ display: 'flex', alignItems: 'center', gap: 3, color: C.faint, fontSize: 11 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 4, color: C.faint, fontSize: 11 }}>
                 <span style={{ marginRight: 4 }}>Less</span>
                 {heat.map((c, i) => (
-                  <span key={i} style={{ width: 11, height: 11, borderRadius: 3, background: c }} />
+                  <span key={i} style={{ width: 12, height: 12, borderRadius: 3, background: c }} />
                 ))}
                 <span style={{ marginLeft: 4 }}>More</span>
               </div>
@@ -825,8 +852,7 @@ function UsageSection() {
         ))}
 
       {totals.map((t) => {
-        const peak = Math.max(...t.models.map((m) => m.cost), 0.0001)
-        const grid = 'minmax(0,1fr) 64px 64px 76px'
+        const grid = 'minmax(0,1fr) 64px 64px 64px'
         return (
           <Group
             key={t.provider}
@@ -834,13 +860,14 @@ function UsageSection() {
             count={`${t.models.length} ${t.models.length === 1 ? 'model' : 'models'}`}
             aside={<span style={{ fontSize: 12, color: C.textRow, fontVariantNumeric: 'tabular-nums' }}>{formatUsd(t.cost)}</span>}
           >
-            <div style={card}>
+            <div style={{ minWidth: 0 }}>
               <div
                 style={{
                   display: 'grid',
                   gridTemplateColumns: grid,
                   gap: 12,
-                  padding: '8px 16px',
+                  height: 32,
+                  alignItems: 'center',
                   fontSize: 11,
                   color: C.faint,
                   borderBottom: `1px solid ${C.hair}`
@@ -852,7 +879,9 @@ function UsageSection() {
                 <span style={{ textAlign: 'right' }}>Cost</span>
               </div>
               {t.models.length === 0 && (
-                <div style={{ padding: '14px 16px', fontSize: 12.5, color: C.faint }}>No usage in this range.</div>
+                <div style={{ padding: '14px 0', fontSize: 13, lineHeight: '20px', fontWeight: 300, color: C.faint }}>
+                  No usage in this range.
+                </div>
               )}
               {t.models.map((m, i) => (
                 <div
@@ -862,7 +891,7 @@ function UsageSection() {
                     gridTemplateColumns: grid,
                     gap: 12,
                     alignItems: 'center',
-                    padding: '10px 16px',
+                    minHeight: 44,
                     borderTop: i ? `1px solid ${C.hair}` : undefined
                   }}
                 >
@@ -870,21 +899,11 @@ function UsageSection() {
                     <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={m.id}>
                       {m.name}
                     </span>
-                    <div style={{ height: 3, borderRadius: 2, background: 'oklch(1 0 0 / 0.05)' }}>
-                      <div
-                        style={{
-                          height: 3,
-                          borderRadius: 2,
-                          width: `${Math.max(2, (m.cost / peak) * 100)}%`,
-                          background: SPEND_COLORS[t.provider]
-                        }}
-                      />
-                    </div>
                   </div>
-                  <span style={{ textAlign: 'right', fontFamily: mono, fontSize: 11.5, color: C.textMuted }}>
+                  <span style={{ textAlign: 'right', fontFamily: mono, fontSize: 12, lineHeight: '16px', color: C.textMuted }}>
                     {formatTokens(m.input)}
                   </span>
-                  <span style={{ textAlign: 'right', fontFamily: mono, fontSize: 11.5, color: C.textMuted }}>
+                  <span style={{ textAlign: 'right', fontFamily: mono, fontSize: 12, lineHeight: '16px', color: C.textMuted }}>
                     {formatTokens(m.output)}
                   </span>
                   <span style={{ textAlign: 'right', fontFamily: mono, fontSize: 12 }}>{formatUsd(m.cost)}</span>
@@ -895,8 +914,9 @@ function UsageSection() {
         )
       })}
 
+      <div className="settings-admin">
       <Group title="Admin keys" foot={`Read-only reports for the last ${SPEND_DAYS} days. These are separate from the keys your runs use.`}>
-        <Card>
+        <Rows>
           <Blurb>
             Usage comes from each provider&apos;s organization reports, so it needs an admin key rather than a regular API key.
           </Blurb>
@@ -914,8 +934,9 @@ function UsageSection() {
           <ActionRow>
             <StatusText busy={keyBusy} error={keyError} ok={null} />
           </ActionRow>
-        </Card>
+        </Rows>
       </Group>
+      </div>
     </>
   )
 }
@@ -1025,7 +1046,7 @@ export default function SettingsPage({
     <div
       role="dialog"
       aria-label="Settings"
-      className="bf-page-overlay"
+      className="bf-page-overlay settings-page"
       style={{
         position: 'fixed',
         inset: `${CHROME_ROW}px 0 0`,
@@ -1037,18 +1058,19 @@ export default function SettingsPage({
         fontFamily: UI
       }}
     >
+      <style>{SETTINGS_STYLES}</style>
       <div
         style={{
           height: 52,
           flex: 'none',
           display: 'flex',
           alignItems: 'center',
-          padding: '0 16px 0 18px',
+          padding: '0 24px',
           borderBottom: `1px solid ${C.hair}`
         }}
       >
-        <span style={{ flex: 1, fontSize: 13, fontWeight: 600 }}>Settings</span>
-        <Button variant="secondary" onClick={onClose}>
+        <span style={{ flex: 1, fontSize: 16, lineHeight: '24px', fontWeight: 500 }}>Settings</span>
+        <Button variant="ghost" onClick={onClose}>
           Done
         </Button>
       </div>
@@ -1057,9 +1079,9 @@ export default function SettingsPage({
         <nav
           aria-label="Settings section"
           style={{
-            width: 196,
+            width: 232,
             flex: 'none',
-            padding: '18px 10px',
+            padding: '24px 12px',
             display: 'flex',
             flexDirection: 'column',
             gap: 2,
@@ -1078,30 +1100,31 @@ export default function SettingsPage({
                 style={{
                   display: 'flex',
                   alignItems: 'center',
-                  padding: '7px 10px',
+                  height: 32,
+                  padding: '0 12px',
                   border: 'none',
-                  borderRadius: 7,
+                  borderRadius: 8,
                   cursor: 'pointer',
                   fontFamily: 'inherit',
                   fontSize: 13,
                   textAlign: 'left',
-                  background: on ? 'oklch(1 0 0 / 0.07)' : 'transparent',
+                  background: on ? C.hair : 'transparent',
                   color: on ? C.text : C.textMuted
                 }}
               >
                 <span style={{ flex: 1 }}>{label}</span>
-                <span style={{ fontSize: 11, color: C.faint }}>{meta[value]}</span>
+                <span style={{ fontSize: 11, lineHeight: '16px', color: C.faint }}>{meta[value]}</span>
               </button>
             )
           })}
         </nav>
 
-        <div style={{ flex: 1, minWidth: 0, overflow: 'auto' }}>
+        <div style={{ flex: 1, minWidth: 0, overflow: 'auto', padding: '40px 32px 48px' }}>
           <div
+            className="settings-content"
             style={{
-              maxWidth: 680,
+              maxWidth: 640,
               margin: '0 auto',
-              padding: '36px 32px 80px',
               display: 'flex',
               flexDirection: 'column',
               gap: 32
@@ -1110,8 +1133,8 @@ export default function SettingsPage({
             {page === 'general' && (
               <>
                 <Group title="Agent">
-                  <Card>
-                    <Setting title="Default agent" hint="Starts new chats and picks up failures sent from a run." width={220}>
+                  <Rows>
+                    <Setting title="Default agent" hint="Starts new chats and picks up failures sent from a run." width={120}>
                       <select
                         className="bf-input bf-focus"
                         aria-label="Default agent"
@@ -1160,7 +1183,7 @@ export default function SettingsPage({
                               const gb = Number(e.target.value)
                               if (gb > 0) onSettings({ ...settings, [key]: gb })
                             }}
-                            style={{ ...field, width: 72 }}
+                            style={{ ...field, width: 64, textAlign: 'center', fontFamily: mono, fontSize: 12, lineHeight: '16px' }}
                           />
                         ))}
                       </span>
@@ -1185,11 +1208,11 @@ export default function SettingsPage({
                         onChange={(gitActions) => onSettings({ ...settings, gitActions })}
                       />
                     </Setting>
-                  </Card>
+                  </Rows>
                 </Group>
                 {import.meta.env.DEV && (
                   <Group title="Developer">
-                    <Card>
+                    <Rows>
                       <Setting title="First-run setup" hint="Reopen the onboarding screens. Development builds only.">
                         <Button
                           onClick={() => {
@@ -1200,7 +1223,7 @@ export default function SettingsPage({
                           Run setup
                         </Button>
                       </Setting>
-                    </Card>
+                    </Rows>
                   </Group>
                 )}
               </>
@@ -1226,9 +1249,9 @@ export default function SettingsPage({
                     </>
                   }
                 >
-                  <Card>
+                  <Rows>
                     {providers.map((p) => (
-                      <div key={p} style={{ ...ROW, padding: '9px 16px' }}>
+                      <div key={p} className="settings-row" style={{ ...ROW }}>
                         <span style={{ width: 110, flex: 'none', fontSize: 13 }}>{AI_LABELS[p]}</span>
                         <div style={{ flex: 1, minWidth: 0 }}>
                           <CliModelDropdown
@@ -1242,10 +1265,10 @@ export default function SettingsPage({
                         </div>
                       </div>
                     ))}
-                  </Card>
+                  </Rows>
                 </Group>
                 <Group title="Commit messages">
-                  <Card>
+                  <Rows>
                     <Setting
                       title="Generator"
                       icon={<span style={{ color: C.purpleSoft, fontSize: 12 }}>✦</span>}
@@ -1260,14 +1283,14 @@ export default function SettingsPage({
                         onChange={(agent, model) => onSettings(withCommitMessageModel(settings, agent, model))}
                       />
                     </Setting>
-                  </Card>
+                  </Rows>
                 </Group>
               </>
             )}
 
             {page === 'fallbacks' && (
               <>
-                <span style={{ fontSize: 12.5, lineHeight: 1.55, color: C.textMuted, textWrap: 'pretty' }}>
+                <span style={{ fontSize: 13, lineHeight: '20px', fontWeight: 300, color: C.textMuted, textWrap: 'pretty' }}>
                   New chats start on the first model. If it fails — CLI missing, non-zero exit, usage or quota limit —
                   Farol retries the same turn on the next one down.
                 </span>
@@ -1280,7 +1303,7 @@ export default function SettingsPage({
             {page === 'openrouter' && (
               <>
                 <Group title="Connection">
-                  <Card>
+                  <Rows>
                     <Field label="Endpoint">
                       <Value>{OPENROUTER_API_URL}</Value>
                     </Field>
@@ -1305,10 +1328,10 @@ export default function SettingsPage({
                         options={OPENROUTER_AGENT_OPTIONS}
                         value={orAgent}
                         onChange={(next) => onSettings(withOpenRouterAgent(settings, next))}
-                        style={{ width: 180 }}
+                        style={{ width: 172 }}
                       />
                     </Setting>
-                  </Card>
+                  </Rows>
                 </Group>
 
                 {configured && (
@@ -1330,8 +1353,8 @@ export default function SettingsPage({
                       </>
                     }
                   >
-                    <Card clip>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 14px' }}>
+                    <Rows>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, height: 40, padding: '0 12px', borderRadius: 10, background: C.hair, marginBottom: 4 }}>
                         <svg width="12" height="12" viewBox="0 0 14 14" fill="none" stroke={C.faint} strokeWidth="1.4">
                           <circle cx="6" cy="6" r="4.2" />
                           <path d="m9.2 9.2 3 3" />
@@ -1350,19 +1373,20 @@ export default function SettingsPage({
                             border: 'none',
                             background: 'transparent',
                             color: C.text,
-                            fontSize: 12.5,
+                            fontSize: 13,
+                            lineHeight: '20px',
                             outline: 'none'
                           }}
                         />
                       </div>
                       <div style={{ maxHeight: 380, overflow: 'auto' }}>
                         {!catalog.length && (
-                          <div style={{ padding: 14, fontSize: 12.5, color: C.faint }}>
+                          <div style={{ padding: '14px 0', fontSize: 13, lineHeight: '20px', fontWeight: 300, color: C.faint }}>
                             {error ? 'Catalog unavailable.' : 'No tool-capable models yet. Refresh after saving a key.'}
                           </div>
                         )}
                         {!!catalog.length && !visible.length && (
-                          <div style={{ padding: 14, fontSize: 12.5, color: C.faint }}>No models match “{query}”.</div>
+                          <div style={{ padding: '14px 0', fontSize: 13, lineHeight: '20px', fontWeight: 300, color: C.faint }}>No models match “{query}”.</div>
                         )}
                         {visible.map((m, i) => (
                           <Checkbox
@@ -1375,10 +1399,10 @@ export default function SettingsPage({
                             }}
                             title={m.id}
                             style={{
-                              gap: 10,
-                              padding: '7px 14px',
-                              fontSize: 12.5,
-                              color: C.text,
+                              gap: 12,
+                              minHeight: 40,
+                              fontSize: 13,
+                              color: pinned.has(m.id) ? C.text : C.textMuted,
                               borderTop: i ? `1px solid ${C.hair}` : undefined
                             }}
                           >
@@ -1388,8 +1412,10 @@ export default function SettingsPage({
                                 flex: 1,
                                 minWidth: 0,
                                 fontFamily: mono,
-                                fontSize: 11.5,
+                                fontSize: 12,
                                 color: C.faint,
+                                textAlign: 'right',
+                                lineHeight: '16px',
                                 whiteSpace: 'nowrap',
                                 overflow: 'hidden',
                                 textOverflow: 'ellipsis'
@@ -1400,7 +1426,7 @@ export default function SettingsPage({
                           </Checkbox>
                         ))}
                       </div>
-                    </Card>
+                    </Rows>
                   </Group>
                 )}
               </>

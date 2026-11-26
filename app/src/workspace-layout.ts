@@ -28,6 +28,7 @@ const PRESETS: Record<View, PaneNode> = {
   code: leaf('code'),
   terminal: leaf('terminal'),
   browser: leaf('browser'),
+  'chat-browser': { t: 'split', id: 'w1', dir: 'row', size: 50, a: leaf('chat'), b: leaf('browser') },
   split: { t: 'split', id: 'w1', dir: 'row', size: 50, a: leaf('chat'), b: leaf('terminal') }
 }
 
@@ -49,8 +50,18 @@ function nextSplitId(root: PaneNode): string {
 const shape = (n: PaneNode): string =>
   n.t === 'leaf' ? n.id : `${n.dir}(${shape(n.a)},${shape(n.b)})`
 
-/** The toolbar preset this tree matches, ignoring divider positions; null for a custom arrangement. */
+/** Exactly chat and the browser are showing, whichever way they are split. */
+function isChatWithBrowser(root: PaneNode): boolean {
+  const showing = surfacesOf(root)
+  return showing.length === 2 && showing.includes('chat') && showing.includes('browser')
+}
+
+/**
+ * The toolbar preset this tree matches, ignoring divider positions; null for a custom
+ * arrangement. Chat with the browser counts as `chat-browser` in any order or direction.
+ */
 export function viewOf(root: PaneNode): View | null {
+  if (isChatWithBrowser(root)) return 'chat-browser'
   const s = shape(root)
   return (Object.keys(PRESETS) as View[]).find((v) => shape(PRESETS[v]) === s) ?? null
 }

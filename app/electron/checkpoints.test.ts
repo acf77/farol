@@ -10,6 +10,7 @@ import {
   revertToTurn,
   startTurn,
   turnPreview,
+  undoTurn,
   CHECKPOINT_MAX_FILE_BYTES
 } from './checkpoints'
 import { captureLimited } from './delegate-snapshot'
@@ -271,4 +272,44 @@ describe.skipIf(!process.env.FAROL_PERF)('snapshot time on a large repo', () => 
     console.info(`[perf] ${files} files: first snapshot ${first.toFixed(0)} ms, next ${second.toFixed(0)} ms`)
     expect(second).toBeLessThan(10_000)
   }, 300_000)
+})
+
+describe('undoTurn', () => {
+  it('reverses one turn, keeps the later edits and saves a safety checkpoint first', async () => {
+    await runTurn(() => write('a.txt', 'turn one\n'), 'turn one')
+    await runTurn(() => write('b.txt', 'turn two\n'), 'turn two')
+    await runTurn(() => write('c.txt', 'turn three\n'), 'turn three')
+    const before = (await capture()).tree
+    const state = gitState()
+
+    expect(await undoTurn(repo, 'chat-1', 2)).toMatchObject({ ok: true, fileCount: 1 })
+
+    expect(exists('b.txt')).toBe(false)
+    expect(read('a.txt')).toBe('turn one\n')
+    expect(read('c.txt')).toBe('turn three\n')
+    expect(gitState()).toEqual(state)
+    const turns = await listTurns(repo, 'chat-1')
+    expect(turns[turns.length - 1]).toMatchObject({ turn: 4, kind: 'revert', prompt: 'Undo turn 2', done: true })
+    expect(git('rev-parse', 'refs/farol/checkpoints/chat-1/000004:before').trim()).toBe(before)
+  })
+
+  it('refuses when a later turn changed the same file, and touches nothing', async () => {
+    await runTurn(() => write('a.txt', 'turn one\n'))
+    await runTurn(() => write('a.txt', 'turn two\n'))
+    const now = (await capture()).tree
+
+    expect(await undoTurn(repo, 'chat-1', 1)).toEqual({
+      ok: false,
+      message: 'Later changes overlap with this turn’s, so nothing was undone.'
+    })
+
+    expect((await capture()).tree).toBe(now)
+    expect(await listTurns(repo, 'chat-1')).toHaveLength(2)
+  })
+
+  it('refuses a turn that is gone, and changes nothing', async () => {
+    write('a.txt', 'mine\n')
+    expect(await undoTurn(repo, 'chat-1', 9)).toEqual({ ok: false, message: 'This turn is no longer saved.' })
+    expect(read('a.txt')).toBe('mine\n')
+  })
 })

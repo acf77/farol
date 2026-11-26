@@ -1,9 +1,12 @@
 import { Fragment, useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react'
 import type { GitInfo, Project } from '@shared/types'
-import { groupOpenProjects } from '@shared/project-groups'
+import { groupOpenProjects, trimSlashes } from '@shared/project-groups'
+import { primaryWorktreePath } from '@shared/worktree'
 import { usageByRow, type ProcSnapshot, type WorktreeUsage } from '@shared/proc'
 import { C, MONO, UI, ELLIPSIS } from '../theme'
+import { gitRailLine, type GitRailState } from '../git-rail'
 import { CHROME_ROW } from './side-panel'
+import CloseProjectDialog, { type RemoveResult } from './CloseProjectDialog'
 import { MemoryChip, MemoryPopover, memoryFigure, useMemoryHover, useProcSnapshot } from './AgentMemory'
 
 const api = window.farol
@@ -68,19 +71,6 @@ const ToggleIcon = ({ color }: { color: string }) => (
     <Stroke d="M5.5 2.5v9" color={color} />
   </Glyph>
 )
-const PullIcon = () => (
-  <Glyph>
-    <Stroke d="M11.5 7a4.5 4.5 0 1 1-1.4-3.2" color={C.textMuted} cap />
-    <Stroke d="M10.5 1.8v2.4H8.1" color={C.textMuted} cap join />
-  </Glyph>
-)
-const PullSpinner = () => (
-  <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden style={{ display: 'block', flex: 'none', animation: 'bfspin 0.8s linear infinite' }}>
-    <circle cx="7" cy="7" r="4.5" fill="none" stroke="#CFB8FF40" strokeWidth="1.1" />
-    <Stroke d="M7 2.5A4.5 4.5 0 0 1 11.5 7" color={C.accent} cap />
-  </svg>
-)
-
 /** A 20 × 20 hit area that holds one 14 px glyph. */
 function IconSlot({
   title,
@@ -146,11 +136,87 @@ function activityTip(display: string, busy: boolean, unread: boolean): string {
 }
 
 /** What the second line of a branch row says, when it has one. */
-function statusOf(busy: boolean, unread: boolean, usage: WorktreeUsage): { text: string; color: string } | null {
+function statusOf(busy: boolean, unreadCount: number, usage: WorktreeUsage): { text: string; color: string } | null {
   if (busy) return { text: 'Working', color: C.textMuted }
-  if (unread) return { text: 'New replies', color: C.textMuted }
+  if (unreadCount > 0) return { text: `${unreadCount} new ${unreadCount === 1 ? 'reply' : 'replies'}`, color: C.textMuted }
   if (usage.leftoverCount > 0) return { text: `${usage.leftoverCount} left running`, color: C.yellow }
   return null
+}
+
+/** The branch's git state as a link: "3 changes · 16 ahead" opens that checkout's Changes tab. */
+function GitLink({ line, onOpen }: { line: { text: string; conflict: boolean }; onOpen: () => void }) {
+  return (
+    <button
+      type="button"
+      className="bf-focus"
+      title="Open source control"
+      onClick={(e) => {
+        e.stopPropagation()
+        onOpen()
+      }}
+      onKeyDown={(e) => e.stopPropagation()}
+      style={{
+        ...noDrag,
+        alignSelf: 'flex-start',
+        maxWidth: '100%',
+        padding: 0,
+        border: 0,
+        background: 'transparent',
+        font: 'inherit',
+        fontSize: 12,
+        lineHeight: '16px',
+        textAlign: 'left',
+        color: line.conflict ? C.red : C.textMuted,
+        textDecoration: 'underline',
+        textDecorationColor: line.conflict ? '#FF625A66' : C.faint,
+        cursor: 'pointer',
+        ...ELLIPSIS
+      }}
+    >
+      {line.text}
+    </button>
+  )
+}
+
+/** The activity line of a branch row ("Working", "2 new replies") with the memory chip at its end. */
+function StatusLine({
+  status,
+  usage,
+  memory,
+  figureColor,
+  onOpen,
+  onLeave
+}: {
+  status: { text: string; color: string }
+  usage: WorktreeUsage
+  memory: ProcSnapshot | null
+  figureColor: string
+  onOpen: (anchor: HTMLElement) => void
+  onLeave: () => void
+}) {
+  return (
+    <span style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingRight: 4 }}>
+      <span style={{ fontSize: 12, lineHeight: '16px', color: status.color }}>{status.text}</span>
+      {memory && <MemoryChip usage={usage} snapshot={memory} color={figureColor} onOpen={onOpen} onLeave={onLeave} />}
+    </span>
+  )
+}
+
+/** Branch rows with a second line (activity or git) are 8px-padded; single-line ones are 34px tall. */
+function branchRowStyle(twoLines: boolean, active: boolean, peek: boolean): CSSProperties {
+  const selected = peek ? C.hair : C.sidebar
+  return {
+    display: 'flex',
+    alignItems: twoLines ? 'flex-start' : 'center',
+    gap: 12,
+    boxSizing: 'border-box',
+    width: '100%',
+    minWidth: 0,
+    borderRadius: 8,
+    cursor: 'pointer',
+    background: active ? selected : undefined,
+    ...(twoLines ? { padding: '8px 8px 8px 12px' } : { height: 34, padding: '0 8px 0 12px' })
+  }
 }
 
 function BranchRow({
@@ -159,14 +225,16 @@ function BranchRow({
   active,
   peek,
   busy,
-  unread,
+  unreadCount,
   usage,
   memory,
+  git,
   onSelect,
   onClose,
   onNewChat,
   onOpenMemory,
-  onLeaveMemory
+  onLeaveMemory,
+  onOpenChanges
 }: {
   project: Project
   branch: string
@@ -174,17 +242,23 @@ function BranchRow({
   /** The row sits on the floating panel, which is already raised. */
   peek: boolean
   busy: boolean
-  unread: boolean
+  /** Replies the user has not seen yet. */
+  unreadCount: number
   usage: WorktreeUsage
   memory: ProcSnapshot | null
+  /** The git line under the branch name, when the checkout has something to report. */
+  git: { text: string; conflict: boolean } | null
   onSelect: () => void
   onClose: () => void
   onNewChat: () => void
   onOpenMemory: (path: string, anchor: HTMLElement) => void
   onLeaveMemory: () => void
+  onOpenChanges: () => void
 }) {
+  const unread = unreadCount > 0
   const activity = activityOf(busy, unread)
-  const status = statusOf(busy, unread, usage)
+  const status = statusOf(busy, unreadCount, usage)
+  const twoLines = !!status || !!git
   const leftoverOnly = !busy && !unread && usage.leftoverCount > 0
   const figureColor = leftoverOnly ? C.yellow : busy || active ? C.textMuted : C.faint
   const nameColor = active || busy || unread ? C.text : C.textMuted
@@ -234,40 +308,28 @@ function BranchRow({
       onAuxClick={(e) => {
         if (e.button === 1) onClose()
       }}
-      style={{
-        display: 'flex',
-        alignItems: status ? 'flex-start' : 'center',
-        gap: 12,
-        boxSizing: 'border-box',
-        width: '100%',
-        minWidth: 0,
-        borderRadius: 8,
-        cursor: 'pointer',
-        background: active ? (peek ? '#F0F0EC14' : C.sidebar) : undefined,
-        ...(status ? { padding: '8px 8px 8px 12px' } : { height: 34, padding: '0 8px 0 12px' })
-      }}
+      style={branchRowStyle(twoLines, active, peek)}
     >
-      <span style={{ width: 8, flex: 'none', display: 'flex', alignItems: 'center', justifyContent: 'center', ...(status ? { height: 20 } : {}) }}>
+      <span style={{ width: 8, flex: 'none', display: 'flex', alignItems: 'center', justifyContent: 'center', ...(twoLines ? { height: 20 } : {}) }}>
         <Dot color={DOT_COLOR[activity]} pulse={busy} />
       </span>
-      {status ? (
+      {twoLines ? (
         <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
           <span style={{ display: 'flex', alignItems: 'center', gap: 4, height: 20 }}>
             {name}
             {actions}
           </span>
-          <span style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingRight: 4 }}>
-            <span style={{ fontSize: 12, lineHeight: '16px', color: status.color }}>{status.text}</span>
-            {memory && (
-              <MemoryChip
-                usage={usage}
-                snapshot={memory}
-                color={figureColor}
-                onOpen={(anchor) => onOpenMemory(project.path, anchor)}
-                onLeave={onLeaveMemory}
-              />
-            )}
-          </span>
+          {status && (
+            <StatusLine
+              status={status}
+              usage={usage}
+              memory={memory}
+              figureColor={figureColor}
+              onOpen={(anchor) => onOpenMemory(project.path, anchor)}
+              onLeave={onLeaveMemory}
+            />
+          )}
+          {git && <GitLink line={git} onOpen={onOpenChanges} />}
         </span>
       ) : (
         <>
@@ -319,84 +381,6 @@ function GroupHeader({
 
 /* ---------------------------------------------------------------- footer rows */
 
-interface GitRowProps {
-  anchorRef?: React.RefObject<HTMLButtonElement>
-  open?: boolean
-  dotColor?: string
-  /** "3 changes · 16 ahead". */
-  summary?: string
-  busy?: boolean
-  pulling?: boolean
-  pullResult?: { ok: boolean; message: string }
-  /** The branch a pull brings forward. */
-  branch: string
-  onToggle: () => void
-  onPull?: () => void
-}
-
-/** The summary's first part reads as the state; the rest is detail. */
-function splitSummary(summary: string | undefined): { head: string; detail: string[] } {
-  const [head = '', ...rest] = (summary ?? '').split(' · ')
-  return { head, detail: head === 'Clean' && !rest.length ? ['up to date'] : rest }
-}
-
-function SourceControlRow({ anchorRef, open, dotColor, summary, busy, pulling, pullResult, branch, onToggle, onPull }: GitRowProps) {
-  const { head, detail } = splitSummary(summary)
-  const failed = !pulling && pullResult?.ok === false
-  const dot = failed ? C.red : dotColor
-  const strong = failed || dotColor === C.red
-  const title = failed ? 'Pull failed' : pulling ? `Pulling ${branch}`.trim() : null
-  return (
-    <div
-      className="bf-rail-row"
-      data-selected={!!open}
-      style={{
-        display: 'flex',
-        flexDirection: 'column',
-        gap: 2,
-        boxSizing: 'border-box',
-        width: '100%',
-        borderRadius: 8,
-        background: open ? C.sidebar : undefined,
-        ...(failed ? { padding: '7px 8px 7px 12px' } : { height: 34, justifyContent: 'center', padding: '0 8px 0 12px' })
-      }}
-    >
-      <div style={{ display: 'flex', alignItems: 'center', gap: 12, minHeight: 20 }}>
-        <button
-          ref={anchorRef}
-          type="button"
-          className="bf-focus"
-          onClick={onToggle}
-          title="Open Source Control"
-          aria-expanded={open}
-          style={{ ...noDrag, flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', gap: 12, padding: 0, border: 0, background: 'transparent', font: 'inherit', textAlign: 'left', cursor: 'pointer' }}
-        >
-          <span style={{ width: 8, flex: 'none', display: 'flex', justifyContent: 'center' }}>{dot && <Dot color={dot} />}</span>
-          <span className="bf-rail-name" style={{ flex: 1, minWidth: 0, fontSize: 13, lineHeight: '20px', color: strong ? C.text : C.textMuted, ...ELLIPSIS }}>
-            {title ?? (
-              <>
-                {head || 'Source Control'}
-                {detail.length > 0 && <span style={{ color: C.faint }}> · {detail.join(' · ')}</span>}
-              </>
-            )}
-          </span>
-        </button>
-        {onPull && (
-          <IconSlot
-            title={pulling ? 'Pulling current branch…' : pullResult?.message || 'Pull current branch'}
-            label={pulling ? 'Pulling current branch' : 'Pull and refresh current branch'}
-            disabled={busy}
-            onClick={onPull}
-          >
-            {pulling ? <PullSpinner /> : <PullIcon />}
-          </IconSlot>
-        )}
-      </div>
-      {failed && <span style={{ paddingLeft: 20, fontSize: 12, fontWeight: 300, lineHeight: '16px', color: C.textMuted }}>{pullResult?.message}</span>}
-    </div>
-  )
-}
-
 function AgentsRow({ memory }: { memory: ProcSnapshot }) {
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: 12, height: 34, boxSizing: 'border-box', padding: '0 8px 0 12px', borderRadius: 8 }}>
@@ -409,6 +393,83 @@ function AgentsRow({ memory }: { memory: ProcSnapshot }) {
   )
 }
 
+/** Dot colour for the remote service row. */
+export type RemoteRowStatus = 'signedIn' | 'signedOut' | 'payment' | 'unknown'
+
+const REMOTE_DOT: Record<RemoteRowStatus, string> = {
+  signedIn: C.green,
+  signedOut: C.yellow,
+  payment: C.yellow,
+  unknown: C.faint
+}
+
+const REMOTE_STATE_LABEL: Record<RemoteRowStatus, string> = {
+  signedIn: 'signed in',
+  signedOut: 'signed out',
+  payment: 'payment required',
+  unknown: 'unknown'
+}
+
+/** Map account + billing into the quiet Remote row's status. */
+export function remoteRowStatus(
+  account: { state: string } | null,
+  paymentRequired: boolean
+): RemoteRowStatus {
+  if (!account) return 'unknown'
+  if (paymentRequired) return 'payment'
+  if (account.state === 'signedIn') return 'signedIn'
+  if (account.state === 'signedOut') return 'signedOut'
+  return 'unknown'
+}
+
+/** Quiet footer row for the built-in remote service host. */
+export function RemoteRow({
+  host,
+  status,
+  onOpen
+}: {
+  host: string
+  status: RemoteRowStatus
+  onOpen?: () => void
+}) {
+  const label = `Remote · ${REMOTE_STATE_LABEL[status]}`
+  return (
+    <button
+      type="button"
+      className="bf-focus bf-rail-row"
+      title={label}
+      aria-label={label}
+      onClick={onOpen}
+      style={{
+        ...noDrag,
+        display: 'flex',
+        alignItems: 'center',
+        gap: 12,
+        boxSizing: 'border-box',
+        width: '100%',
+        height: 32,
+        margin: 0,
+        padding: '0 8px 0 12px',
+        border: 0,
+        borderTop: `1px solid ${C.hair}`,
+        borderRadius: 0,
+        background: 'transparent',
+        font: 'inherit',
+        textAlign: 'left',
+        cursor: onOpen ? 'pointer' : 'default'
+      }}
+    >
+      <span style={{ width: 8, flex: 'none', display: 'flex', justifyContent: 'center' }}>
+        <Dot color={REMOTE_DOT[status]} />
+      </span>
+      <span style={{ flex: 1, minWidth: 0, fontSize: 13, lineHeight: '20px', color: C.textMuted }}>Remote</span>
+      <span style={{ flex: 'none', maxWidth: '55%', fontFamily: MONO, fontSize: 12, lineHeight: '16px', color: C.textMuted, ...ELLIPSIS }}>
+        {host}
+      </span>
+    </button>
+  )
+}
+
 /* ---------------------------------------------------------------- the rail */
 
 interface Props {
@@ -416,10 +477,12 @@ interface Props {
   activePath: string | null
   /** Project paths with active agent or pipeline work. */
   busyPaths?: ReadonlySet<string>
-  /** Finished chats with updates the user has not opened yet. */
-  unreadPaths?: ReadonlySet<string>
+  /** Unseen replies per checkout, for finished chats the user has not opened yet. */
+  unreadCounts?: ReadonlyMap<string, number>
   onSelect: (path: string) => void
   onClose: (path: string) => void
+  /** Delete the checkout's worktree folder, then close it. Resolves with git's result. */
+  onDelete: (path: string, force: boolean) => Promise<RemoveResult>
   /** Open a repository as a project. */
   onOpenProject?: () => void
   /** Open the branch/worktree dialog for a project in this repo group. */
@@ -428,48 +491,40 @@ interface Props {
   onNewChat: (projectPath: string) => void
   collapsed: boolean
   onSetCollapsed: (collapsed: boolean) => void
-  /** Source Control trigger for the active checkout. */
-  gitAnchorRef?: React.RefObject<HTMLButtonElement>
-  showGit?: boolean
-  gitOpen?: boolean
-  gitDotColor?: string
-  /** "3 changes · 16 ahead". */
-  gitSummary?: string
-  onGitToggle?: () => void
-  gitBusy?: boolean
-  gitPulling?: boolean
-  gitPullResult?: { ok: boolean; message: string }
-  onGitPull?: () => void
+  /** Working-tree state per checkout; a branch with changes or commits to sync gets a link line. */
+  gitStates?: ReadonlyMap<string, GitRailState>
+  /** The link line was clicked: select this checkout and open the Changes tab. */
+  onOpenChanges?: (projectPath: string) => void
+  /** When set, show the quiet Remote footer row (caller gates on REMOTE_ENABLED). */
+  remote?: { host: string; status: RemoteRowStatus }
+  onOpenRemote?: () => void
 }
 
 export default function ProjectRail({
   projects,
   activePath,
   busyPaths,
-  unreadPaths,
+  unreadCounts,
   onSelect,
   onClose,
+  onDelete,
   onNewBranch,
   onNewChat,
   collapsed,
   onSetCollapsed,
-  gitAnchorRef,
-  showGit,
-  gitOpen,
-  gitDotColor,
-  gitSummary,
+  gitStates,
+  onOpenChanges,
   onOpenProject,
-  onGitToggle,
-  gitBusy,
-  gitPulling,
-  gitPullResult,
-  onGitPull
+  remote,
+  onOpenRemote
 }: Props) {
   const agentBusy = (path: string): boolean => !!busyPaths?.has(path)
-  const agentUnread = (path: string): boolean => !!unreadPaths?.has(path)
+  const unreadCount = (path: string): number => unreadCounts?.get(path) ?? 0
   const [gitByPath, setGitByPath] = useState<Record<string, GitInfo>>({})
   const [groupFolded, setGroupFolded] = useState<Record<string, boolean>>({})
   const [hover, setHover] = useState(false)
+  /** The row being closed: asks whether to keep its folder or delete it. */
+  const [closing, setClosing] = useState<{ path: string; branch: string } | null>(null)
   const memory = useProcSnapshot()
   const memoryHover = useMemoryHover()
   const memoryByPath = useMemo(
@@ -509,7 +564,7 @@ export default function ProjectRail({
 
   const groups = useMemo(() => groupOpenProjects(projects, gitByPath), [projects, gitByPath])
   const branchOf = (path: string): string => groups.flatMap((g) => g.projects).find((p) => p.project.path === path)?.branch ?? ''
-  const activeBranch = activePath ? branchOf(activePath) : ''
+  const primary = closing ? primaryWorktreePath(gitByPath[closing.path]?.worktrees ?? []) : null
 
   const toggleCollapsed = (): void => {
     setHover(false)
@@ -549,11 +604,13 @@ export default function ProjectRail({
                   active={project.path === activePath}
                   peek={peek}
                   busy={agentBusy(project.path)}
-                  unread={agentUnread(project.path)}
+                  unreadCount={unreadCount(project.path)}
                   usage={memoryByPath?.get(project.path) ?? idleUsage(project.path)}
                   memory={memory}
+                  git={gitRailLine(gitStates?.get(project.path))}
+                  onOpenChanges={() => onOpenChanges?.(project.path)}
                   onSelect={() => onSelect(project.path)}
-                  onClose={() => onClose(project.path)}
+                  onClose={() => setClosing({ path: project.path, branch })}
                   onNewChat={() => onNewChat(project.path)}
                   onOpenMemory={memoryHover.open}
                   onLeaveMemory={memoryHover.leave}
@@ -642,7 +699,7 @@ export default function ProjectRail({
               {index > 0 && <span style={{ width: 16, height: 1, flex: 'none', background: C.hair }} />}
               {group.projects.map(({ project }) => {
                 const busy = agentBusy(project.path)
-                const unread = agentUnread(project.path)
+                const unread = unreadCount(project.path) > 0
                 return (
                   <button
                     key={project.path}
@@ -660,19 +717,6 @@ export default function ProjectRail({
             </Fragment>
           ))}
         </div>
-        {showGit && onGitToggle && (
-          <button
-            type="button"
-            className="bf-focus bf-icon-btn"
-            onClick={onGitToggle}
-            title="Open Source Control"
-            aria-label="Open Source Control"
-            aria-expanded={gitOpen}
-            style={slimButton(28, !!gitOpen)}
-          >
-            {gitDotColor && <Dot color={gitDotColor} />}
-          </button>
-        )}
       </div>
       <div
         aria-hidden={slim}
@@ -688,20 +732,7 @@ export default function ProjectRail({
         {!peek && (
           <div style={{ flex: 'none', display: 'flex', flexDirection: 'column', gap: 2, ...noDrag }}>
             {memory && memory.totalFootprint > 0 && <AgentsRow memory={memory} />}
-            {showGit && onGitToggle && (
-              <SourceControlRow
-                anchorRef={gitAnchorRef}
-                open={gitOpen}
-                dotColor={gitDotColor}
-                summary={gitSummary}
-                busy={gitBusy}
-                pulling={gitPulling}
-                pullResult={gitPullResult}
-                branch={activeBranch}
-                onToggle={onGitToggle}
-                onPull={onGitPull}
-              />
-            )}
+            {remote && <RemoteRow host={remote.host} status={remote.status} onOpen={onOpenRemote} />}
           </div>
         )}
       </div>
@@ -745,6 +776,24 @@ export default function ProjectRail({
         </div>
       ) : (
         aside
+      )}
+      {closing && (
+        <CloseProjectDialog
+          branch={closing.branch}
+          path={closing.path}
+          canDelete={!!primary && trimSlashes(primary) !== trimSlashes(closing.path)}
+          busy={agentBusy(closing.path)}
+          onCancel={() => setClosing(null)}
+          onClose={() => {
+            setClosing(null)
+            onClose(closing.path)
+          }}
+          onDelete={async (force) => {
+            const res = await onDelete(closing.path, force)
+            if (res.ok) setClosing(null)
+            return res
+          }}
+        />
       )}
     </>
   )
