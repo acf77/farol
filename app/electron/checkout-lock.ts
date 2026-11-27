@@ -17,6 +17,19 @@ function canonical(p: string): string {
   }
 }
 
+/**
+ * The folder of the repository that holds `cwd`: the nearest folder above it with a `.git` entry (a folder, or
+ * the file of a linked worktree), or `cwd` itself outside any repository. A snapshot, an undo and a revert act
+ * on all of it, whichever folder inside it a chat works in, so they are guarded by this, not by `cwd`.
+ */
+export function repositoryOf(cwd: string): string {
+  const start = canonical(cwd)
+  for (let dir = start; ; dir = path.dirname(dir)) {
+    if (fs.existsSync(path.join(dir, '.git'))) return dir
+    if (path.dirname(dir) === dir) return start
+  }
+}
+
 /** True when `cwd` is `dir` or sits inside it, however either path is spelled. */
 export function insideCheckout(dir: string, cwd: string): boolean {
   return isInside(canonical(dir), canonical(cwd))

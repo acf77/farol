@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { formatBytes, type AttributedProc, type ProcSnapshot, type WorktreeUsage } from '@shared/proc'
-import { C, MONO, UI, ELLIPSIS } from '../theme'
+import { C, MONO, UI, ELLIPSIS, BARE_BUTTON } from '../theme'
 
 const api = window.farol
 
@@ -165,7 +165,7 @@ export function MemoryPopover({
     stop(usage.sessions.filter((s) => s.leftovers.some((p) => p.owned)).map((s) => api.proc.kill(s.sessionId)))
   const killOne = (p: AttributedProc): Promise<void> => stop([api.proc.kill(p.sessionId, p.pid)])
   const names = [...new Set(leftovers.map((p) => p.label))]
-  const plain = (color: string): React.CSSProperties => ({ ...textStyle, color, border: 0, background: 'transparent', padding: 0, cursor: 'pointer' })
+  const plain = (color: string): React.CSSProperties => ({ ...BARE_BUTTON, ...textStyle, color, cursor: 'pointer' })
 
   return createPortal(
     <div

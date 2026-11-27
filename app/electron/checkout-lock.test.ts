@@ -1,5 +1,8 @@
+import fs from 'fs'
+import os from 'os'
+import path from 'path'
 import { describe, expect, it } from 'vitest'
-import { awaitIdle, checkoutLocked, lockCheckout, trackWork, unlockCheckout } from './checkout-lock'
+import { awaitIdle, checkoutLocked, lockCheckout, repositoryOf, trackWork, unlockCheckout } from './checkout-lock'
 
 describe('checkout lock', () => {
   it('holds a folder for one delete and covers paths inside it', () => {
@@ -33,5 +36,28 @@ describe('checkout lock', () => {
     finish()
     await work
     expect(await awaitIdle('/mock/repo-wt', 50)).toBe(true)
+  })
+})
+
+describe('repositoryOf', () => {
+  it('names the repository for a folder inside it, a linked worktree, and a folder outside any', () => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'farol-repo-of-')))
+    try {
+      fs.mkdirSync(path.join(root, 'repo', '.git'), { recursive: true })
+      fs.mkdirSync(path.join(root, 'repo', 'a', 'deep'), { recursive: true })
+      fs.mkdirSync(path.join(root, 'repo', 'b'))
+      fs.mkdirSync(path.join(root, 'linked'))
+      fs.writeFileSync(path.join(root, 'linked', '.git'), 'gitdir: ../repo/.git/worktrees/linked\n')
+      fs.mkdirSync(path.join(root, 'plain'))
+
+      // Sibling folders of one repository are one repository; a linked worktree is its own working copy.
+      expect(repositoryOf(path.join(root, 'repo', 'a', 'deep'))).toBe(path.join(root, 'repo'))
+      expect(repositoryOf(path.join(root, 'repo', 'b'))).toBe(path.join(root, 'repo'))
+      expect(repositoryOf(path.join(root, 'repo'))).toBe(path.join(root, 'repo'))
+      expect(repositoryOf(path.join(root, 'linked'))).toBe(path.join(root, 'linked'))
+      expect(repositoryOf(path.join(root, 'plain'))).toBe(path.join(root, 'plain'))
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true })
+    }
   })
 })

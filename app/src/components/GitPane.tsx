@@ -26,8 +26,9 @@ import {
 } from '@shared/types'
 import { useGitPanel, type GitAction, type GitLogEntry, type MergedPr } from '../hooks/useGitPanel'
 import { remoteAccount } from '../remote-account'
-import { C, MONO, UI, ELLIPSIS } from '../theme'
+import { C, MONO, UI, ELLIPSIS, EYEBROW, BARE_BUTTON } from '../theme'
 import { BranchDropdown } from './controls'
+import { StatusGlyph as SharedStatusGlyph, Stroke } from './icons'
 
 interface Props extends ReturnType<typeof useGitPanel> {
   branch: string
@@ -41,14 +42,14 @@ interface Props extends ReturnType<typeof useGitPanel> {
 
 const col = (gap: number): CSSProperties => ({ display: 'flex', flexDirection: 'column', gap, width: '100%' })
 const between: CSSProperties = { display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%' }
-const caps: CSSProperties = { fontSize: 11, fontWeight: 500, letterSpacing: '0.08em', lineHeight: '16px', textTransform: 'uppercase', color: C.faint }
+const caps = EYEBROW
 const lead: CSSProperties = { fontSize: 14, fontWeight: 300, lineHeight: '22px', color: C.text }
 const ui13: CSSProperties = { fontSize: 13, lineHeight: '20px' }
 const mono12: CSSProperties = { fontFamily: MONO, fontSize: 12, lineHeight: '20px' }
 const mono11: CSSProperties = { fontFamily: MONO, fontSize: 11, lineHeight: '16px' }
 const note12: CSSProperties = { fontSize: 12, fontWeight: 300, lineHeight: '16px' }
 const rule = (index: number): CSSProperties => (index ? { borderTop: `1px solid ${C.hair}` } : {})
-const bare: CSSProperties = { padding: 0, border: 0, background: 'transparent', font: 'inherit' }
+const bare = BARE_BUTTON
 
 const AGO_UNIT: Record<string, string> = { second: 's', minute: 'm', hour: 'h', day: 'd', week: 'w', month: 'mo', year: 'y' }
 
@@ -59,10 +60,6 @@ function shortAgo(when: string): string {
 }
 
 /* ---------------------------------------------------------------- glyphs */
-
-function Stroke({ d, color, width = 1.1, join }: { d: string; color: string; width?: number; join?: boolean }) {
-  return <path d={d} fill="none" stroke={color} strokeWidth={width} strokeLinecap="round" strokeLinejoin={join ? 'round' : undefined} />
-}
 
 const svg = (size: number): CSSProperties & { width: number; height: number } => ({ width: size, height: size, display: 'block', flex: 'none' })
 
@@ -75,30 +72,10 @@ function RefreshGlyph({ spinning }: { spinning: boolean }) {
   )
 }
 
-const STATUS_PATH = {
-  passed: ['M3.5 8.5l3 3 6-7', C.green],
-  failed: ['M4.5 4.5l7 7M11.5 4.5l-7 7', C.red],
-  conflict: ['M4.5 4.5l7 7M11.5 4.5l-7 7', C.red],
-  skipped: ['M4.5 8h7', C.faint],
-  neutral: ['M4.5 8h7', C.faint]
-} as const
-
 /** 16 px status glyph used by checks and summaries. */
 function StatusGlyph({ state }: { state: PrCheckState | 'conflict' }) {
-  if (state === 'pending') {
-    return (
-      <svg viewBox="0 0 16 16" aria-hidden style={{ ...svg(16), animation: 'bfspin 0.8s linear infinite' }}>
-        <circle cx="8" cy="8" r="5" fill="none" stroke="#CFB8FF40" strokeWidth="1.25" />
-        <Stroke d="M8 3a5 5 0 0 1 5 5" color={C.accent} width={1.25} />
-      </svg>
-    )
-  }
-  const [d, color] = STATUS_PATH[state]
-  return (
-    <svg viewBox="0 0 16 16" aria-hidden style={svg(16)}>
-      <Stroke d={d} color={color} width={1.25} join />
-    </svg>
-  )
+  const status = state === 'pending' ? 'running' : state === 'passed' ? 'pass' : state === 'failed' || state === 'conflict' ? 'fail' : 'cancelled'
+  return <SharedStatusGlyph status={status} speed="0.8s" />
 }
 
 function UpDownGlyph() {

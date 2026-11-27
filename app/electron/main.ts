@@ -57,6 +57,7 @@ import {
 } from '../shared/mcp-config'
 import type { ProjectSession } from '../shared/session'
 import { pruneTrees } from './delegate-snapshot'
+import { sweepSubagentWorktrees } from './subagent-worktree'
 import { pruneCheckpoints } from './checkpoints'
 import { BRIDGE_ENV, socketPathFor, takeLines, type BridgeReply, type BridgeRequest } from '../shared/bridge'
 import { isAiProvider, normalizeEffort } from '../shared/ai'
@@ -739,11 +740,7 @@ function startManagedBridge(): void {
       )
       return { id: req.id, ok: true, op: 'approve', ...answer }
     }
-    const result = await agents.delegate(
-      req.taskId,
-      { provider: req.provider, model: req.model, task: req.task, context: req.context },
-      signal
-    )
+    const result = await agents.delegate(req.taskId, { tasks: req.tasks }, signal)
     return result.ok
       ? { id: req.id, ok: true, op: 'delegate', text: result.text, failed: result.failed }
       : { id: req.id, ok: false, message: result.message }
@@ -1311,6 +1308,7 @@ app.whenReady().then(() => {
   applyBrandIcon()
   registerIpc()
   startManagedBridge()
+  void sweepSubagentWorktrees()
   // Mirrors the OpenRouter CLI choice before anything spawns an agent.
   void loadSettings().then(rememberMemoryLimits)
   buildMenu()

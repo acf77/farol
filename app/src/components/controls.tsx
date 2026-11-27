@@ -25,10 +25,10 @@ import { CaretLeft, CheckIcon, ChevronDown, ChevronRight } from './icons'
  */
 
 /** Heights: `sm` for toolbar chrome, `md` for primary actions (DESIGN.md button-primary). */
-export type BtnSize = 'sm' | 'md'
+export type BtnSize = 'sm' | 'md' | 'settings'
 export type BtnVariant = 'primary' | 'secondary' | 'ghost' | 'danger'
 
-const HEIGHT: Record<BtnSize, number> = { sm: 26, md: 32 }
+const HEIGHT: Record<BtnSize, number> = { sm: 26, md: 32, settings: 32 }
 
 function variantStyle(v: BtnVariant, disabled?: boolean): React.CSSProperties {
   if (v === 'primary') {
@@ -50,6 +50,16 @@ function variantStyle(v: BtnVariant, disabled?: boolean): React.CSSProperties {
     return { border: 'none', background: 'transparent', color: C.red }
   }
   return { border: 'none', background: 'transparent', color: C.textSoft }
+}
+
+function settingsButtonStyle(variant: BtnVariant): React.CSSProperties {
+  const textAction = variant === 'ghost' || variant === 'danger'
+  return {
+    padding: textAction ? 0 : '0 14px', borderRadius: 16,
+    ...(variant === 'primary' ? {} : { background: 'transparent' }),
+    color: variant === 'danger' ? C.red : variant === 'primary' ? C.accentInk : textAction ? C.textMuted : C.text,
+    lineHeight: '20px', fontWeight: textAction ? 400 : 500
+  }
 }
 
 export function Button({
@@ -81,6 +91,7 @@ export function Button({
         gap: 6,
         whiteSpace: 'nowrap',
         ...variantStyle(variant, rest.disabled),
+        ...(size === 'settings' ? settingsButtonStyle(variant) : {}),
         ...style
       }}
     >
@@ -175,11 +186,20 @@ export function ConfirmButton({
  * a radio group should — the previous native <select> in the sidebar and the
  * div-based segments on the canvas disagreed about both looks and keyboard.
  */
+function settingsSegmentStyle(compact: boolean, on: boolean): React.CSSProperties {
+  return {
+    minWidth: compact ? 56 : 84, height: compact ? 24 : 28, padding: compact ? 0 : '0 12px', borderRadius: 8,
+    fontSize: compact ? 12 : 13, lineHeight: compact ? '16px' : '20px', fontWeight: 400, letterSpacing: 'normal',
+    background: on ? '#F0F0EC24' : 'transparent', color: on ? C.text : C.textMuted
+  }
+}
+
 export function SegmentedControl<T extends string>({
   options,
   value,
   onChange,
   tone = 'neutral',
+  size = 'default',
   label,
   style
 }: {
@@ -187,6 +207,7 @@ export function SegmentedControl<T extends string>({
   value: T
   onChange: (v: T) => void
   tone?: 'neutral' | 'ai'
+  size?: 'default' | 'settings' | 'settings-compact'
   label?: string
   style?: React.CSSProperties
 }) {
@@ -211,6 +232,7 @@ export function SegmentedControl<T extends string>({
         border: '1px solid #3E3E3A',
         borderRadius: 6,
         overflow: 'hidden',
+        ...(size !== 'default' ? { padding: 2, border: 'none', borderRadius: 10, background: C.hair, ...(size === 'settings-compact' ? { width: 'auto' } : {}) } : {}),
         ...style
       }}
     >
@@ -250,7 +272,8 @@ export function SegmentedControl<T extends string>({
               letterSpacing: '0.4px',
               cursor: 'pointer',
               background: on ? activeBg : 'transparent',
-              color: on ? activeFg : C.textMuted
+              color: on ? activeFg : C.textMuted,
+              ...(size !== 'default' ? settingsSegmentStyle(size === 'settings-compact', on) : {})
             }}
           >
             {o.label}
@@ -733,7 +756,8 @@ export function CliModelDropdown({
   settings,
   locked,
   onChange,
-  label
+  label,
+  size = 'default'
 }: {
   provider: AiProvider
   model?: string
@@ -741,6 +765,7 @@ export function CliModelDropdown({
   locked?: boolean
   onChange: (provider: AiProvider, model: string | undefined) => void
   label?: string
+  size?: 'default' | 'settings'
 }) {
   const anchor = useMenuAnchor()
   const listed = providerModels(provider, model, settings)
@@ -750,7 +775,7 @@ export function CliModelDropdown({
 
   return (
     <>
-      <MenuTrigger anchor={anchor} label={label}>
+      <MenuTrigger anchor={anchor} label={label} style={size === 'settings' ? { height: 32, padding: '0 12px', border: 'none', borderRadius: 10, background: C.hair, fontSize: 13, lineHeight: '20px' } : undefined}>
         {trigger}
       </MenuTrigger>
       {anchor.pos && (
@@ -863,7 +888,7 @@ export function BranchDropdown({
 }
 
 /** On/off toggle; `label` is its accessible name. */
-export function Switch({ checked, onChange, label }: { checked: boolean; onChange: (v: boolean) => void; label: string }) {
+export function Switch({ checked, onChange, label, size = 'default' }: { checked: boolean; onChange: (v: boolean) => void; label: string; size?: 'default' | 'settings' }) {
   return (
     <button
       type="button"
@@ -874,24 +899,24 @@ export function Switch({ checked, onChange, label }: { checked: boolean; onChang
       onClick={() => onChange(!checked)}
       style={{
         width: 32,
-        height: 19,
+        height: size === 'settings' ? 18 : 19,
         padding: 2,
         border: 'none',
-        borderRadius: 10,
+        borderRadius: size === 'settings' ? 9 : 10,
         flex: 'none',
         cursor: 'pointer',
         transition: 'background .15s',
-        background: checked ? C.accent : C.border
+        background: checked ? C.accent : size === 'settings' ? '#F0F0EC24' : C.border
       }}
     >
       <div
         style={{
-          width: 15,
-          height: 15,
+          width: size === 'settings' ? 14 : 15,
+          height: size === 'settings' ? 14 : 15,
           borderRadius: '50%',
-          background: checked ? C.accentInk : C.textRow,
+          background: checked ? C.accentInk : size === 'settings' ? C.textMuted : C.textRow,
           transition: 'transform .15s',
-          transform: `translateX(${checked ? 13 : 0}px)`
+          transform: `translateX(${checked ? (size === 'settings' ? 14 : 13) : 0}px)`
         }}
       />
     </button>

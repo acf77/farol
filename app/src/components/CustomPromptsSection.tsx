@@ -232,7 +232,7 @@ function PromptRow({
             </button>
           </>
         )}
-        <Switch label={prompt.name} checked={active} onChange={(on) => !busy && onToggle(on)} />
+        <Switch size="settings" label={prompt.name} checked={active} onChange={(on) => !busy && onToggle(on)} />
       </div>
     </div>
   )

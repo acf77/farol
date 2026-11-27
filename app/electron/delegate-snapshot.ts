@@ -15,15 +15,37 @@ import { execFile } from 'child_process'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
+import { killPidTree } from './kill'
 
-export function git(cwd: string, args: string[], env?: Record<string, string>): Promise<string> {
+const GIT_TIMEOUT_MS = 30_000
+
+/** Bound every snapshot Git command and stop its process group, including filters, on cancellation or timeout. */
+export function git(cwd: string, args: string[], env?: Record<string, string>, signal?: AbortSignal): Promise<string> {
   return new Promise((resolve, reject) => {
-    execFile(
+    if (signal?.aborted) return reject(new Error('Git operation stopped.'))
+    let stopped: string | undefined
+    const child = execFile(
       'git',
-      args,
-      { cwd, maxBuffer: 16 * 1024 * 1024, env: env ? { ...process.env, ...env } : process.env },
-      (error, stdout, stderr) => (error ? reject(new Error(stderr.trim() || error.message)) : resolve(stdout))
+      ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', ...args],
+      { cwd, detached: process.platform !== 'win32', maxBuffer: 16 * 1024 * 1024, env: env ? { ...process.env, ...env } : process.env },
+      (error, stdout, stderr) => {
+        clearTimeout(timer)
+        signal?.removeEventListener('abort', abort)
+        if (error && child.pid) killPidTree(child.pid)
+        if (stopped) reject(new Error(stopped))
+        else if (error) reject(new Error(stderr.trim() || error.message))
+        else resolve(stdout)
+      }
     )
+    const stop = (reason: string): void => {
+      stopped ??= reason
+      if (child.pid) killPidTree(child.pid)
+      else child.kill('SIGKILL')
+    }
+    const abort = (): void => stop('Git operation stopped.')
+    const timer = setTimeout(() => stop('Git operation timed out.'), GIT_TIMEOUT_MS)
+    signal?.addEventListener('abort', abort, { once: true })
+    if (signal?.aborted) abort()
   })
 }
 
@@ -34,8 +56,8 @@ export interface Capture {
 }
 
 /** Modified and untracked files larger than `maxBytes`, as paths relative to `root`. */
-async function oversized(root: string, maxBytes: number): Promise<string[]> {
-  const listed = await git(root, ['ls-files', '-z', '--modified', '--others', '--exclude-standard'])
+async function oversized(root: string, maxBytes: number, signal?: AbortSignal): Promise<string[]> {
+  const listed = await git(root, ['ls-files', '-z', '--modified', '--others', '--exclude-standard'], undefined, signal)
   const big: string[] = []
   for (const file of new Set(listed.split('\0').filter(Boolean))) {
     try {
@@ -52,35 +74,49 @@ async function oversized(root: string, maxBytes: number): Promise<string[]> {
  * Undefined outside a git checkout. Starting the throwaway index from a copy
  * of the real one means `git add -A` only rehashes files that changed.
  */
-export async function captureLimited(cwd: string, maxBytes?: number): Promise<Capture | undefined> {
+export async function captureLimited(cwd: string, maxBytes?: number, untrusted = false, signal?: AbortSignal): Promise<Capture | undefined> {
   let root: string
   let realIndex: string
   try {
-    root = (await git(cwd, ['rev-parse', '--show-toplevel'])).trim()
-    realIndex = path.resolve(root, (await git(root, ['rev-parse', '--git-path', 'index'])).trim())
+    root = (await git(cwd, ['rev-parse', '--show-toplevel'], undefined, signal)).trim()
+    realIndex = path.resolve(root, (await git(root, ['rev-parse', '--git-path', 'index'], undefined, signal)).trim())
   } catch {
     return undefined
   }
-  const skipped = maxBytes === undefined ? [] : await oversized(root, maxBytes)
+  const skipped = maxBytes === undefined ? [] : await oversized(root, maxBytes, signal)
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'farol-snap-'))
   const index = path.join(dir, 'index')
   try {
     if (fs.existsSync(realIndex)) fs.copyFileSync(realIndex, index)
-    const env = { GIT_INDEX_FILE: index }
+    const env: Record<string, string> = { GIT_INDEX_FILE: index }
+    if (untrusted) {
+      const names = await git(root, ['config', '--null', '--list', '--name-only'], undefined, signal)
+      const filters = new Set(names.split('\0').map((name) => /^filter\.(.+)\.(?:clean|process|required)$/i.exec(name)?.[1]).filter((name): name is string => !!name))
+      const options = [...filters].flatMap((name) => [
+        [`filter.${name}.clean`, ''],
+        [`filter.${name}.process`, ''],
+        [`filter.${name}.required`, 'false']
+      ])
+      env.GIT_CONFIG_COUNT = String(options.length)
+      options.forEach(([key, value], i) => {
+        env[`GIT_CONFIG_KEY_${i}`] = key
+        env[`GIT_CONFIG_VALUE_${i}`] = value
+      })
+    }
     if (skipped.length) {
       const specs = path.join(dir, 'pathspecs')
       fs.writeFileSync(specs, ['.', ...skipped.map((file) => `:(exclude,literal)${file}`)].join('\0'))
-      await git(root, ['add', '-A', '--pathspec-from-file', specs, '--pathspec-file-nul'], env)
-    } else await git(root, ['add', '-A', '--', '.'], env)
-    return { tree: (await git(root, ['write-tree'], env)).trim(), skipped }
+      await git(root, ['add', '-A', '--pathspec-from-file', specs, '--pathspec-file-nul'], env, signal)
+    } else await git(root, ['add', '-A', '--', '.'], env, signal)
+    return { tree: (await git(root, ['write-tree'], env, signal)).trim(), skipped }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }
 }
 
 /** The working copy of `cwd`'s checkout as a tree id, or undefined outside a git checkout. */
-export async function captureTree(cwd: string): Promise<string | undefined> {
-  return (await captureLimited(cwd))?.tree
+export async function captureTree(cwd: string, untrusted = false, signal?: AbortSignal): Promise<string | undefined> {
+  return (await captureLimited(cwd, undefined, untrusted, signal))?.tree
 }
 
 /** Where `HEAD`'s branch left `base`: the commit a branch diff starts from. Rejects when `base` is unknown. */
@@ -91,13 +127,19 @@ export async function mergeBase(cwd: string, base: string): Promise<string> {
 /** The paths that differ between two snapshots, relative to the checkout root. */
 export async function changedPaths(cwd: string, before: string, after: string): Promise<string[]> {
   if (before === after) return []
-  return (await git(cwd, ['diff', '--name-only', '--no-renames', '-z', before, after])).split('\0').filter(Boolean)
+  return (await git(cwd, ['diff', '--name-only', '--no-renames', '--no-ext-diff', '--no-textconv', '-z', before, after])).split('\0').filter(Boolean)
 }
 
 /** `git diff --stat` between two snapshots; empty when nothing changed. */
-export async function treeDiffStat(cwd: string, before: string, after: string): Promise<string> {
+export async function treeDiffStat(cwd: string, before: string, after: string, signal?: AbortSignal): Promise<string> {
   if (before === after) return ''
-  return (await git(cwd, ['diff', '--stat', '--no-color', before, after])).trimEnd()
+  return (await git(cwd, ['diff', '--stat', '--no-color', '--no-ext-diff', '--no-textconv', before, after], undefined, signal)).trimEnd()
+}
+
+/** The patch between two snapshots, cut at `max` characters. */
+export async function treeDiff(cwd: string, before: string, after: string, max = 20_000): Promise<string> {
+  const patch = (await git(cwd, ['diff', '--no-color', '--no-ext-diff', '--no-textconv', before, after])).trimEnd()
+  return patch.length > max ? `${patch.slice(0, max)}\n[cut here: the diff is longer]` : patch
 }
 
 const REF_ROOT = 'refs/farol/delegate'
@@ -121,12 +163,13 @@ export async function releaseTrees(cwd: string, taskId: string): Promise<void> {
 }
 
 /** Apply the change from `from` to `to` onto the working copy only; never the index. */
-export async function applyChange(cwd: string, from: string, to: string, check: boolean): Promise<void> {
+export async function applyChange(cwd: string, from: string, to: string, check: boolean, stopped?: () => boolean): Promise<void> {
   const root = (await git(cwd, ['rev-parse', '--show-toplevel'])).trim()
   const patch = await git(root, ['diff', '--binary', '--no-color', '--no-ext-diff', from, to])
   if (!patch) return
+  if (stopped?.()) throw new Error('Stopped')
   await new Promise<void>((resolve, reject) => {
-    const proc = execFile('git', ['apply', ...(check ? ['--check'] : []), '-'], { cwd: root }, (error, _out, stderr) =>
+    const proc = execFile('git', ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', 'apply', ...(check ? ['--check'] : []), '-'], { cwd: root, timeout: GIT_TIMEOUT_MS, killSignal: 'SIGKILL' }, (error, _out, stderr) =>
       error ? reject(new Error(stderr.trim() || error.message)) : resolve()
     )
     proc.stdin?.end(patch)

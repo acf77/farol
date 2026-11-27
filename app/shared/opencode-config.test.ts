@@ -12,6 +12,14 @@ describe('opencode run config', () => {
     expect(opencodeRunConfig('build', false)).toBeUndefined()
   })
 
+  it('denies the shell in every mode for a subagent, which has none', () => {
+    expect(opencodeRunConfig('build', false, false, true)).toEqual({ permission: { bash: 'deny' } })
+    expect(opencodeRunConfig('plan', false, false, true)).toEqual({
+      agent: { plan: { permission: { bash: 'deny' } } },
+      permission: { bash: 'deny' }
+    })
+  })
+
   it('lets MCP calls wait as long as a delegate runs when Farol’s server rides along', () => {
     expect(opencodeRunConfig('build', false, true)).toEqual({ experimental: { mcp_timeout: 86_400_000 } })
     expect(opencodeRunConfig('plan', true, true)).toEqual({

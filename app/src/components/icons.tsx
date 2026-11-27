@@ -1,4 +1,5 @@
-import type { CSSProperties } from 'react'
+import type { CSSProperties, ReactNode, SVGProps } from 'react'
+import { C } from '../theme'
 import {
   ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Blocks, Check, ChevronDown as LucideChevronDown,
   ChevronLeft as LucideChevronLeft, ChevronRight as LucideChevronRight, ChevronsUpDown, ChevronUp as LucideChevronUp, Circle, CircleSlash2, Clipboard,
@@ -8,6 +9,14 @@ import {
 } from 'lucide-react'
 
 interface IconProps { size?: number; color?: string; strokeWidth?: number; style?: CSSProperties }
+
+export function Glyph({ children, block = true, ...props }: SVGProps<SVGSVGElement> & { children: ReactNode; block?: boolean }) {
+  return <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden style={block ? { display: 'block', flex: 'none' } : undefined} {...props}>{children}</svg>
+}
+
+export function Stroke({ d, color, width = 1.1, cap = true, join }: { d: string; color: string; width?: number; cap?: boolean; join?: boolean }) {
+  return <path d={d} fill="none" stroke={color} strokeWidth={width} strokeLinecap={cap ? 'round' : undefined} strokeLinejoin={join ? 'round' : undefined} />
+}
 
 export {
   ChevronsUpDown,
@@ -23,6 +32,17 @@ export {
 
 export function Spinner({ size = 13, color = '#E0D0FF', style }: IconProps) {
   return <LoaderCircle size={size} color={color} style={{ animation: 'bfspin 1.1s linear infinite', ...style }} />
+}
+
+export function StatusGlyph({ status, speed = '1.1s' }: { status: 'pass' | 'fail' | 'cancelled' | 'idle' | 'running'; speed?: string }) {
+  const mark = status === 'pass' ? ['M3.5 8.5l3 3 6-7', C.green] : status === 'fail' ? ['M4.5 4.5l7 7M11.5 4.5l-7 7', C.red] : ['M4.5 8h7', C.faint]
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden style={{ display: 'block', flex: 'none', ...(status === 'running' ? { animation: `bfspin ${speed} linear infinite` } : {}) }}>
+      {(status === 'idle' || status === 'running') && <circle cx="8" cy="8" r="5" fill="none" stroke={status === 'running' ? '#CFB8FF40' : C.faint} strokeWidth="1.25" />}
+      {status === 'running' ? <path d="M8 3a5 5 0 0 1 5 5" fill="none" stroke={C.accent} strokeWidth="1.25" strokeLinecap="round" /> :
+        status !== 'idle' && <path d={mark[0]} fill="none" stroke={mark[1]} strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round" />}
+    </svg>
+  )
 }
 
 export function SendIcon({ size = 15, color, strokeWidth, style }: IconProps) {

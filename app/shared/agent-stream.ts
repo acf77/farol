@@ -76,7 +76,9 @@ const DETAIL_KEYS = [
   'url',
   'query',
   'description',
-  'prompt'
+  'prompt',
+  'title',
+  'task'
 ]
 
 function isRecord(value: unknown): value is Record<string, unknown> {

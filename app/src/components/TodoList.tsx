@@ -8,9 +8,9 @@ import {
   todoProgress,
   type Todo
 } from '@shared/todos'
-import { C } from '../theme'
+import { C, BARE_BUTTON } from '../theme'
 import { Button, ConfirmButton } from './controls'
-import { CancelIcon, Spinner } from './icons'
+import { CancelIcon, Spinner, StatusGlyph } from './icons'
 
 const STATUS_LABELS = {
   pending: 'Pending',
@@ -29,29 +29,12 @@ const fieldStyle: React.CSSProperties = {
   minWidth: 0
 }
 
-function StatusGlyph({ status }: { status: Todo['status'] }) {
-  if (status === 'in_progress') return <Spinner size={16} color={C.accent} />
-  const mark =
-    status === 'completed' ? { d: 'M3.5 8.5l3 3 6-7', stroke: C.green } : status === 'cancelled' ? { d: 'M4.5 8h7', stroke: C.faint } : null
-  return (
-    <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden style={{ display: 'block' }}>
-      {mark ? (
-        <path d={mark.d} fill="none" stroke={mark.stroke} strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round" />
-      ) : (
-        <circle cx="8" cy="8" r="5" fill="none" stroke={C.faint} strokeWidth="1.25" />
-      )}
-    </svg>
-  )
-}
-
 /** Quiet text action: muted at rest, lit on hover through `bf-chat-text-btn`. */
 const textAction: React.CSSProperties = {
+  ...BARE_BUTTON,
   flex: 'none',
   padding: '0 4px',
-  border: 'none',
-  background: 'transparent',
   color: C.textMuted,
-  font: 'inherit',
   fontSize: 13,
   lineHeight: '20px',
   cursor: 'pointer'
@@ -265,7 +248,7 @@ export function TodoDockView({
                 return (
                   <li key={index} className="bf-todo-row" data-status={todo.status}>
                     <span aria-hidden="true" className="bf-todo-status">
-                      <StatusGlyph status={todo.status} />
+                      {todo.status === 'in_progress' ? <Spinner size={16} color={C.accent} /> : <StatusGlyph status={todo.status === 'completed' ? 'pass' : todo.status === 'cancelled' ? 'cancelled' : 'idle'} />}
                     </span>
                     <div style={{ flex: 1, minWidth: 0 }}>
                       <div

@@ -75,16 +75,7 @@ export function Turn({
     return <ApprovalCard card={m.approval} {...(onApprove ? { onDecide: (d) => onApprove(requestId, d) } : {})} />
   }
   if (m.tool) return <ToolCard tool={m.tool} tight={!!messages[i - 1]?.tool} />
-  if (m.delegate) {
-    const { delegateId } = m.delegate
-    return (
-      <DelegateCard
-        card={m.delegate}
-        busy={isBusy}
-        {...(onUndoDelegate ? { onUndo: (restore: boolean) => onUndoDelegate(delegateId, restore) } : {})}
-      />
-    )
-  }
+  if (m.delegate) return <DelegateTurn card={m.delegate} i={i} messages={messages} busy={isBusy} onUndo={onUndoDelegate} />
 
   const pc = m.pipeline
   if (quiet(m)) return null
@@ -118,6 +109,35 @@ export function Turn({
 
       {canExecutePlan && <ExecutePlanButton onExecute={() => onExecutePlan(i)} />}
       {showFooter && <AssistantFooter text={m.text} provider={provider} model={model} onNewChat={onNewChat} />}
+    </div>
+  )
+}
+
+/** A subagent's card. The runs of one `delegate_many` call sit together under one label. */
+function DelegateTurn({
+  card,
+  i,
+  messages,
+  busy,
+  onUndo
+}: {
+  card: NonNullable<AgentMessage['delegate']>
+  i: number
+  messages: AgentMessage[]
+  busy: boolean
+  onUndo?: ((delegateId: string, restore: boolean) => Promise<UndoResult>) | undefined
+}) {
+  const { delegateId, batchId } = card
+  const row = (
+    <DelegateCard card={card} busy={busy} {...(onUndo ? { onUndo: (restore: boolean) => onUndo(delegateId, restore) } : {})} />
+  )
+  if (batchId === undefined) return row
+  const first = messages[i - 1]?.delegate?.batchId !== batchId
+  const count = messages.filter((x) => x.delegate?.batchId === batchId).length
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: first ? 0 : -16 }}>
+      {first && <span style={{ fontSize: 12, color: C.faint }}>{count} subagents at the same time</span>}
+      {row}
     </div>
   )
 }

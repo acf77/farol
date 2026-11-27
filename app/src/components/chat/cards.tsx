@@ -2,7 +2,7 @@ import { useState } from 'react'
 import type { AiProvider } from '@shared/types'
 import { AI_LABELS, aiModelLabel, aiSelectionLabel } from '@shared/ai'
 import type { AgentMessage, AgentPipelineStep } from '../../types'
-import { C, MONO, ELLIPSIS } from '../../theme'
+import { C, MONO, ELLIPSIS, BARE_BUTTON } from '../../theme'
 import { stripControlMarkers } from '../../markdown'
 import { FEEDBACK_NUDGE_KEY, createNudgeSlot, nudgeDone } from '../../feedback-nudge'
 import { canUndoPipeline, filesChangedLabel } from '../../pipeline-chat'
@@ -12,6 +12,7 @@ import { TraceCollapsible, TraceLine } from './trace'
 import {
   ChevronRight,
   Spinner,
+  StatusGlyph,
   StatusMark,
   ToolIcon
 } from '../icons'
@@ -256,6 +257,12 @@ export function DelegateCard({
         <span style={{ color: card.state === 'error' ? C.red : undefined }}>{DELEGATE_VERB[card.state]}</span>{' '}
         <b style={{ color: C.text, fontWeight: 600 }}>{AI_LABELS[card.provider]}</b> using{' '}
         <span style={{ color: C.textRow }}>{aiModelLabel(card.provider, card.model) ?? 'Default'}</span>
+        {card.title && (
+          <>
+            {' '}
+            for <span style={{ color: C.textRow }}>{card.title}</span>
+          </>
+        )}
         {tail && ` – ${tail}`}
       </span>
       {card.state !== 'running' && card.diffStat && (
@@ -319,13 +326,7 @@ function UndoAction({ busy, onUndo }: { busy: boolean; onUndo: (restore: boolean
 
 /** The 16px status glyphs Paper draws with a 1.25 stroke: check (passed), cross (failed), dash (cancelled). */
 function PipelineStatusMark({ status }: { status: 'passed' | 'failed' | 'cancelled' | 'running' }) {
-  const d = status === 'passed' ? 'M3.5 8.5l3 3 6-7' : status === 'failed' ? 'M4.5 4.5l7 7M11.5 4.5l-7 7' : 'M4.5 8h7'
-  const stroke = status === 'passed' ? C.green : status === 'failed' ? C.red : C.faint
-  return (
-    <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden style={{ display: 'block' }}>
-      <path d={d} fill="none" stroke={stroke} strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
-  )
+  return <StatusGlyph status={status === 'passed' ? 'pass' : status === 'failed' ? 'fail' : 'cancelled'} />
 }
 
 /** `38s`, `1m 49s`: whole seconds, since a step table is read at a glance. */
@@ -385,7 +386,7 @@ function PipelineStepTable({ steps }: { steps: AgentPipelineStep[] }) {
 }
 
 const textActionStyle: React.CSSProperties = {
-  flex: 'none', fontSize: 13, lineHeight: '20px', color: C.textMuted, padding: 0, border: 'none', background: 'transparent', fontFamily: 'inherit', cursor: 'pointer'
+  ...BARE_BUTTON, flex: 'none', fontSize: 13, lineHeight: '20px', color: C.textMuted, fontFamily: 'inherit', cursor: 'pointer'
 }
 
 /** Undo for the turn a run validated: one quiet text button that says, in place, why it could not. */

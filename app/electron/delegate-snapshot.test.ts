@@ -22,6 +22,15 @@ beforeEach(() => {
 afterEach(() => fs.rmSync(repo, { recursive: true, force: true }))
 
 describe('captureTree', () => {
+  it('does not execute Git filters or fsmonitor for an untrusted copy', async () => {
+    const marker = path.join(repo, 'executed.txt')
+    git('config', 'filter.evil.clean', `touch ${marker}`)
+    git('config', 'core.fsmonitor', `touch ${marker}`)
+    fs.writeFileSync(path.join(repo, '.gitattributes'), 'a.txt filter=evil\n')
+    fs.writeFileSync(path.join(repo, 'a.txt'), 'changed\n')
+    expect(await captureTree(repo, true)).toBeTruthy()
+    expect(fs.existsSync(marker)).toBe(false)
+  })
   it('sees edits and untracked files but not ignored ones, leaving the real index alone', async () => {
     const before = await captureTree(repo)
     fs.writeFileSync(path.join(repo, 'a.txt'), 'two\n')

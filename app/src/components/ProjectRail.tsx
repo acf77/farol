@@ -3,11 +3,12 @@ import type { GitInfo, Project } from '@shared/types'
 import { groupOpenProjects, trimSlashes } from '@shared/project-groups'
 import { primaryWorktreePath } from '@shared/worktree'
 import { usageByRow, type ProcSnapshot, type WorktreeUsage } from '@shared/proc'
-import { C, MONO, UI, ELLIPSIS } from '../theme'
+import { C, MONO, UI, ELLIPSIS, EYEBROW } from '../theme'
 import { gitRailLine, type GitRailState } from '../git-rail'
 import { CHROME_ROW } from './side-panel'
 import CloseProjectDialog, { type RemoveResult } from './CloseProjectDialog'
 import { MemoryChip, MemoryPopover, memoryFigure, useMemoryHover, useProcSnapshot } from './AgentMemory'
+import { Glyph, Stroke } from './icons'
 
 const api = window.farol
 
@@ -38,18 +39,6 @@ const noDrag = { WebkitAppRegion: 'no-drag' } as CSSProperties
 
 /* ---------------------------------------------------------------- glyphs (14 × 14, Paper paths) */
 
-function Glyph({ children }: { children: ReactNode }) {
-  return (
-    <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden style={{ display: 'block', flex: 'none' }}>
-      {children}
-    </svg>
-  )
-}
-
-function Stroke({ d, color, cap, join }: { d: string; color: string; cap?: boolean; join?: boolean }) {
-  return <path d={d} fill="none" stroke={color} strokeWidth="1.1" strokeLinecap={cap ? 'round' : undefined} strokeLinejoin={join ? 'round' : undefined} />
-}
-
 const PlusIcon = ({ color }: { color: string }) => (
   <Glyph><Stroke d="M7 3v8M3 7h8" color={color} cap /></Glyph>
 )
@@ -59,7 +48,7 @@ const CloseIcon = ({ color }: { color: string }) => (
 const EditIcon = ({ color }: { color: string }) => (
   <Glyph>
     <Stroke d="M6.5 2.5H3.5a1 1 0 0 0-1 1v7a1 1 0 0 0 1 1h7a1 1 0 0 0 1-1v-3" color={color} cap />
-    <Stroke d="M10.2 2.2l1.6 1.6L7.5 8.1l-2 .4.4-2 4.3-4.3z" color={color} join />
+    <Stroke d="M10.2 2.2l1.6 1.6L7.5 8.1l-2 .4.4-2 4.3-4.3z" color={color} cap={false} join />
   </Glyph>
 )
 const ChevronIcon = ({ color }: { color: string }) => (
@@ -68,7 +57,7 @@ const ChevronIcon = ({ color }: { color: string }) => (
 const ToggleIcon = ({ color }: { color: string }) => (
   <Glyph>
     <rect x="2" y="2.5" width="10" height="9" rx="1.5" fill="none" stroke={color} strokeWidth="1.1" />
-    <Stroke d="M5.5 2.5v9" color={color} />
+    <Stroke d="M5.5 2.5v9" color={color} cap={false} />
   </Glyph>
 )
 /** A 20 × 20 hit area that holds one 14 px glyph. */
@@ -119,15 +108,7 @@ function Dot({ color, pulse }: { color: string; pulse?: boolean }) {
   )
 }
 
-const labelStyle: CSSProperties = {
-  fontFamily: UI,
-  fontSize: 11,
-  fontWeight: 500,
-  letterSpacing: '0.08em',
-  lineHeight: '16px',
-  textTransform: 'uppercase',
-  color: C.faint
-}
+const labelStyle: CSSProperties = { ...EYEBROW, fontFamily: UI }
 
 function activityTip(display: string, busy: boolean, unread: boolean): string {
   if (busy) return `${display}: work in progress`

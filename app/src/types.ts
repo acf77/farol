@@ -96,9 +96,12 @@ export interface AgentApprovalCard {
   decision?: ApprovalDecision
 }
 
-/** A subagent run from the agent's `delegate` call, with what it is doing folded in. */
+/** A subagent run from the agent's `delegate` or `delegate_many` call, with what it is doing folded in. */
 export interface AgentDelegateCard {
   delegateId: string
+  /** Shared by the runs of one `delegate_many` call, which are shown together. */
+  batchId?: string
+  title?: string
   provider: AiProvider
   model?: string
   task: string

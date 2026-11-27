@@ -355,6 +355,17 @@ export const AGENT_LIVE: ReadonlySet<string> = new Set(['working', 'validating',
 /** How the developer answered an approval request; `expired` when nobody can answer any more. */
 export type ApprovalDecision = 'once' | 'chat' | 'deny' | 'expired'
 
+/** One piece of work for a subagent, as the agent's `delegate` or `delegate_many` call states it. */
+export interface DelegateTask {
+  /** A short label for the card; the first line of `task` when absent. */
+  title?: string
+  /** The coding CLI that runs it; Claude when absent. */
+  provider?: string
+  task: string
+  model?: string
+  context?: string
+}
+
 export interface AgentTaskRequest {
   id: string
   prompt: string
@@ -477,14 +488,17 @@ export type AgentTaskEvent =
       decision?: ApprovalDecision
     }
   /**
-   * A subagent run the agent asked for with `delegate`; repeats when it ends.
-   * `parentToolId` is the agent's own `delegate` tool call, when its stream named one.
+   * A subagent run the agent asked for with `delegate` or `delegate_many`; repeats when it ends.
+   * `parentToolId` is the agent's own tool call, when its stream named one. `batchId` is shared by
+   * the runs of one `delegate_many` call, whose cards belong together.
    */
   | {
       kind: 'delegate'
       taskId: string
       delegateId: string
       parentToolId?: string
+      batchId?: string
+      title?: string
       provider: AiProvider
       model?: string
       task: string

@@ -30,6 +30,12 @@ export const C = {
   yellowDim: 'oklch(0.48 0.1 85)'
 } as const
 
+export const EYEBROW: React.CSSProperties = {
+  fontSize: 11, fontWeight: 500, letterSpacing: '0.08em', lineHeight: '16px', textTransform: 'uppercase', color: C.faint
+}
+
+export const BARE_BUTTON: React.CSSProperties = { padding: 0, border: 0, background: 'transparent', font: 'inherit' }
+
 /** Colours for Farol's own run-log lines (DESIGN.md § Run Log). */
 export const LINE = {
   def: '#F0F0EC',

@@ -6,7 +6,7 @@ import { openCodeModel } from './openrouter'
 import {
   APPROVE_TOOL,
   claudeMcpConfig,
-  DELEGATE_TOOL,
+  DELEGATE_TOOLS,
   GIT_MCP_TOOLS,
   PIPELINE_MCP_TOOLS,
   type McpServerEntry
@@ -451,7 +451,7 @@ function managedClaudeCommand(
         '--disallowedTools',
         [...PIPELINE_MCP_TOOLS, ...GIT_MCP_TOOLS, ...PROTECTED_WRITE_DENY].join(','),
         '--allowedTools',
-        ask ? DELEGATE_TOOL : `${tools},${DELEGATE_TOOL}`,
+        ask ? DELEGATE_TOOLS.join(',') : `${tools},${DELEGATE_TOOLS.join(',')}`,
         ...(ask ? ['--permission-prompt-tool', APPROVE_TOOL] : []),
         // `--tools` takes a list: a single-valued flag must follow it, or it would swallow the prompt.
         '--tools',
@@ -514,23 +514,20 @@ export function managedToolRefusal(name: string, input: unknown, mode?: AgentMod
   return undefined
 }
 
-/** Every launch, including resume and delegates, applies the same execution barrier. */
-export function managedAiCommand(
-  provider: AiProvider,
-  prompt: string,
-  model?: string,
-  opts?: {
-    mode?: AgentMode
-    tools?: string[]
-    resume?: string
-    /** Farol's only MCP server for this run. */
-    mcp?: McpServerEntry
-    /** Ask the developer before tool calls instead of approving them all (Claude, Build, with `mcp`). */
-    askApproval?: boolean
-    /** Thinking level for the supported managed CLI. */
-    effort?: AgentEffort
-  }
-): AiCommand {
+export interface ManagedAiOptions {
+  mode?: AgentMode
+  tools?: string[]
+  resume?: string
+  /** Farol's only MCP server for this run. */
+  mcp?: McpServerEntry
+  /** Ask the developer before tool calls instead of approving them all (Claude, Build, with `mcp`). */
+  askApproval?: boolean
+  /** Thinking level for the supported managed CLI. */
+  effort?: AgentEffort
+}
+
+/** Every launch of the chat's own agent, including resume and fallbacks, applies the same execution barrier. */
+export function managedAiCommand(provider: AiProvider, prompt: string, model?: string, opts?: ManagedAiOptions): AiCommand {
   const refusal = managedGitRefusal(provider)
   if (refusal) throw new Error(refusal)
   const { resume: resumeId, mode, tools: requested, mcp, askApproval, effort } = opts ?? {}
@@ -538,6 +535,147 @@ export function managedAiCommand(
   const ceiling = managedClaudeTools(plan ? ['web'] : ['edit', 'web'])
   const tools = requested === undefined ? ceiling : ceiling.filter((tool) => requested.includes(tool))
   return managedClaudeCommand(prompt, model, plan, tools.join(','), resumeId?.trim() || undefined, mcp, askApproval, effort)
+}
+
+/** OMP and Pi take a tool list, so a subagent gets files and search but no shell, code or browser. */
+const OMP_SUBAGENT_TOOLS = `${OMP_READONLY_TOOLS},edit,write,notebook`
+const PI_SUBAGENT_TOOLS = `${PI_READONLY_TOOLS},edit,write`
+
+function subagentCodex(prompt: string, model: string | undefined, plan: boolean): AiCommand {
+  return {
+    bins: ['codex'],
+    // `workspace-write` confines a shell command to the subagent's folder, with no network; Plan's `read-only`
+    // writes nowhere. Both temp folders are left out of what it may write, because the private copies of the
+    // other subagents are in one (checked with a live Codex: without this, it can write into a sibling copy).
+    // `approval_policy=never` keeps a headless run from waiting.
+    args: withModel(
+      [
+        'exec',
+        '--json',
+        '-c',
+        'approval_policy=never',
+        ...(plan ? [] : ['-c', 'sandbox_workspace_write.exclude_slash_tmp=true', '-c', 'sandbox_workspace_write.exclude_tmpdir_env_var=true']),
+        '--sandbox',
+        plan ? 'read-only' : 'workspace-write',
+        prompt
+      ],
+      model
+    ),
+    hint: 'Install the Codex CLI (npm i -g @openai/codex) to run Codex subagents.',
+    stream: 'ndjson'
+  }
+}
+
+function subagentCursor(prompt: string, model: string | undefined, plan: boolean): AiCommand {
+  return {
+    bins: ['agent', 'cursor-agent'],
+    // `--force` approves every call. Build runs under Farol's confinement, so Cursor's own sandbox is turned
+    // off: one sandbox cannot start inside another. `plan` is Cursor's own read-only mode.
+    args: withModel(
+      ['-p', '--force', ...(plan ? ['--mode=plan'] : ['--sandbox', 'disabled']), '--output-format', 'stream-json', prompt],
+      model
+    ),
+    hint: 'Install the Cursor CLI (https://cursor.com/docs/cli) to run Cursor subagents.',
+    stream: 'ndjson'
+  }
+}
+
+function subagentOpencode(prompt: string, model: string | undefined, plan: boolean): AiCommand {
+  return {
+    bins: ['opencode'],
+    args: withModel(
+      ['run', '--format', 'json', '--auto', ...(plan ? ['--agent', 'plan'] : []), prompt],
+      model
+    ),
+    hint: 'Install OpenCode (https://opencode.ai) to run OpenCode subagents.',
+    stream: 'ndjson',
+    // `--auto` approves whatever is not explicitly denied, so the run denies the shell.
+    opencodeConfig: opencodeRunConfig(plan ? 'plan' : 'build', false, false, true)
+  }
+}
+
+function subagentOmp(prompt: string, model: string | undefined, plan: boolean): AiCommand {
+  return {
+    bins: ['omp'],
+    args: withModel(
+      ['--mode', 'json', '--auto-approve', '--tools', plan ? OMP_READONLY_TOOLS : OMP_SUBAGENT_TOOLS, prompt],
+      model
+    ),
+    hint: 'Install oh-my-pi (npm i -g @oh-my-pi/pi-coding-agent) to run OMP subagents.',
+    stream: 'ndjson'
+  }
+}
+
+function subagentPi(prompt: string, model: string | undefined, plan: boolean): AiCommand {
+  return {
+    bins: ['pi'],
+    args: withModel(['--mode', 'json', '--tools', plan ? PI_READONLY_TOOLS : PI_SUBAGENT_TOOLS, prompt], model),
+    hint: PI_HINT,
+    stream: 'ndjson'
+  }
+}
+
+function subagentAntigravity(prompt: string, model: string | undefined, plan: boolean): AiCommand {
+  const id = normalizeModel(model)
+  return {
+    bins: ['agy'],
+    // stdin is ignored, so Build approves every call, under Farol's confinement; Plan is read-only.
+    args: [
+      '--output-format',
+      'stream-json',
+      '--print-timeout',
+      ANTIGRAVITY_TIMEOUT,
+      ...(plan ? ['--mode', 'plan'] : ['--dangerously-skip-permissions']),
+      ...(id ? ['--model', id] : []),
+      '-p',
+      prompt
+    ],
+    hint: ANTIGRAVITY_HINT,
+    stream: 'ndjson'
+  }
+}
+
+/**
+ * Whether a subagent that writes on this CLI runs under Farol's own confinement (`subagent-sandbox.ts`).
+ * Claude has its restricted mode and Codex its own sandbox; every other CLI has neither, or none Farol can
+ * check, so its writes are limited by Farol, whatever tools it offers.
+ */
+export function needsFarolSandbox(provider: AiProvider, via?: OpenRouterAgent): boolean {
+  const cli = cliFor(provider, via)
+  return cli !== 'claude' && cli !== 'codex'
+}
+
+/**
+ * Argv for a subagent, on any CLI. Claude keeps managed Chat's restricted mode and Codex runs in its own
+ * sandbox. Every other CLI is confined by Farol (see `needsFarolSandbox`), and also loses what it can: OMP and
+ * Pi get a tool list with no shell, OpenCode a rule denying the shell. All of them work in a private copy of
+ * the project (the controller sees to that). Plan is each CLI's own read-only mode. A subagent never resumes
+ * a session, asks for approval, or loads Farol's tools.
+ */
+export function subagentCommand(
+  provider: AiProvider,
+  prompt: string,
+  model: string | undefined,
+  opts: ManagedAiOptions & { via?: OpenRouterAgent } = {}
+): AiCommand {
+  const cli = cliFor(provider, opts.via)
+  if (cli === 'claude') return managedAiCommand(provider, prompt, model, opts)
+  const plan = opts.mode === 'plan'
+  const passed = provider === 'openrouter' ? openCodeModel(model) : model
+  switch (cli) {
+    case 'codex':
+      return subagentCodex(prompt, passed, plan)
+    case 'cursor':
+      return subagentCursor(prompt, passed, plan)
+    case 'opencode':
+      return subagentOpencode(prompt, passed, plan)
+    case 'omp':
+      return subagentOmp(prompt, passed, plan)
+    case 'pi':
+      return subagentPi(prompt, passed, plan)
+    case 'antigravity':
+      return subagentAntigravity(prompt, passed, plan)
+  }
 }
 
 /** Prompt that points the UI chat (or a CLI) at the report a failed run left. */

@@ -2,12 +2,12 @@ import { useId, useMemo, useState, type ReactNode } from 'react'
 import type { GitStatus, Pipeline, PipelineNode, StepState } from '@shared/types'
 import { topoSort } from '@shared/graph'
 import { ago } from '@shared/ago'
-import { C, MONO, ELLIPSIS } from '../theme'
+import { C, MONO, ELLIPSIS, BARE_BUTTON } from '../theme'
 import { SIDE_RAIL_WIDTH, sideCardStyle, sidePanelShellStyle, useCollapseRail } from './side-panel'
 import type { DetailLog, RunState } from '../types'
 import FilesChanged from './FilesChanged'
 import TurnPanel from './chat/TurnPanel'
-import { ChevronLeft, ChevronRight } from './icons'
+import { ChevronLeft, ChevronRight, StatusGlyph } from './icons'
 import SidebarTabs, { panelId, tabId, type SidebarTab } from './SidebarTabs'
 import type { GitRailState } from '../git-rail'
 
@@ -80,30 +80,6 @@ function subLine(pipeline: Pipeline, run: RunState | undefined): string {
   if (status === 'fail') return `Failed ${ago(run.startedAt)}${required}`
   const done = nodes.filter((n) => run.stepResults[n.id] === 'pass').length
   return `Cancelled at ${done}/${nodes.length} · ${ago(run.startedAt)}${required}`
-}
-
-/** The 16px status glyph Paper draws with a 1.25 stroke. */
-function StatusGlyph({ status }: { status: PipelineStatus }) {
-  return (
-    <svg
-      width="16"
-      height="16"
-      viewBox="0 0 16 16"
-      aria-hidden
-      style={{ display: 'block', ...(status === 'running' ? { animation: 'bfspin 1.1s linear infinite' } : {}) }}
-    >
-      {status === 'pass' && <path d="M3.5 8.5l3 3 6-7" fill="none" stroke={C.green} strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round" />}
-      {status === 'fail' && <path d="M4.5 4.5l7 7M11.5 4.5l-7 7" fill="none" stroke={C.red} strokeWidth="1.25" strokeLinecap="round" />}
-      {status === 'cancelled' && <path d="M4.5 8h7" fill="none" stroke={C.faint} strokeWidth="1.25" strokeLinecap="round" />}
-      {status === 'idle' && <circle cx="8" cy="8" r="5" fill="none" stroke={C.faint} strokeWidth="1.25" />}
-      {status === 'running' && (
-        <>
-          <circle cx="8" cy="8" r="5" fill="none" stroke="#CFB8FF40" strokeWidth="1.25" />
-          <path d="M8 3a5 5 0 0 1 5 5" fill="none" stroke={C.accent} strokeWidth="1.25" strokeLinecap="round" />
-        </>
-      )}
-    </svg>
-  )
 }
 
 /** The run/stop control: the status glyph in a 16 by 20 cell. */
@@ -221,9 +197,7 @@ function StepRow({ node, state }: { node: PipelineNode; state: StepState | undef
 }
 
 const textAction: React.CSSProperties = {
-  padding: 0,
-  border: 'none',
-  background: 'transparent',
+  ...BARE_BUTTON,
   fontFamily: 'inherit',
   fontSize: 13,
   lineHeight: '20px',

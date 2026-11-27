@@ -3,7 +3,7 @@ import type { AppSettings, GitOp, PipelineNode, StepType } from '@shared/types'
 import { GIT_HOOK_EVENTS, aiSelectionLabel, normalizeAi } from '@shared/types'
 import { GIT_OPS, gitStepError } from '@shared/git-step'
 import { defaultGate, sanitizeAs } from '@shared/graph'
-import { C, MONO, UI } from '../theme'
+import { C, MONO, UI, EYEBROW, BARE_BUTTON } from '../theme'
 import { REMOTE_ENABLED } from '@shared/features'
 import { SIGN_IN_REQUIRED } from '@shared/remote'
 import { remoteAccount, useRemoteAccount } from '../remote-account'
@@ -31,17 +31,13 @@ const TYPE_OPTIONS: { value: StepType; label: string }[] = [
 ]
 
 const GROUP_LABEL: React.CSSProperties = {
-  fontSize: 11,
+  ...EYEBROW,
   fontWeight: 600,
-  letterSpacing: '0.08em',
-  color: C.faint,
-  textTransform: 'uppercase'
+  lineHeight: undefined
 }
 
 const TEXT_BTN: React.CSSProperties = {
-  padding: 0,
-  border: 'none',
-  background: 'transparent',
+  ...BARE_BUTTON,
   color: C.textSoft,
   fontFamily: UI,
   fontSize: 12.5,

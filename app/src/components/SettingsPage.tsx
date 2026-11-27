@@ -38,8 +38,8 @@ import {
   type SpendReport
 } from '@shared/spend'
 import { formatTokens } from '@shared/usage'
-import { C, MONO, UI } from '../theme'
-import { Button as SharedButton, Checkbox, CliModelDropdown, SegmentedControl, Switch } from './controls'
+import { C, MONO, UI, EYEBROW } from '../theme'
+import { Button, Checkbox, CliModelDropdown, SegmentedControl, Switch } from './controls'
 import { CustomPromptsSection } from './CustomPromptsSection'
 import { ChevronDown, ChevronUp } from './icons'
 import { CHROME_ROW } from './side-panel'
@@ -79,25 +79,6 @@ const SETTINGS_STYLES = `
 .settings-page { font-size: 13px; line-height: 20px; }
 .settings-page button, .settings-page input, .settings-page select, .settings-page textarea { font-family: inherit; }
 .settings-rows > .settings-row:has(~ .settings-row) { border-bottom: 1px solid ${C.hair}; }
-.settings-content [role="switch"] { width: 32px !important; height: 18px !important; border-radius: 9px !important; padding: 2px !important; }
-.settings-content [role="switch"][aria-checked="false"] { background: #F0F0EC24 !important; }
-.settings-content [role="switch"] > div { width: 14px !important; height: 14px !important; border-radius: 7px !important; }
-.settings-content [role="switch"][aria-checked="true"] > div { transform: translateX(14px) !important; }
-.settings-content [role="switch"][aria-checked="false"] > div { background: ${C.textMuted} !important; }
-.settings-content button[aria-haspopup="menu"], .settings-content select {
-  height: 32px !important; padding: 0 12px !important; border: none !important;
-  border-radius: 10px !important; background: ${C.hair} !important;
-  color: ${C.text} !important; font-size: 13px !important; line-height: 20px !important;
-}
-.settings-content select { appearance: none; padding-right: 30px !important;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23A1A19A' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") !important;
-  background-repeat: no-repeat !important; background-position: right 12px center !important;
-}
-.settings-content [role="radiogroup"] { padding: 2px; border: none !important; border-radius: 10px !important; background: ${C.hair}; }
-.settings-content [role="radio"] { min-width: 84px; height: 28px; padding: 0 12px !important; border-radius: 8px; font-size: 13px !important; line-height: 20px; font-weight: 400 !important; letter-spacing: normal !important; }
-.settings-content [role="radio"][aria-checked="true"] { background: #F0F0EC24 !important; color: ${C.text} !important; }
-.settings-content [aria-label="Usage range"] { width: auto !important; }
-.settings-content [aria-label="Usage range"] [role="radio"] { width: 56px; min-width: 56px; height: 24px; padding: 0 !important; font-size: 12px !important; line-height: 16px; }
 .settings-content input[type="checkbox"] { appearance: none; width: 14px; height: 14px; border-radius: 4px; border: 1px solid #F0F0EC33; }
 .settings-content input[type="checkbox"]:checked { border-color: ${C.accent}; background: ${C.accent} url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath d='m3 6 2 2 4-4' fill='none' stroke='%231E1830' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center no-repeat; }
 .settings-content input[type="number"] { font-family: ${MONO}; }
@@ -105,17 +86,6 @@ const SETTINGS_STYLES = `
 `
 
 const mono = MONO
-
-/** Settings keeps its button geometry local to this surface. */
-function Button({ variant = 'secondary', style, ...props }: React.ComponentProps<typeof SharedButton>) {
-  const textAction = variant === 'ghost' || variant === 'danger'
-  return <SharedButton {...props} variant={variant} style={{
-    height: 32, padding: textAction ? 0 : '0 14px', borderRadius: 16,
-    ...(variant === 'primary' ? {} : { background: 'transparent' }),
-    color: variant === 'danger' ? C.red : variant === 'primary' ? C.accentInk : textAction ? C.textMuted : C.text,
-    fontSize: 13, lineHeight: '20px', fontWeight: textAction ? 400 : 500, ...style
-  }} />
-}
 
 const field: React.CSSProperties = {
   height: 32,
@@ -150,10 +120,10 @@ function ApiKeyField({
     return (
       <div style={{ display: 'flex', alignItems: 'center', gap: 14, flex: 1, minWidth: 0 }}>
         <span style={{ flex: 1, fontFamily: mono, fontSize: 12, lineHeight: '16px', color: C.textMuted }}>••••••••</span>
-        <Button variant="ghost" onClick={() => setReplace(true)}>
+        <Button size="settings" variant="ghost" onClick={() => setReplace(true)}>
           Replace
         </Button>
-        <Button variant="danger" disabled={busy} onClick={onClear}>
+        <Button size="settings" variant="danger" disabled={busy} onClick={onClear}>
           Clear
         </Button>
       </div>
@@ -182,11 +152,11 @@ function ApiKeyField({
         onChange={(e) => setDraft(e.target.value)}
         style={{ ...field, flex: 1, minWidth: 0, fontFamily: mono }}
       />
-      <Button type="submit" variant="primary" disabled={busy || !draft.trim()}>
+      <Button size="settings" type="submit" variant="primary" disabled={busy || !draft.trim()}>
         Save
       </Button>
       {configured && (
-        <Button type="button" variant="ghost" onClick={() => setReplace(false)}>
+        <Button size="settings" type="button" variant="ghost" onClick={() => setReplace(false)}>
           Cancel
         </Button>
       )}
@@ -195,14 +165,7 @@ function ApiKeyField({
 }
 
 
-const EYEBROW: React.CSSProperties = {
-  fontSize: 11,
-  fontWeight: 400,
-  lineHeight: '16px',
-  letterSpacing: '.08em',
-  textTransform: 'uppercase',
-  color: C.faint
-}
+const settingsEyebrow: React.CSSProperties = { ...EYEBROW, fontWeight: 400 }
 
 /** Uppercase eyebrow over one group; `aside` sits on the right of the eyebrow. */
 function Group({
@@ -221,7 +184,7 @@ function Group({
   return (
     <section style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 6, minHeight: 24, paddingBottom: 8 }}>
-        <span style={EYEBROW}>{title}</span>
+        <span style={settingsEyebrow}>{title}</span>
         {count && <span style={{ fontSize: 11, lineHeight: '16px', color: C.faint }}>{count}</span>}
         <span style={{ flex: 1 }} />
         {aside}
@@ -294,7 +257,7 @@ function Value({ children }: { children: React.ReactNode }) {
 
 function RefreshButton({ title, disabled, onClick }: { title: string; disabled?: boolean; onClick: () => void }) {
   return (
-    <Button variant="ghost" aria-label={title} title={title} disabled={disabled} onClick={onClick}>
+    <Button size="settings" variant="ghost" aria-label={title} title={title} disabled={disabled} onClick={onClick}>
       Refresh
     </Button>
   )
@@ -356,7 +319,7 @@ function ProviderKeysSection({
         {PROVIDER_KEY_FIELDS.map(({ name, label, placeholder }) => (
           <Field key={name} label={label}>
             {settings.providerKeys?.[name] && (
-              <Switch
+              <Switch size="settings"
                 label={`Use ${label} key`}
                 checked={!settings.providerKeysOff?.includes(name)}
                 onChange={(on) => {
@@ -453,7 +416,7 @@ function JevSection({
             error={error}
             ok={configured && probed ? 'Jev answered the check question.' : null}
           />
-          <Button variant="secondary" disabled={busy || !configured} onClick={() => void run(api.jev.check())}>
+          <Button size="settings" variant="secondary" disabled={busy || !configured} onClick={() => void run(api.jev.check())}>
             Test connection
           </Button>
         </ActionRow>
@@ -506,7 +469,7 @@ function ModeChain({
       title={title}
       count={String(chain.length)}
       aside={
-        <Button variant="ghost" style={{ color: C.accent, fontWeight: 500 }} disabled={!fallback} onClick={() => fallback && save([...chain, { agent: fallback }])}>
+        <Button size="settings" variant="ghost" style={{ color: C.accent, fontWeight: 500 }} disabled={!fallback} onClick={() => fallback && save([...chain, { agent: fallback }])}>
           + Add fallback
         </Button>
       }
@@ -528,7 +491,7 @@ function ModeChain({
                 {i + 1}.
               </span>
               <div style={{ flex: 1, minWidth: 0 }}>
-                <CliModelDropdown
+                <CliModelDropdown size="settings"
                   label={`${title} model ${i + 1}`}
                   provider={rung.agent}
                   model={rung.model}
@@ -554,7 +517,7 @@ function ModeChain({
               )}
               </span>
               <div style={{ display: 'flex', gap: 8, flex: 'none' }}>
-                <Button
+                <Button size="settings"
                   variant="ghost"
                   aria-label={`Move model ${i + 1} up`}
                   disabled={i === 0}
@@ -562,7 +525,7 @@ function ModeChain({
                 >
                   <ChevronUp size={11} color="currentColor" />
                 </Button>
-                <Button
+                <Button size="settings"
                   variant="ghost"
                   aria-label={`Move model ${i + 1} down`}
                   disabled={i === chain.length - 1}
@@ -570,7 +533,7 @@ function ModeChain({
                 >
                   <ChevronDown size={11} color="currentColor" />
                 </Button>
-                <Button
+                <Button size="settings"
                   variant="danger"
                   style={{ width: 56, justifyContent: 'flex-end' }}
                   aria-label={`Remove model ${i + 1}`}
@@ -748,12 +711,11 @@ function UsageSection() {
             <>
               {loading && <StatusText busy ok={null} error={null} />}
               <RefreshButton title="Refresh usage" disabled={loading} onClick={() => load(true)} />
-              <SegmentedControl
+              <SegmentedControl size="settings-compact"
                 label="Usage range"
                 options={SPEND_RANGES.map((r) => ({ value: String(r.value), label: r.label }))}
                 value={String(range)}
                 onChange={(next) => setRange(Number(next))}
-                style={{ width: 210 }}
               />
             </>
           }
@@ -1070,7 +1032,7 @@ export default function SettingsPage({
         }}
       >
         <span style={{ flex: 1, fontSize: 16, lineHeight: '24px', fontWeight: 500 }}>Settings</span>
-        <Button variant="ghost" onClick={onClose}>
+        <Button size="settings" variant="ghost" onClick={onClose}>
           Done
         </Button>
       </div>
@@ -1140,7 +1102,7 @@ export default function SettingsPage({
                         aria-label="Default agent"
                         value={settings.agent}
                         onChange={(e) => onSettings({ ...settings, agent: e.target.value as AiProvider })}
-                        style={{ ...field, width: '100%' }}
+                        style={{ ...field, width: '100%', appearance: 'none', paddingRight: 30, backgroundImage: `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23A1A19A' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")`, backgroundRepeat: 'no-repeat', backgroundPosition: 'right 12px center' }}
                       >
                         {providers.map((p) => (
                           <option key={p} value={p}>
@@ -1150,7 +1112,7 @@ export default function SettingsPage({
                       </select>
                     </Setting>
                     <Setting title="Send failures to Chat" hint="Send a failed step's report straight to Chat.">
-                      <Switch
+                      <Switch size="settings"
                         label="Send failures to Chat"
                         checked={settings.autoFix}
                         onChange={(autoFix) => onSettings({ ...settings, autoFix })}
@@ -1160,7 +1122,7 @@ export default function SettingsPage({
                       title="Auto-approve tools in new chats"
                       hint="Tools run without asking. Off: Claude asks in Chat before editing files or running commands. Each chat can change this for itself."
                     >
-                      <Switch
+                      <Switch size="settings"
                         label="Auto-approve tools in new chats"
                         checked={settings.autoApprove}
                         onChange={(autoApprove) => onSettings({ ...settings, autoApprove })}
@@ -1192,7 +1154,7 @@ export default function SettingsPage({
                       title="Clean up leftovers automatically"
                       hint="When a chat is done or its worktree is gone, stop the dev servers and other processes it left running."
                     >
-                      <Switch
+                      <Switch size="settings"
                         label="Clean up leftovers automatically"
                         checked={settings.autoCleanLeftovers}
                         onChange={(autoCleanLeftovers) => onSettings({ ...settings, autoCleanLeftovers })}
@@ -1202,7 +1164,7 @@ export default function SettingsPage({
                       title="Let agents use Git"
                       hint="Agents can ask Farol to commit the files they changed, push, and open pull requests; a pipeline bound to the action runs first. Off: Farol refuses every request, in every project on this machine."
                     >
-                      <Switch
+                      <Switch size="settings"
                         label="Let agents use Git"
                         checked={settings.gitActions}
                         onChange={(gitActions) => onSettings({ ...settings, gitActions })}
@@ -1214,7 +1176,7 @@ export default function SettingsPage({
                   <Group title="Developer">
                     <Rows>
                       <Setting title="First-run setup" hint="Reopen the onboarding screens. Development builds only.">
-                        <Button
+                        <Button size="settings"
                           onClick={() => {
                             onClose()
                             window.dispatchEvent(new Event(RUN_ONBOARDING_EVENT))
@@ -1254,7 +1216,7 @@ export default function SettingsPage({
                       <div key={p} className="settings-row" style={{ ...ROW }}>
                         <span style={{ width: 110, flex: 'none', fontSize: 13 }}>{AI_LABELS[p]}</span>
                         <div style={{ flex: 1, minWidth: 0 }}>
-                          <CliModelDropdown
+                          <CliModelDropdown size="settings"
                             label={`${AI_LABELS[p]} default model`}
                             provider={p}
                             model={settings.models[p]}
@@ -1275,7 +1237,7 @@ export default function SettingsPage({
                       hint="Used only when Git drafts a commit message. It does not follow the chat default."
                       width={260}
                     >
-                      <CliModelDropdown
+                      <CliModelDropdown size="settings"
                         label="Commit message provider and model"
                         provider={settings.commitMessage.agent}
                         model={settings.commitMessage.model}
@@ -1323,7 +1285,7 @@ export default function SettingsPage({
                       />
                     </Field>
                     <Setting title="Runs through" hint="The CLI that executes OpenRouter models.">
-                      <SegmentedControl
+                      <SegmentedControl size="settings"
                         label="OpenRouter agent"
                         options={OPENROUTER_AGENT_OPTIONS}
                         value={orAgent}

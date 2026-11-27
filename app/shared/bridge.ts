@@ -13,7 +13,7 @@
  */
 
 import type { GitAction } from './git-action'
-import type { GitHookEvent } from './types'
+import type { DelegateTask, GitHookEvent } from './types'
 
 /** Env var carrying the socket path from `.mcp.json` to the MCP server. */
 export const BRIDGE_ENV = 'FAROL_SOCKET'
@@ -49,18 +49,16 @@ export type BridgeAsk =
   | ApproveAsk
 
 /**
- * Managed Chat's `delegate` tool, sent to the app-wide managed socket rather
- * than a project's. `token` is the secret the app put in the managed server's
- * env, so another local process cannot drive a Chat by guessing its task id.
+ * Managed Chat's `delegate` and `delegate_many` tools, sent to the app-wide
+ * managed socket rather than a project's: `delegate` sends one task. `token` is
+ * the secret the app put in the managed server's env, so another local process
+ * cannot drive a Chat by guessing its task id.
  */
 export interface DelegateAsk {
   op: 'delegate'
   token: string
   taskId: string
-  provider: string
-  model?: string
-  task: string
-  context?: string
+  tasks: DelegateTask[]
 }
 
 /**

@@ -155,6 +155,28 @@ describe('per-turn checkpoints in Chat', () => {
     await vi.waitFor(() => expect(idle(events, 2)).toBe(true))
   })
 
+  it('refuses an undo while a chat works in a sibling folder of the same repository', async () => {
+    fs.mkdirSync(path.join(repo, 'a'))
+    fs.mkdirSync(path.join(repo, 'b'))
+    const { controller, events, prompts, holdNext } = harness()
+    controller.start({ ...request(), cwd: path.join(repo, 'a') })
+    await vi.waitFor(() => expect(idle(events, 1)).toBe(true))
+    await vi.waitFor(async () => expect((await controller.turns('task-1')).every((entry) => entry.done)).toBe(true))
+
+    // The other chat works in `repo/b`, which is neither inside `repo/a` nor holds it, yet a revert rewrites both.
+    const release = holdNext()
+    expect(controller.start({ ...request(), id: 'task-2', prompt: 'Other chat', cwd: path.join(repo, 'b') }).ok).toBe(true)
+    await vi.waitFor(() => expect(prompts).toHaveLength(2))
+    expect(await controller.revertTurn('task-1', 1)).toEqual({
+      ok: false,
+      message: 'Stop the agent, or wait for it to finish, before reverting.'
+    })
+    expect(exists('turn-1.txt')).toBe(true)
+
+    release()
+    await vi.waitFor(() => expect(idle(events, 2)).toBe(true))
+  })
+
   it('refuses to start any chat in a checkout while an undo runs there', async () => {
     const { controller, events } = harness()
     controller.start(request())

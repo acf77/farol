@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Smartphone } from 'lucide-react'
 import { describeLoadFailure, EMPTY_BROWSER_STATE, type BrowserState } from '@shared/browser'
 import { C, ELLIPSIS, MONO, PANE } from '../theme'
+import { Glyph, StatusGlyph } from './icons'
 
 const api = window.farol
 
@@ -71,14 +72,6 @@ function ToolButton({
   )
 }
 
-function Glyph({ stroke, width = 1.2, children }: { stroke: string; width?: number; children: React.ReactNode }) {
-  return (
-    <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden fill="none" stroke={stroke} strokeWidth={width} strokeLinecap="round" strokeLinejoin="round">
-      {children}
-    </svg>
-  )
-}
-
 /** Empty state: what to type, and a shortcut to the usual dev server port. */
 function EmptyBody({ branch, onOpen }: { branch: string; onOpen: (address: string) => void }) {
   // The main process dials 127.0.0.1 for us; the chip stays plain until it answers.
@@ -124,10 +117,7 @@ function EmptyBody({ branch, onOpen }: { branch: string; onOpen: (address: strin
 function LoadingBody({ url }: { url: string }) {
   return (
     <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 12, padding: 32 }}>
-      <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden style={{ animation: 'bfspin 1.1s linear infinite' }}>
-        <circle cx="8" cy="8" r="5" fill="none" stroke="#CFB8FF40" strokeWidth="1.25" />
-        <path d="M8 3a5 5 0 0 1 5 5" fill="none" stroke={C.accent} strokeWidth="1.25" strokeLinecap="round" />
-      </svg>
+      <StatusGlyph status="running" />
       <div style={lightMuted}>
         Loading <span style={{ ...mono, color: C.text }}>{splitUrl(url).host + splitUrl(url).rest}</span>
       </div>
@@ -225,16 +215,16 @@ export default function BrowserPane({ checkout, branch, active }: { checkout: st
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 2, flex: 'none' }}>
             <ToolButton label="Back" disabled={!state.canGoBack} onClick={() => void api.browser.back(checkout)}>
-              <Glyph stroke={state.canGoBack ? C.textMuted : DIM}><path d="M8.5 3.5L5 7l3.5 3.5" /></Glyph>
+              <Glyph block={false} fill="none" strokeWidth={1.2} strokeLinecap="round" strokeLinejoin="round" stroke={state.canGoBack ? C.textMuted : DIM}><path d="M8.5 3.5L5 7l3.5 3.5" /></Glyph>
             </ToolButton>
             <ToolButton label="Forward" disabled={!state.canGoForward} onClick={() => void api.browser.forward(checkout)}>
-              <Glyph stroke={state.canGoForward ? C.textMuted : DIM}><path d="M5.5 3.5L9 7l-3.5 3.5" /></Glyph>
+              <Glyph block={false} fill="none" strokeWidth={1.2} strokeLinecap="round" strokeLinejoin="round" stroke={state.canGoForward ? C.textMuted : DIM}><path d="M5.5 3.5L9 7l-3.5 3.5" /></Glyph>
             </ToolButton>
             <ToolButton label={state.loading ? 'Stop' : 'Reload'} disabled={!state.url} onClick={reloadOrStop}>
               {state.loading ? (
                 <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden><rect x="4" y="4" width="6" height="6" rx="1" fill={C.text} /></svg>
               ) : (
-                <Glyph stroke={state.url ? C.textMuted : DIM} width={1.1}>
+                <Glyph block={false} fill="none" strokeWidth={1.1} strokeLinecap="round" strokeLinejoin="round" stroke={state.url ? C.textMuted : DIM}>
                   <path d="M11.5 7a4.5 4.5 0 1 1-1.4-3.2" />
                   <path d="M10.5 1.8v2.4H8.1" />
                 </Glyph>

@@ -29,14 +29,21 @@ function merge(base: Json, overlay: Json): Json {
 /**
  * What Farol needs from OpenCode for one run: Plan's shell denied so Plan
  * stays read-only; with `askFirst`, edits, shell and web fetches set to ask so
- * they reach the developer; and with `managedServer`, MCP calls allowed to
+ * they reach the developer; with `managedServer`, MCP calls allowed to
  * wait as long as a `delegate` runs (OpenCode otherwise gives up after about a
- * minute, verified on 1.19.4).
+ * minute, verified on 1.19.4); and with `noShell`, the shell denied in every
+ * mode, which is how a subagent runs without one.
  */
-export function opencodeRunConfig(mode: AgentMode, askFirst: boolean, managedServer = false): Json | undefined {
+export function opencodeRunConfig(
+  mode: AgentMode,
+  askFirst: boolean,
+  managedServer = false,
+  noShell = false
+): Json | undefined {
   const parts: Json[] = [
     mode === 'plan' ? { agent: { plan: { permission: { bash: 'deny' } } } } : {},
     mode !== 'plan' && askFirst ? { permission: { edit: 'ask', bash: 'ask', webfetch: 'ask' } } : {},
+    noShell ? { permission: { bash: 'deny' } } : {},
     managedServer ? { experimental: { mcp_timeout: MANAGED_TOOL_TIMEOUT_SEC * 1000 } } : {}
   ]
   const config = parts.reduce(merge, {})

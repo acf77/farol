@@ -88,11 +88,21 @@ _Avoid_: sandbox (as the product name for this rule), ask mode (except as Cursor
 ### Subagents and approvals
 
 **Subagent**:
-Another provider's or model's CLI that the Chat's agent hands one piece of work to with **Delegate**, in the same checkout, while it waits.
-_Avoid_: child agent, worker, sub-agent (as the product term)
+A run of one coding CLI that the Chat's agent hands one piece of work to with **Delegate** while it waits. It is Claude unless the task names another provider (Codex, Cursor, OpenCode, OMP, Antigravity, OpenRouter), on any model that CLI takes. The Chat's own agent can still only be Claude.
+_Avoid_: child agent, worker, sub-agent (as the product term), a second Chat on another provider
+
+**Subagent barrier**:
+What stops a **Subagent** from running commands freely or touching Git, which is the execution limit managed Chat gives its own agent (ADR 0001) in a form each CLI allows and Farol can check. Claude keeps its restricted mode, and Codex its own sandbox, with the temp folders left out of what it may write. Every other writer is confined by Farol itself (a macOS Seatbelt profile that permits writes only in its **Private copy**, apart from `/dev/null`), and OMP, Pi and OpenCode also lose the shell. In Plan each CLI uses its own read-only mode. A **Subagent** on any CLI other than Claude also works in a **Private copy**. Where Farol cannot confine a writer (not macOS), the call is refused.
+In a repository subfolder, the write limit is the matching Chat folder in the **Private copy**. Codex writers are refused there because its native sandbox cannot be checked against that narrower boundary. Farol checks all patch paths before it applies them.
+_Avoid_: trusting the prompt or the CLI's tool list alone, a flag that turns a sandbox off (`--dangerously-bypass-approvals-and-sandbox`, `danger-full-access`), starting a writer without its confinement
 
 **Delegate**:
-The managed Chat tool an agent calls to run a **Subagent** and get back its summary and the files it changed.
+The managed Chat tools an agent calls to run **Subagents** and get back their summaries and the files they changed: `delegate` runs one; `delegate_many` runs two or three at the same time, with one call for all of them. Each task names its own provider and model, so one call can mix Claude, Codex and Antigravity.
+_Avoid_: calling `delegate` again for a task that finished, calling `delegate_many` more than once for one request
+
+**Private copy**:
+A detached Git worktree outside every checkout. It holds the working copy as it was when a `delegate` or `delegate_many` call began, uncommitted work included. In Build mode each **Subagent** of a `delegate_many` call works in its own, so none overwrites another, and so does a lone **Subagent** on a CLI other than Claude. Farol removes them when the call ends. Git's worktree list does not show them as checkouts to open.
+_Avoid_: a branch per subagent, a worktree the developer sees or opens, a copy inside the project folder
 
 **Auto-approve**:
 A Chat's choice to let the agent's tools run without asking. On by default for new chats (Settings); each chat can change it for itself.
@@ -256,8 +266,12 @@ _Avoid_: a sign-in form in Settings, showing the service address, retrying a run
 ### Subagents and approvals
 
 - Only the Chat's own agent can **Delegate**; a **Subagent** cannot delegate further, run Farol pipelines, or ask the developer questions.
-- One **Subagent** runs at a time, and the agent waits on it, so nothing else edits the checkout while it runs.
-- A **Subagent** can be undone from its card while the Chat is idle; when later edits overlap, Farol changes nothing and offers to restore the checkout to before it ran instead.
+- One **Delegate** call runs at a time, and the agent waits on it. A lone Claude **Subagent** works in the checkout, so nothing else edits it while it runs.
+- `delegate_many` runs two or three **Subagents** at the same time, never more, with one call for all of them. In Build mode each works in its own **Private copy**. In Plan mode they share the checkout, which they only read.
+- When all have ended, Farol applies what each run changed to the checkout, in task order. A run is applied whole or not at all: one that failed, was stopped, or has changes that overlap with edits already in the checkout is left out, and the diff of an overlapping run goes back to the agent.
+- A task that names a provider the app does not run is refused with the list of providers, before anything starts; it is never run on Claude instead.
+- Every **Subagent** runs under its **Subagent barrier**. A **Subagent** that is not on Claude cannot ask for approval, so it runs without asking, inside its barrier, and the prompt tells it to leave tests, builds and Git to Farol. A writer that Farol cannot confine on this machine is refused before anything starts.
+- A **Subagent** can be undone from its card while the Chat is idle; when later edits overlap, Farol changes nothing and offers to restore the checkout to before it ran instead. Each applied run of one call has its own Undo, and a restore takes back the whole call.
 - **Auto-approve** is shown in the composer whenever it applies: a chip beside **Plan | Build** reads “Auto-approve” when on and “Ask first” when off. It is hidden in **Plan mode**, which has nothing to approve.
 - Claude, Codex and OpenCode (including OpenRouter through OpenCode) can raise an **Approval request**. For every other provider the chip stays on and disabled, with a tooltip naming the provider and the reason “Cannot ask for approval”.
 - A Codex run set to ask first is stopped if a write or shell call runs that the developer did not approve, so a Codex that cannot ask never quietly runs tools.

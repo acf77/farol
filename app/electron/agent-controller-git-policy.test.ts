@@ -62,7 +62,7 @@ describe('managed Git execution boundary', () => {
     expect(args).not.toContain('bypassPermissions')
   })
 
-  it('applies the same limit to child agents and refuses an unsupported child before launch', async () => {
+  it('gives a child agent the restricted launch, and another provider\'s child its own read-only limit in Plan', async () => {
     const parent = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough() })
     spawn.mockReturnValueOnce(parent).mockImplementation(() => {
       const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough() })
@@ -76,16 +76,23 @@ describe('managed Git execution boundary', () => {
     const controller = new AgentController({ run: vi.fn() }, (event) => events.push(event))
     controller.start(request('claude', 'plan'))
     await vi.waitFor(() => expect(spawn).toHaveBeenCalledTimes(1))
-    const refused = await controller.delegate('git-policy', { provider: 'codex', task: 'Read the files' })
-    expect(refused).toMatchObject({ ok: true, failed: true })
+    const refused = await controller.delegate('git-policy', { tasks: [{ task: 'Read the files', provider: 'nope' }] })
+    expect(refused).toMatchObject({ ok: false, message: expect.stringContaining('Unknown provider: nope') })
     expect(spawn).toHaveBeenCalledTimes(1)
-    const allowed = await controller.delegate('git-policy', { provider: 'claude', task: 'Read the files' })
+    const allowed = await controller.delegate('git-policy', { tasks: [{ task: 'Read the files' }] })
     expect(allowed).toMatchObject({ ok: true, failed: false })
     expect(spawn).toHaveBeenCalledTimes(2)
     const args = spawn.mock.calls[1][1] as string[]
     expect(args).toContain('--restricted')
     expect(args).toContain('--strict-mcp-config')
     expect(args[args.indexOf('--tools') + 1]).not.toMatch(/Bash|Write|Agent/)
+    // Codex keeps no shell tool list to trim, so Plan runs it in its read-only sandbox.
+    const other = await controller.delegate('git-policy', { tasks: [{ task: 'Read the files', provider: 'codex' }] })
+    expect(other).toMatchObject({ ok: true, failed: false })
+    const codex = spawn.mock.calls[2][1] as string[]
+    expect(codex.slice(0, 2)).toEqual(['exec', '--json'])
+    expect(codex[codex.indexOf('--sandbox') + 1]).toBe('read-only')
+    expect(codex).not.toContain('danger-full-access')
     parent.stdout.write(JSON.stringify({ type: 'result', result: 'FAROL_PIPELINES: []' }) + '\n')
     parent.emit('close', 0)
     await vi.waitFor(() => expect(events.some((event) => event.kind === 'status' && event.status === 'completed')).toBe(true))
