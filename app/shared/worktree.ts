@@ -6,12 +6,16 @@ export interface WorktreeEntry {
   branch: string | null
 }
 
+/** The folder that holds the private worktrees parallel subagents work in; they are never a checkout to open. */
+export const SUBAGENT_WORKTREE_DIR = 'farol-subagents'
+
+/** Git's list of worktrees, less the private ones a parallel subagent run holds for a while. */
 export function parseWorktreeList(raw: string): WorktreeEntry[] {
   const entries: WorktreeEntry[] = []
   let dir = ''
   let branch: string | null = null
   const flush = (): void => {
-    if (dir) entries.push({ path: dir, branch })
+    if (dir && !dir.split(/[/\\]/).includes(SUBAGENT_WORKTREE_DIR)) entries.push({ path: dir, branch })
     dir = ''
     branch = null
   }

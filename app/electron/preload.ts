@@ -122,6 +122,7 @@ const api: FarolApi = {
     turns: (taskId, cwd) => ipcRenderer.invoke('agent:turns', taskId, cwd),
     revertPreview: (taskId, turn, cwd) => ipcRenderer.invoke('agent:revertPreview', taskId, turn, cwd),
     revertTurn: (taskId, turn, cwd) => ipcRenderer.invoke('agent:revertTurn', taskId, turn, cwd),
+    undoTurn: (taskId, turn, cwd) => ipcRenderer.invoke('agent:undoTurn', taskId, turn, cwd),
     answer: (taskId, requestId, answers) =>
       ipcRenderer.invoke('agent:answer', taskId, requestId, answers),
     freshStart: (taskId) => ipcRenderer.invoke('agent:freshStart', taskId),
@@ -197,6 +198,7 @@ const api: FarolApi = {
     forward: (checkout) => ipcRenderer.invoke('browser:forward', checkout),
     reload: (checkout) => ipcRenderer.invoke('browser:reload', checkout),
     dispose: (checkout) => ipcRenderer.invoke('browser:dispose', checkout),
+    probe: (port) => ipcRenderer.invoke('browser:probe', port),
     onState: (cb) => on<BrowserEvent>('browser:state', cb),
     onOpen: (cb) => on<string>('browser:open', cb)
   },

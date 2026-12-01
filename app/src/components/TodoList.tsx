@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react'
+import { ago } from '@shared/ago'
 import { errorMessage } from '@shared/jev'
 import {
   TODO_PRIORITIES,
@@ -7,9 +8,9 @@ import {
   todoProgress,
   type Todo
 } from '@shared/todos'
-import { C } from '../theme'
+import { C, BARE_BUTTON } from '../theme'
 import { Button, ConfirmButton } from './controls'
-import { CancelIcon, CheckIcon, ChevronDown, CircleIcon, DeleteIcon, EditIcon, PlayIcon, Spinner } from './icons'
+import { CancelIcon, Spinner, StatusGlyph } from './icons'
 
 const STATUS_LABELS = {
   pending: 'Pending',
@@ -28,11 +29,15 @@ const fieldStyle: React.CSSProperties = {
   minWidth: 0
 }
 
-function StatusGlyph({ status }: { status: Todo['status'] }) {
-  if (status === 'pending') return <CircleIcon size={14} color={C.textMuted} />
-  if (status === 'in_progress') return <Spinner size={14} color={C.accent} />
-  if (status === 'completed') return <CheckIcon size={14} color={C.green} />
-  return <CancelIcon size={14} color={C.textMuted} />
+/** Quiet text action: muted at rest, lit on hover through `bf-chat-text-btn`. */
+const textAction: React.CSSProperties = {
+  ...BARE_BUTTON,
+  flex: 'none',
+  padding: '0 4px',
+  color: C.textMuted,
+  fontSize: 13,
+  lineHeight: '20px',
+  cursor: 'pointer'
 }
 
 function TodoEditor({
@@ -115,6 +120,13 @@ function TodoEditor({
   )
 }
 
+/** Which chat added an item and how long ago it last changed. */
+function sourceNote(todo: Todo, chatId: string | undefined): string {
+  const who = todo.source ? (todo.source.chatId === chatId ? 'This chat' : todo.source.title) : ''
+  const when = todo.changedAt === undefined ? '' : ago(todo.changedAt)
+  return [who, when].filter(Boolean).join(' · ')
+}
+
 function headerLabel(todos: Todo[] | null, error: string | null): string {
   if (todos) {
     if (!todos.length) return 'No todos'
@@ -131,6 +143,7 @@ export function TodoDockView({
   editing,
   saving,
   canRun,
+  chatId,
   onToggle,
   onDismiss,
   onRetry,
@@ -147,6 +160,8 @@ export function TodoDockView({
   editing: number | null
   saving: boolean
   canRun: boolean
+  /** The open chat, so its own items read "This chat". */
+  chatId?: string
   onToggle: () => void
   onDismiss: () => void
   onRetry: () => void
@@ -161,27 +176,32 @@ export function TodoDockView({
   const id = bodyId ?? generatedId
   const preview = todos ? activeTodo(todos)?.content : undefined
   const showList = open || editing !== null
+  // The next open item gets a standing Run link; the rest keep Run in the hover actions.
+  const nextIndex = todos ? todos.findIndex((todo) => todo.status === 'pending') : -1
 
   return (
-    <section className="bf-todo-dock" style={{ width: '100%', color: C.textSoft, fontSize: 12 }}>
+    <section className="bf-todo-dock" style={{ width: '100%', color: C.text, fontSize: 13, lineHeight: '20px' }}>
       <button
         ref={triggerRef}
         className="bf-focus bf-hover-fill bf-todo-dock-toggle"
         type="button"
         aria-expanded={showList}
         aria-controls={id}
+        title="Shared by every chat in this checkout."
         onClick={onToggle}
       >
-        <span className="bf-todo-dock-progress">{headerLabel(todos, error)}</span>
+        <span className="bf-todo-dock-progress">
+          {todos?.length ? `Todo · ${todoProgress(todos).done} of ${todos.length}` : headerLabel(todos, error)}
+          {todos?.length ? <span className="bf-sr-only"> {headerLabel(todos, error)}</span> : null}
+        </span>
         {preview && !showList && (
           <span className="bf-todo-dock-preview">{preview}</span>
         )}
         <span
           aria-hidden="true"
           className="bf-todo-dock-chevron"
-          style={{ transform: showList ? 'rotate(180deg)' : undefined }}
-        >
-          <ChevronDown size={12} />
+>
+          {showList ? 'Hide' : 'Show'}
         </span>
       </button>
       <div
@@ -195,7 +215,6 @@ export function TodoDockView({
           else onDismiss()
         }}
       >
-        <p style={{ margin: '0 0 8px', color: C.textMuted, lineHeight: 1.45 }}>Shared by every chat in this checkout.</p>
         {error && (
           <div role="alert" style={{ color: C.red, overflowWrap: 'anywhere', marginBottom: 8 }}>
             {error}
@@ -211,10 +230,25 @@ export function TodoDockView({
             <ol className="bf-todo-dock-list" style={{ margin: 0, padding: 0, listStyle: 'none' }}>
               {todos.map((todo, index) => {
                 const done = todo.status === 'completed' || todo.status === 'cancelled'
+                const next = index === nextIndex
+                const runLink = (
+                  <button
+                    type="button"
+                    className="bf-focus bf-chat-text-btn"
+                    disabled={saving || !canRun}
+                    aria-label={`Run todo ${index + 1}`}
+                    title={canRun ? 'Send this todo to the agent' : 'Available when the agent can take a message'}
+                    onClick={() => onRun(todo.content)}
+                    style={{ ...textAction, cursor: saving || !canRun ? 'default' : 'pointer', opacity: saving || !canRun ? 0.5 : 1 }}
+                  >
+                    Run
+                  </button>
+                )
+                const note = sourceNote(todo, chatId)
                 return (
                   <li key={index} className="bf-todo-row" data-status={todo.status}>
                     <span aria-hidden="true" className="bf-todo-status">
-                      <StatusGlyph status={todo.status} />
+                      {todo.status === 'in_progress' ? <Spinner size={16} color={C.accent} /> : <StatusGlyph status={todo.status === 'completed' ? 'pass' : todo.status === 'cancelled' ? 'cancelled' : 'idle'} />}
                     </span>
                     <div style={{ flex: 1, minWidth: 0 }}>
                       <div
@@ -224,42 +258,44 @@ export function TodoDockView({
                         {todo.content}
                       </div>
                       <span className="bf-sr-only">{STATUS_LABELS[todo.status]}</span>
+                      {note && (
+                        <div style={{ marginTop: 2, fontSize: 11, color: C.textMuted, overflowWrap: 'anywhere' }}>{note}</div>
+                      )}
                     </div>
+                    {next && runLink}
                     <div className="bf-todo-actions">
-                      <Button
+                      {!done && !next && runLink}
+                      <button
                         type="button"
-                        variant="ghost"
-                        disabled={saving || !canRun}
-                        aria-label={`Run todo ${index + 1}`}
-                        title="Send this todo to the agent"
-                        onClick={() => onRun(todo.content)}
-                        style={{ padding: '0 6px' }}
+                        className="bf-focus bf-chat-text-btn"
+                        disabled={saving}
+                        aria-label={`Edit todo ${index + 1}`}
+                        title="Edit todo"
+                        onClick={() => onEdit(index)}
+                        style={{ ...textAction, color: C.faint }}
                       >
-                        <PlayIcon />
-                      </Button>
-                      <Button type="button" variant="ghost" disabled={saving} aria-label={`Edit todo ${index + 1}`} title="Edit todo" onClick={() => onEdit(index)} style={{ padding: '0 6px' }}>
-                        <EditIcon />
-                      </Button>
+                        Edit
+                      </button>
                       {!saving && (
                         <ConfirmButton
-                          label={<span role="img" aria-label={`Delete todo ${index + 1}`}><DeleteIcon /></span>}
+                          label={<span role="img" aria-label={`Delete todo ${index + 1}`}>Delete</span>}
                           confirmLabel="Delete todo?"
                           title="Delete todo from every chat in this checkout"
-                          style={{ padding: '0 6px' }}
+                          style={{ padding: '0 4px', fontSize: 13, color: C.faint }}
                           onConfirm={() => void onSave(todos.filter((_, i) => i !== index), todos)}
                         />
                       )}
-                      <Button
+                      <button
                         type="button"
-                        variant="ghost"
+                        className="bf-focus bf-chat-text-btn"
                         disabled={saving || done}
                         aria-label={`Cancel todo ${index + 1}`}
                         title="Mark todo as cancelled"
                         onClick={() => void onSave(todos.map((item, i) => i === index ? { ...item, status: 'cancelled' } : item), todos)}
-                        style={{ padding: '0 6px' }}
+                        style={{ ...textAction, color: C.faint, opacity: saving || done ? 0.5 : 1, cursor: saving || done ? 'default' : 'pointer' }}
                       >
-                        <CancelIcon />
-                      </Button>
+                        Cancel
+                      </button>
                     </div>
                   </li>
                 )
@@ -280,10 +316,13 @@ export function TodoDockView({
 
 export default function TodoList({
   projectPath,
+  chatId,
   onRun,
   canRun
 }: {
   projectPath: string
+  /** The open chat, so its own items read "This chat". */
+  chatId?: string
   /** Send a todo's content to the agent as a chat message. */
   onRun: (content: string) => void
   /** Whether the agent can take a new message right now (not busy, has an available model). */
@@ -356,6 +395,7 @@ export default function TodoList({
       editing={editing}
       saving={saving}
       canRun={canRun}
+      chatId={chatId}
       onToggle={() => setOpen(!open)}
       onDismiss={dismiss}
       onRetry={() => setReload((value) => value + 1)}

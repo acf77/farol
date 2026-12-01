@@ -1,4 +1,5 @@
-import { errorMessage } from '../shared/jev'
+import { app } from 'electron'
+import path from 'path'
 import { mergePullRequestBlockReason, summarizePrChecks } from '../shared/git-status'
 import { GitHubSignInRequired } from '../shared/remote'
 import type {
@@ -11,10 +12,12 @@ import type {
 } from '../shared/types'
 import { MERGE_STRATEGIES } from '../shared/types'
 import { execCli } from './exec-cli'
+import { CREDENTIAL_NONCE_ENV, CREDENTIAL_SOCKET_ENV, grantCredential } from './git-credential-broker'
 import { githubToken } from './remote'
 import {
   createPullRequestApi,
   findPullRequestNumber,
+  GitHubReply,
   GitHubUnavailable,
   mergePullRequestApi,
   pullRequestView,
@@ -34,7 +37,7 @@ import {
 const GH_TIMEOUT = 30_000
 const PR_CREATE_TIMEOUT = 120_000
 const PR_MERGE_TIMEOUT = 120_000
-const PR_FIELDS = 'number,state,mergeable,baseRefName,url,isDraft,statusCheckRollup'
+const PR_FIELDS = 'number,title,state,mergeable,baseRefName,url,isDraft,statusCheckRollup'
 
 const PENDING_STATUSES = new Set(['QUEUED', 'IN_PROGRESS', 'PENDING', 'WAITING', 'REQUESTED'])
 const PENDING_STATES = new Set(['PENDING', 'EXPECTED'])
@@ -102,8 +105,10 @@ export function noPullRequestMessage(text: string): boolean {
 function parsePr(raw: PullRequestView, checks?: PrCheckSummary): PullRequest {
   const base = raw.baseRefName?.trim()
   const url = raw.url?.trim()
+  const title = raw.title?.trim()
   return {
     number: raw.number,
+    ...(title ? { title } : {}),
     hasConflicts: raw.mergeable === 'CONFLICTING',
     ...(raw.isDraft ? { isDraft: true } : {}),
     ...(base ? { base } : {}),
@@ -124,29 +129,55 @@ function checksFromView(raw: PullRequestView, required?: Set<string>): PrCheckSu
 /** Whether the gh CLI should take over from an API call that failed with `err`; any other error is GitHub's own answer. */
 const ghMayHelp = (err: unknown): boolean => err instanceof GitHubUnavailable || err instanceof GitHubSignInRequired
 
+const UNEXPECTED_MESSAGE = 'Could not complete the GitHub request.'
+
+/** What a person may read about `err`: a message Farol or GitHub worded; any other failure is logged and not shown. */
+function publicMessage(err: unknown): string {
+  if (err instanceof GitHubUnavailable || err instanceof GitHubSignInRequired || err instanceof GitHubReply) return err.message
+  console.error('Unexpected GitHub failure:', err)
+  return UNEXPECTED_MESSAGE
+}
+
 /** What the Git panel is told when neither the API nor the CLI could answer. */
 function unavailable(cause: unknown): GitHubInfo {
   return {
     available: false,
-    message: errorMessage(cause),
+    message: publicMessage(cause),
     prs: [],
     ...(cause instanceof GitHubSignInRequired ? { signInRequired: true as const } : {})
   }
 }
 
+function shellQuote(p: string): string {
+  return `'${p.replace(/'/g, `'\\''`)}'`
+}
+
+function gitCredentialHelper(): string {
+  const script = path.join(app.getAppPath(), 'out', 'main', 'git-credential.js')
+  return `!${shellQuote(process.execPath)} ${shellQuote(script)}`
+}
+
 /**
- * Git configuration that makes git sign in to github.com as the signed-in user, or undefined
- * without a token. It travels in the environment of one git command (`GIT_CONFIG_*`), so the
- * token is never on a command line, and the header goes to github.com only.
+ * Extra environment for one git transport. Registers a Farol credential helper
+ * for github.com so git asks for the password only when it talks to the remote,
+ * after client-side hooks run, and the token is not in GIT_CONFIG_VALUE_*. An empty helper first
+ * clears the chain, so no other configured helper is asked for a login or is handed the token to
+ * store. The caller ends the command's one-use grant with `releaseCredential`.
  */
 export async function githubGitEnv(): Promise<Record<string, string> | undefined> {
-  const token = await githubToken()
-  if (!token) return undefined
+  if (!(await githubToken())) return undefined
+  const { socket, nonce } = await grantCredential(githubToken)
   const next = Number(process.env.GIT_CONFIG_COUNT) || 0
   return {
-    GIT_CONFIG_COUNT: String(next + 1),
-    [`GIT_CONFIG_KEY_${next}`]: 'http.https://github.com/.extraheader',
-    [`GIT_CONFIG_VALUE_${next}`]: `Authorization: Basic ${Buffer.from(`x-access-token:${token}`).toString('base64')}`
+    [CREDENTIAL_SOCKET_ENV]: socket,
+    [CREDENTIAL_NONCE_ENV]: nonce,
+    GIT_TERMINAL_PROMPT: '0',
+    ELECTRON_RUN_AS_NODE: '1',
+    GIT_CONFIG_COUNT: String(next + 2),
+    [`GIT_CONFIG_KEY_${next}`]: 'credential.https://github.com.helper',
+    [`GIT_CONFIG_VALUE_${next}`]: '',
+    [`GIT_CONFIG_KEY_${next + 1}`]: 'credential.https://github.com.helper',
+    [`GIT_CONFIG_VALUE_${next + 1}`]: gitCredentialHelper()
   }
 }
 
@@ -249,7 +280,7 @@ async function apiCreate(cwd: string, base?: string, title?: string, body?: stri
  * target base, title, and description; without them gh still falls back to the repository's default.
  */
 async function ghCreate(cwd: string, cause: unknown, base?: string, title?: string, body?: string): Promise<Created> {
-  if (!(await ghReady(cwd))) return { ok: false, message: errorMessage(cause) }
+  if (!(await ghReady(cwd))) return { ok: false, message: publicMessage(cause) }
 
   const args = ['pr', 'create', '--fill']
   const baseName = base?.trim()
@@ -283,7 +314,7 @@ export async function createPullRequest(
   try {
     return await apiCreate(cwd, base, title, body)
   } catch (err) {
-    return ghMayHelp(err) ? ghCreate(cwd, err, base, title, body) : { ok: false, message: errorMessage(err) }
+    return ghMayHelp(err) ? ghCreate(cwd, err, base, title, body) : { ok: false, message: publicMessage(err) }
   }
 }
 
@@ -299,7 +330,7 @@ async function ghMerge(
   number: number,
   strategy: MergeStrategy
 ): Promise<{ ok: boolean; message: string }> {
-  if (!(await ghReady(cwd))) return { ok: false, message: errorMessage(cause) }
+  if (!(await ghReady(cwd))) return { ok: false, message: publicMessage(cause) }
   const res = await execCli('gh', cwd, ['pr', 'merge', String(number), STRATEGY_FLAG[strategy]], PR_MERGE_TIMEOUT)
   const lines = `${res.out}\n${res.err}`.split('\n').map((l) => l.trim()).filter(Boolean)
   if (res.code !== 0) {
@@ -328,6 +359,6 @@ export async function mergePullRequest(
   try {
     return { ok: true, message: await mergePullRequestApi(await repoRef(cwd), pr!.number, strategy) }
   } catch (err) {
-    return ghMayHelp(err) ? ghMerge(cwd, err, pr!.number, strategy) : { ok: false, message: errorMessage(err) }
+    return ghMayHelp(err) ? ghMerge(cwd, err, pr!.number, strategy) : { ok: false, message: publicMessage(err) }
   }
 }

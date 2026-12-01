@@ -1,6 +1,7 @@
 import { execCli } from './exec-cli'
 import { CHECKOUT_LOCKED, checkoutLocked, trackWork } from './checkout-lock'
 import fs from 'fs'
+import os from 'os'
 import path from 'path'
 import { runAiOnce } from './ai-oneshot'
 import { inTurn } from './repo-queue'
@@ -35,6 +36,8 @@ import type {
   Pipeline
 } from '../shared/types'
 import { githubGitEnv, githubInfo } from './github'
+import { CREDENTIAL_NONCE_ENV, releaseCredential } from './git-credential-broker'
+import { shieldHooks } from './git-hook-shield'
 import type { WorktreeRequest } from '../shared/worktree'
 import {
   parseAlreadyOpenPath,
@@ -64,17 +67,59 @@ function git(
 const AUTH_FAILURE =
   /authentication failed|invalid (username|credentials)|could not read (username|password)|permission to .+ denied|returned error: 40[13]/i
 
-/** Remote git; retries without token env when GitHub returns auth exit 128. */
+/** The remote a push or fetch uses when the caller names none: the upstream of the current branch. */
+async function upstreamRemote(cwd: string): Promise<string | undefined> {
+  const head = await git(cwd, ['symbolic-ref', '-q', 'HEAD'])
+  if (head.code !== 0) return undefined
+  const res = await git(cwd, ['for-each-ref', '--format=%(upstream:remotename)', head.out.trim()])
+  return res.out.trim() || undefined
+}
+
+/** The remote and full ref the current branch tracks, read from its config; undefined when either is missing. */
+async function upstreamTarget(cwd: string): Promise<{ remote: string; ref: string } | undefined> {
+  const head = await git(cwd, ['symbolic-ref', '-q', 'HEAD'])
+  const branch = head.out.trim().replace(/^refs\/heads\//, '')
+  if (head.code !== 0 || !branch) return undefined
+  const [remote, ref] = await Promise.all(
+    ['remote', 'merge'].map(async (key) => (await git(cwd, ['config', '--get', `branch.${branch}.${key}`])).out.trim())
+  )
+  return remote && !remote.startsWith('-') && ref.startsWith('refs/heads/') ? { remote, ref } : undefined
+}
+
+/** Only an https://github.com remote spends the one-use token grant; a hook can redeem a grant git never asked for. */
+async function isGithubHttps(cwd: string, remote: string, push: boolean): Promise<boolean> {
+  const res = await git(cwd, ['remote', 'get-url', ...(push ? ['--push'] : []), '--', remote])
+  return res.code === 0 && /^https:\/\/([^@/]*@)?github\.com\//i.test(res.out.trim())
+}
+
+/**
+ * Remote git with Farol's GitHub token, only for an https://github.com remote. On auth refuse (128) retry
+ * once with machine creds. A push keeps its hooks, run without the grant; a fetch runs with hooks off.
+ */
 async function gitRemote(
   cwd: string,
   args: string[],
-  timeout: number
+  timeout: number,
+  remote?: string
 ): Promise<{ code: number; out: string; err: string }> {
-  const env = await githubGitEnv()
-  if (!env) return git(cwd, args, timeout)
-  const res = await execCli('git', cwd, args, timeout, env)
-  if (res.code !== 128 || !AUTH_FAILURE.test(res.err)) return res
-  return git(cwd, args, timeout)
+  const push = args[0] === 'push'
+  const named = remote ?? (await upstreamRemote(cwd))
+  const env = named && (await isGithubHttps(cwd, named, push)) ? await githubGitEnv() : undefined
+  if (!env) return git(cwd, push ? args : ['-c', `core.hooksPath=${os.devNull}`, ...args], timeout)
+  // A fetch runs no hook. A push runs its hooks through shims that drop the grant, which git may never spend.
+  const shield = push ? shieldHooks(await hooksInfo(cwd)) : undefined
+  const run = shield ? [...shield.args, ...args] : ['-c', `core.hooksPath=${os.devNull}`, ...args]
+  try {
+    // Tracked like `git()`: a delete must wait for a push or fetch that is still running here.
+    const res = checkoutLocked(cwd)
+      ? { code: 1, out: '', err: CHECKOUT_LOCKED }
+      : await trackWork(cwd, execCli('git', cwd, run, timeout, env))
+    if (res.code !== 128 || !AUTH_FAILURE.test(res.err)) return res
+    return git(cwd, push ? args : run, timeout)
+  } finally {
+    shield?.cleanup()
+    releaseCredential(env[CREDENTIAL_NONCE_ENV])
+  }
 }
 
 function cliFirstLine(res: { out: string; err: string }): string {
@@ -97,12 +142,29 @@ export async function repoRoot(cwd: string): Promise<string | undefined> {
   return res.code === 0 ? res.out.trim() || undefined : undefined
 }
 
-/** Serialize git work per repository root. */
+/**
+ * Run `task` alone on the checkout `cwd` is in. Git locks one command at a time, but a commit is
+ * several (read the status, stage, commit, undo the staging if it failed), a push reads the status
+ * and then pushes HEAD, and a pull, a merge or a branch switch rewrites what those read: two of them
+ * interleaved can commit each other's files, commit onto a branch that was switched under them, or
+ * push another branch than the one they checked. The queue
+ * is per checkout, named by the top folder git reports, so a subfolder and the top share it, and
+ * a linked worktree, which has its own index, does not.
+ */
 export async function alone<T>(cwd: string, task: () => Promise<T>): Promise<T> {
   return inTurn((await repoRoot(cwd)) ?? path.resolve(cwd), task)
 }
 
-/** Pins branch, validated tree, and turn abort for mutating agent git actions. */
+/**
+ * What the Git actions of one agent turn hold fixed. `branch` is the branch the checkout was on
+ * when the first began; undefined means HEAD was detached, or could not be read, and an action
+ * then goes on only while HEAD is still not on a branch. So a branch switch queued between a
+ * commit and a push cannot make the push or the pull request name another branch. `signal` ends
+ * with the turn: an action still waiting for its turn on the checkout does not begin. `tree` is the
+ * working copy as the turn's last attempt left it, which is what validation saw: a commit goes on
+ * only with files still as they were then, and with none known (undefined) no file can be checked,
+ * so none is committed. A caller with no scope (the Git panel, an MCP tool) holds nothing fixed.
+ */
 export interface GitScope {
   branch: string | undefined
   tree: string | undefined
@@ -117,7 +179,13 @@ export async function currentBranch(cwd: string): Promise<string | undefined> {
   return res.code === 0 ? res.out.trim() || undefined : undefined
 }
 
-/** Refuse when the turn aborted or the branch changed before the action ran. */
+/**
+ * Why an agent's action must not go on, asked when its turn on the checkout comes: the turn was
+ * stopped while the action waited, or a branch switch ahead of it moved the checkout off the
+ * branch the turn began on. An action already running is never asked: it finishes. A commit and a
+ * push ask inside their own turn; a pull request, which has no git function of its own, asks in
+ * the turn it takes through `alone`.
+ */
 export async function refusal(cwd: string, scope?: GitScope): Promise<string | undefined> {
   if (!scope) return undefined
   if (scope.signal?.aborted) return 'Stopped before it began.'
@@ -483,7 +551,7 @@ async function mergeForConflictsNow(
   if (!isSafeBranchName(base)) {
     return { ok: false, message: `"${base}" is not a valid branch name.`, files: [] }
   }
-  await gitRemote(cwd, ['fetch', 'origin', base], 120_000)
+  await gitRemote(cwd, ['fetch', 'origin', base], 120_000, 'origin')
   const from = await resolveConflictSource(cwd, base)
   if (!from) {
     return { ok: false, message: `Could not find ${base} to merge.`, files: [] }
@@ -719,9 +787,10 @@ async function withLineCounts<T extends Pick<GitStatus, 'staged' | 'unstaged' | 
   return { ...parsed, staged, unstaged, untracked, conflicts }
 }
 
-export async function status(cwd: string, base?: string): Promise<GitStatus> {
+/** Commit selection needs individual paths, including both sides of a rename. */
+export async function status(cwd: string, base?: string, individualFiles = false): Promise<GitStatus> {
   const [porcelain, tracking, baseMerge, remotes, unpublished] = await Promise.all([
-    git(cwd, ['status', '--porcelain=v1', '-z']),
+    git(cwd, ['status', '--porcelain=v1', '-z', ...(individualFiles ? ['--untracked-files=all', '--no-renames'] : [])]),
     git(cwd, ['rev-list', '--left-right', '--count', '@{upstream}...HEAD']),
     mergeBaseConflicts(cwd, base || undefined),
     git(cwd, ['remote']),
@@ -762,11 +831,9 @@ export async function recentCommits(cwd: string, limit = 5): Promise<GitCommit[]
   return res.code === 0 ? parseCommitLog(res.out) : []
 }
 
-const literalPaths = (files: string[]) => files.map((file) => `:(literal)${file}`)
-
 async function stageFiles(cwd: string, files: string[]): Promise<{ ok: boolean; message: string }> {
   if (!files.length) return { ok: false, message: 'Nothing safe to commit' }
-  const res = await git(cwd, ['add', '--', ...literalPaths(files)])
+  const res = await git(cwd, ['--literal-pathspecs', 'add', '--', ...files])
   return { ok: res.code === 0, message: cliFirstLine(res) }
 }
 
@@ -774,7 +841,7 @@ async function unstageFiles(cwd: string, files: string[]): Promise<{ ok: boolean
   if (!files.length) return { ok: true, message: '' }
   // No revision argument: `reset` defaults to HEAD, and falls back to the empty
   // tree on an unborn HEAD (a repo with no commits).
-  const res = await git(cwd, ['reset', '-q', '--', ...literalPaths(files)])
+  const res = await git(cwd, ['--literal-pathspecs', 'reset', '-q', '--', ...files])
   return { ok: res.code === 0, message: cliFirstLine(res) }
 }
 
@@ -787,6 +854,17 @@ async function restoreStagedFiles(
   const unstaged = await unstageFiles(cwd, added)
   if (!unstaged.ok) return unstaged
   return removed.length ? stageFiles(cwd, removed) : unstaged
+}
+
+/** Put `files` back to their state in the saved index tree; every other index entry stays as it is. */
+async function restoreSavedIndex(
+  cwd: string,
+  saved: string,
+  files: string[]
+): Promise<{ ok: boolean; message: string }> {
+  if (!files.length) return { ok: true, message: '' }
+  const res = await git(cwd, ['--literal-pathspecs', 'restore', '--staged', `--source=${saved}`, '--', ...files])
+  return { ok: res.code === 0, message: cliFirstLine(res) }
 }
 
 /** Keep only `files` that `requested` names, or all of them when nothing is requested. */
@@ -816,11 +894,14 @@ async function failedCommit(
   failure: string,
   fallback: string,
   hookRun?: GitHookRun,
-  saved?: string
+  saved?: string,
+  touched: string[] = []
 ): Promise<{ ok: false; error: string; hookRun?: GitHookRun }> {
-  // The saved index tree keeps exact staged contents; file-level restore is the fallback.
-  const exact = saved ? await git(cwd, ['read-tree', saved]) : undefined
-  const restored = exact?.code === 0 ? { ok: true, message: '' } : await restoreStagedFiles(cwd, added, removed)
+  // An agent commit saved the whole index before staging: put its files back exactly, partial staging
+  // included. Only the files Farol touched are restored, so staging another process added stays.
+  const restored = saved
+    ? await restoreSavedIndex(cwd, saved, touched)
+    : await restoreStagedFiles(cwd, added, removed)
   const message = failure || fallback
   return {
     ok: false,
@@ -850,8 +931,13 @@ async function pushNow(
   const st = await status(cwd)
   const blocked = pushBlockReason(st)
   if (blocked) return { ok: false, message: blocked }
-  const args = !st.upstream && st.remote ? ['push', '-u', st.remote, 'HEAD'] : ['push']
-  const res = await gitRemote(cwd, args, HOOK_RUN_TIMEOUT_MS)
+  // Always name the remote and ref: a bare `git push` follows push.default or remote.<name>.push and can publish other branches.
+  const target = st.upstream ? await upstreamTarget(cwd) : undefined
+  if (st.upstream && !target) return { ok: false, message: 'Could not read the upstream branch to push to.' }
+  // A remote name comes from repository config: one that looks like an option is never handed to git.
+  if (st.remote?.startsWith('-')) return { ok: false, message: 'The remote name is not valid.' }
+  const args = target ? ['push', '--', target.remote, `HEAD:${target.ref}`] : st.remote ? ['push', '-u', st.remote, 'HEAD'] : ['push']
+  const res = await gitRemote(cwd, args, HOOK_RUN_TIMEOUT_MS, !st.upstream ? st.remote : undefined)
   const line = cliFirstLine(res)
   if (res.code === 0) return { ok: true, message: line || 'Pushed' }
   const hookRun = await hookRunFor(cwd, 'push', (res.err || res.out).trim())
@@ -867,7 +953,9 @@ async function pullNow(cwd: string): Promise<{ ok: boolean; message: string }> {
   const st = await status(cwd)
   if (!st.upstream) return { ok: false, message: 'Set an upstream branch before pulling.' }
   if (!st.clean) return { ok: false, message: 'Commit or stash local changes before pulling.' }
-  const res = await gitRemote(cwd, ['pull', '--ff-only'], 120_000)
+  const fetched = await gitRemote(cwd, ['fetch'], 120_000)
+  // Merge without credentials, so the hooks it runs (post-merge) never see the grant.
+  const res = fetched.code === 0 ? await git(cwd, ['merge', '--ff-only', '@{upstream}'], 120_000) : fetched
   const line = cliFirstLine(res)
   return { ok: res.code === 0, message: line || (res.code === 0 ? 'Already up to date' : 'Pull failed') }
 }
@@ -875,12 +963,15 @@ async function pullNow(cwd: string): Promise<{ ok: boolean; message: string }> {
 async function commit(
   cwd: string,
   message: string
-): Promise<{ ok: boolean; message: string; hookRun?: GitHookRun }> {
+): Promise<{ ok: boolean; message: string; hookRun?: GitHookRun; commitId?: string }> {
   const trimmed = message.trim()
   if (!trimmed) return { ok: false, message: 'Commit message is empty' }
   const res = await git(cwd, ['commit', '-m', trimmed], HOOK_RUN_TIMEOUT_MS)
   const line = cliFirstLine(res)
-  if (res.code === 0) return { ok: true, message: line || 'Committed' }
+  if (res.code === 0) {
+    const summary = [...res.out.matchAll(/^\[[^\]\n]+\s([0-9a-f]{4,64})\] /gm)].at(-1)
+    return { ok: true, message: line || 'Committed', commitId: summary?.[1] }
+  }
   const hookRun = await hookRunFor(cwd, 'commit', (res.err || res.out).trim())
   return { ok: false, message: line || 'Commit failed', ...(hookRun ? { hookRun } : {}) }
 }
@@ -1091,35 +1182,68 @@ export async function draftPullRequest(
 }
 
 /**
- * Why an agent's commit of the `staged` files may not go on: their staged content is not what validation
- * saw. `scope.tree` is the working copy when the turn's last attempt ended; with none known, or when git
- * cannot say, every file counts as changed. Undefined when there is no scope, or the files are as they were.
+ * Check `paths` against the selection, then their content against the turn's validated snapshot.
+ * `differs` and `against` make the git command that lists which of the paths differ from the snapshot tree.
+ * NUL-separated paths and disabled rename detection preserve each exact filename.
  */
-async function staleStaged(cwd: string, scope: GitScope | undefined, staged: string[]): Promise<string | undefined> {
+async function scopeError(
+  cwd: string,
+  scope: GitScope | undefined,
+  selected: string[],
+  paths: string[],
+  differs: string[],
+  against: string[] = []
+): Promise<string | undefined> {
+  const allowed = new Set(selected)
+  if (paths.some((file) => !allowed.has(file))) return 'The staged files include paths outside the commit selection.'
   if (!scope || (scope.anyTree && !scope.tree)) return undefined
-  const res = scope.tree ? await git(cwd, ['diff-index', '--cached', '--name-only', '-z', scope.tree, '--', ...literalPaths(staged)]) : undefined
-  const changed = res?.code === 0 ? res.out.split('\0').filter(Boolean) : staged
+  const res = scope.tree ? await git(cwd, ['--literal-pathspecs', ...differs, '--name-only', '--no-renames', '-z', scope.tree, ...against, '--', ...paths]) : undefined
+  const changed = res?.code === 0 ? res.out.split('\0').filter(Boolean) : paths
   return changed.length ? staleFilesMessage(changed) : undefined
 }
 
-/** The index as a tree, so a refused agent commit can put it back exactly, partial staging included. Undefined with no scope; null when git cannot write it. */
+async function stagedCommitError(cwd: string, scope: GitScope | undefined, selected: string[]): Promise<string | undefined> {
+  const listed = await git(cwd, ['diff', '--cached', '--name-only', '--no-renames', '--no-ext-diff', '--no-textconv', '-z', '--'])
+  if (listed.code !== 0) return 'Could not read the staged files.'
+  return scopeError(cwd, scope, selected, listed.out.split('\0').filter(Boolean), ['diff-index', '--cached'])
+}
+
+/**
+ * Commit, and for an agent check what git committed: a pre-commit hook may stage other files or change
+ * the staged ones after `stagedCommitError` looked. Leave an invalid commit for the user to inspect.
+ */
+async function commitChecked(cwd: string, text: string, scope: GitScope | undefined, selected: string[]) {
+  if (!scope) return commit(cwd, text)
+  const done = await commit(cwd, text)
+  if (!done.ok) return done
+  // HEAD can change independently as soon as commit returns, so only a compare-and-swap may move it.
+  const head = done.commitId ? (await git(cwd, ['rev-parse', '--verify', `${done.commitId}^{commit}`])).out.trim() : ''
+  // Move the exact ref the turn began on, never the symbolic HEAD: a hook may have switched branches since.
+  // A turn that began detached has no branch, so only a HEAD that is still detached may be moved.
+  const branchRef = scope.branch ? `refs/heads/${scope.branch}` : (await git(cwd, ['symbolic-ref', '-q', 'HEAD'])).code === 0 ? '' : 'HEAD'
+  if (!head) return { ok: false, message: 'Could not identify the commit; inspect the repository.', committed: true }
+  const listed = await git(cwd, ['diff-tree', '--root', '--no-commit-id', '--name-only', '--no-renames', '-r', '-z', head])
+  const bad = listed.code === 0
+    ? await scopeError(cwd, scope, selected, listed.out.split('\0').filter(Boolean), ['diff-tree', '-r'], [head])
+    : 'Could not read the committed files.'
+  if (!bad) return done
+  // Undo the commit only while HEAD is still it: the old-value check makes update-ref fail instead of
+  // moving a branch another process advanced. The index keeps what the hook staged.
+  const parent = (await git(cwd, ['rev-parse', '--verify', '-q', `${head}^`])).out.trim()
+  const undone = parent && branchRef && (await git(cwd, ['update-ref', '-m', 'farol: undo out-of-scope commit', branchRef, parent, head])).code === 0
+  return undone ? { ok: false, message: bad } : { ok: false, message: `${bad} Inspect the commit before continuing.`, committed: true }
+}
+
+/** The index as a tree, so a failed agent commit can put it back exactly, partial staging included. Undefined with no scope; null when git cannot write it. */
 async function indexTree(cwd: string, scope: GitScope | undefined): Promise<string | undefined | null> {
   if (!scope) return undefined
   const res = await git(cwd, ['write-tree'])
   return res.code === 0 ? res.out.trim() : null
 }
 
-/** Refuse a commit whose staged files are not what validation saw, and restore the index saved before staging. */
-async function staleRefusal(
-  cwd: string,
-  scope: GitScope | undefined,
-  selected: string[],
-  saved: string | undefined | null
-): Promise<{ ok: false; error: string } | undefined> {
-  const stale = await staleStaged(cwd, scope, selected)
-  if (!stale) return undefined
-  const back = saved ? await git(cwd, ['read-tree', saved]) : undefined
-  return { ok: false, error: back?.code === 0 || !saved ? stale : `${stale}; Could not restore the staged files` }
+/** After an agent commit succeeded, give the files it left out their staging back, exactly as the saved index had it. */
+async function keepStaged(cwd: string, saved: string | undefined, removed: string[]): Promise<void> {
+  if (saved && removed.length) await git(cwd, ['--literal-pathspecs', 'restore', '--staged', `--source=${saved}`, '--', ...removed])
 }
 
 /** Make the index match `files`, commit, and restore its prior state on failure. */
@@ -1132,22 +1256,29 @@ export function commitAll(
   return alone(cwd, () => commitAllNow(cwd, message, files, scope))
 }
 
-/** Puts exactly `selected` in the index; the failure, if any, with the text to show when git said nothing. */
+type StageFailure = { message: string; fallback: string }
+
+/** Make the index hold exactly `selected`; for an agent, also match the turn's validated snapshot. */
 async function stageSelection(
   cwd: string,
-  st: GitStatus,
+  st: Awaited<ReturnType<typeof status>>,
   selected: string[],
-  removed: string[]
-): Promise<{ message: string; fallback: string } | undefined> {
+  removed: string[],
+  scope: GitScope | undefined
+): Promise<StageFailure | undefined> {
   const unstaged = await unstageFiles(cwd, removed)
   if (!unstaged.ok) return { message: unstaged.message, fallback: 'Could not update staged files' }
+
   // A deletion already in the index has nothing left for `git add` to match.
   const needsAdd = new Set([...st.unstaged, ...st.untracked].map((file) => file.path))
   const indexed = new Set(st.staged.filter((file) => file.kind === 'deleted').map((file) => file.path))
   const toStage = selected.filter((file) => needsAdd.has(file) || !indexed.has(file))
-  if (!toStage.length) return undefined
-  const staged = await stageFiles(cwd, toStage)
-  return staged.ok ? undefined : { message: staged.message, fallback: 'Could not stage changes' }
+  const staged = toStage.length ? await stageFiles(cwd, toStage) : undefined
+  if (staged && !staged.ok) return { message: staged.message, fallback: 'Could not stage changes' }
+
+  // An agent's commit holds only what validation checked: what is staged must match its snapshot.
+  const invalid = await stagedCommitError(cwd, scope, selected)
+  return invalid ? { message: invalid, fallback: 'Could not check the staged files' } : undefined
 }
 
 async function commitAllNow(
@@ -1158,7 +1289,7 @@ async function commitAllNow(
 ): Promise<{ ok: boolean; message?: string; error?: string; hookRun?: GitHookRun }> {
   const refused = await refusal(cwd, scope)
   if (refused) return { ok: false, error: refused }
-  const st = await status(cwd)
+  const st = await status(cwd, undefined, true)
   const blocked = commitBlockReason(st)
   if (blocked) return { ok: false, error: blocked }
 
@@ -1171,15 +1302,14 @@ async function commitAllNow(
   if (saved === null) return { ok: false, error: 'Could not read the staged files' }
   const { added, removed } = indexChanges(st, selected)
 
-  const failed = await stageSelection(cwd, st, selected, removed)
-  if (failed) return failedCommit(cwd, added, removed, failed.message, failed.fallback, undefined, saved)
-  // An agent's commit holds only what validation checked: what is staged must match its snapshot.
-  const stale = await staleRefusal(cwd, scope, selected, saved)
-  if (stale) return stale
-  const done = await commit(cwd, text)
+  const stageFailure = await stageSelection(cwd, st, selected, removed, scope)
+  if (stageFailure) return failedCommit(cwd, added, removed, stageFailure.message, stageFailure.fallback, undefined, saved, [...selected, ...removed])
+  const done = await commitChecked(cwd, text, scope, selected)
   if (!done.ok) {
-    return failedCommit(cwd, added, removed, done.message, 'Commit failed', done.hookRun, saved)
+    if ('committed' in done && done.committed) return { ok: false, error: done.message }
+    return failedCommit(cwd, added, removed, done.message, 'Commit failed', done.hookRun, saved, [...selected, ...removed])
   }
+  await keepStaged(cwd, saved, removed)
   return { ok: true, message: text }
 }
 

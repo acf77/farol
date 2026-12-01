@@ -159,7 +159,7 @@ export interface GitChanged {
 /** An agent had Farol perform a Git action: the Git log and the status follow it. */
 export interface GitActionEvent {
   projectPath: string
-  action: 'status' | 'commit' | 'push' | 'create_pr'
+  action: 'status' | 'diff' | 'log' | 'show' | 'commit' | 'push' | 'create_pr'
   ok: boolean
   message: string
 }
@@ -247,6 +247,8 @@ export interface PrDraft {
 
 export interface PullRequest {
   number: number
+  /** PR title, when GitHub reported it. */
+  title?: string
   hasConflicts: boolean
   /** PR base branch, when GitHub reported it. */
   base?: string
@@ -353,6 +355,17 @@ export const AGENT_LIVE: ReadonlySet<string> = new Set(['working', 'validating',
 /** How the developer answered an approval request; `expired` when nobody can answer any more. */
 export type ApprovalDecision = 'once' | 'chat' | 'deny' | 'expired'
 
+/** One piece of work for a subagent, as the agent's `delegate` or `delegate_many` call states it. */
+export interface DelegateTask {
+  /** A short label for the card; the first line of `task` when absent. */
+  title?: string
+  /** The coding CLI that runs it; Claude when absent. */
+  provider?: string
+  task: string
+  model?: string
+  context?: string
+}
+
 export interface AgentTaskRequest {
   id: string
   prompt: string
@@ -435,6 +448,10 @@ export type AgentTaskEvent =
       finishedAt?: number
       durationMs?: number
       runId?: string
+      /** A Git action Farol ran for the agent; `detail` is its result. Not a pipeline run. */
+      git?: { detail: string }
+      /** The chat's turn checkpoint the run belongs to; absent when the turn has none (Plan mode, outside git). */
+      turn?: number
     }
   /**
    * Plain-text stdout, appended to the assistant turn in progress.
@@ -471,14 +488,17 @@ export type AgentTaskEvent =
       decision?: ApprovalDecision
     }
   /**
-   * A subagent run the agent asked for with `delegate`; repeats when it ends.
-   * `parentToolId` is the agent's own `delegate` tool call, when its stream named one.
+   * A subagent run the agent asked for with `delegate` or `delegate_many`; repeats when it ends.
+   * `parentToolId` is the agent's own tool call, when its stream named one. `batchId` is shared by
+   * the runs of one `delegate_many` call, whose cards belong together.
    */
   | {
       kind: 'delegate'
       taskId: string
       delegateId: string
       parentToolId?: string
+      batchId?: string
+      title?: string
       provider: AiProvider
       model?: string
       task: string
@@ -493,7 +513,14 @@ export type AgentTaskEvent =
     }
   | { kind: 'user'; taskId: string; text: string }
   /** The chat's turn checkpoints changed; the turn panel should list them again. */
-  | { kind: 'turns'; taskId: string }
+  | {
+      kind: 'turns'
+      taskId: string
+      /** A turn ended: how many files it changed. */
+      finished?: { turn: number; fileCount: number }
+      /** A turn's file changes were put back; with `later`, so were those of every turn after it. */
+      undone?: { turn: number; later?: boolean }
+    }
   /** The task moved down its fallback chain after a provider-side failure. */
   | {
       kind: 'provider'
@@ -790,6 +817,8 @@ export interface FarolApi {
     revertPreview(taskId: string, turn: number, cwd?: string): Promise<{ files: TurnFile[]; fileCount: number } | { message: string }>
     /** Put the working copy back to before `turn`, after a safety checkpoint. Files only; refused while the agent works. */
     revertTurn(taskId: string, turn: number, cwd?: string): Promise<RevertOutcome>
+    /** Reverse exactly what `turn` changed, keeping later edits. Changes nothing when they overlap or while the agent works. */
+    undoTurn(taskId: string, turn: number, cwd?: string): Promise<RevertOutcome>
     /** Reply to an `asking` turn. `answers: null` dismisses the questions. */
     answer(
       taskId: string,
@@ -898,6 +927,8 @@ export interface FarolApi {
     reload(checkout: string): Promise<void>
     /** Closes the checkout's page. */
     dispose(checkout: string): Promise<void>
+    /** Whether something accepts connections on this port of 127.0.0.1 (400ms limit; no other host). */
+    probe(port: number): Promise<boolean>
     onState(cb: (event: BrowserEvent) => void): () => void
     onOpen(cb: (url: string) => void): () => void
   }

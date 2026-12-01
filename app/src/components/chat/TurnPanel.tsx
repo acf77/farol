@@ -115,7 +115,7 @@ export default function TurnPanel({ taskId, cwd, busy }: { taskId: string; cwd: 
   const shown = (all ? turns : turns.slice(-VISIBLE)).slice().reverse()
   return (
     <SideCard label="Turn checkpoints">
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '12px 12px 4px 16px' }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '0 0 8px' }}>
         <CardTitle title="TURNS" count={turns.length} />
       </div>
       {result && (
@@ -127,7 +127,7 @@ export default function TurnPanel({ taskId, cwd, busy }: { taskId: string; cwd: 
         <RevertConfirm turn={confirm.turn} preview={confirm.preview} busy={busy} working={working}
           onCancel={() => setConfirm(null)} onConfirm={() => revert(confirm.turn)} />
       )}
-      <div style={{ display: 'flex', flexDirection: 'column', padding: '0 8px 12px 16px' }}>
+      <div style={{ display: 'flex', flexDirection: 'column', padding: 0 }}>
         {shown.map((turn) => (
           <div key={turn.turn} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
             <button type="button" className="bf-focus bf-row" aria-expanded={open === turn.turn}

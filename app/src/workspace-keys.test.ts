@@ -9,7 +9,6 @@ function makeCtx(overrides: Partial<WorkspaceKeyCtx> = {}): WorkspaceKeyCtx {
     editor: null,
     paletteOpen: false,
     settingsOpen: false,
-    gitOpen: false,
     setSettingsOpen: vi.fn(),
     activeTab: 'tab-1',
     active: undefined,
@@ -27,6 +26,7 @@ function makeCtx(overrides: Partial<WorkspaceKeyCtx> = {}): WorkspaceKeyCtx {
     setActiveTab: vi.fn(),
     saveCodeFile: vi.fn(),
     closeCodeTab: vi.fn(),
+    toggleSourceControl: vi.fn(),
     ...overrides
   }
 }
@@ -126,5 +126,32 @@ describe('split shortcut', () => {
     handleWorkspaceKeyDown(modKey('1'), ctx)
     expect(ctx.setActiveTab).toHaveBeenCalledWith('tab-1')
     expect(ctx.revealSurface).toHaveBeenCalledWith('terminal')
+  })
+})
+
+describe('source control shortcut', () => {
+  it('toggles the Changes tab on Mod+Shift+G', () => {
+    const ctx = makeCtx()
+    const event = modKey('G', { shiftKey: true })
+    handleWorkspaceKeyDown(event, ctx)
+    expect(ctx.toggleSourceControl).toHaveBeenCalledTimes(1)
+    expect(event.preventDefault).toHaveBeenCalled()
+  })
+
+  it('leaves plain Mod+G, Alt combinations and open dialogs alone', () => {
+    const ctx = makeCtx()
+    handleWorkspaceKeyDown(modKey('g'), ctx)
+    handleWorkspaceKeyDown(modKey('G', { shiftKey: true, altKey: true }), ctx)
+    expect(ctx.toggleSourceControl).not.toHaveBeenCalled()
+
+    const palette = makeCtx({ paletteOpen: true })
+    handleWorkspaceKeyDown(modKey('G', { shiftKey: true }), palette)
+    expect(palette.toggleSourceControl).not.toHaveBeenCalled()
+  })
+
+  it('does not disturb the split shortcut on the same modifier', () => {
+    const ctx = makeCtx({ focus: 'code', surfaces: ['code'] })
+    handleWorkspaceKeyDown(modKey('d', { shiftKey: true }), ctx)
+    expect(ctx.toggleSourceControl).not.toHaveBeenCalled()
   })
 })

@@ -1,3 +1,5 @@
+import { waitUntil } from './wait-until'
+
 /**
  * Kill a process and, on Unix, its process group. AI CLIs and pipeline
  * shells spawn children; signalling only the parent leaves them running,
@@ -49,11 +51,6 @@ export function stillRunning(pids: number[]): number[] {
 }
 
 /** Wait until every pid is gone. Resolves false when one is still running after `timeoutMs`. */
-export async function waitForExit(pids: number[], timeoutMs = 3000): Promise<boolean> {
-  const deadline = Date.now() + timeoutMs
-  while (stillRunning(pids).length) {
-    if (Date.now() >= deadline) return false
-    await new Promise((resolve) => setTimeout(resolve, 25))
-  }
-  return true
+export function waitForExit(pids: number[], timeoutMs = 3000): Promise<boolean> {
+  return waitUntil(() => !stillRunning(pids).length, timeoutMs)
 }

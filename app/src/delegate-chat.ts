@@ -24,7 +24,7 @@ function delegateText(card: AgentDelegateCard): string {
         ? `${label} subagent finished`
         : `${label} subagent failed`
   const undone = card.undone === 'restore' ? 'Checkout restored to before it ran.' : card.undone ? 'Its changes were undone.' : ''
-  return [`${head}: ${card.task}`, card.diffStat, undone].filter(Boolean).join('\n')
+  return [`${head}: ${card.title ?? card.task}`, card.diffStat, undone].filter(Boolean).join('\n')
 }
 
 function message(card: AgentDelegateCard): AgentMessage {
@@ -40,6 +40,8 @@ export function applyDelegateEvent(messages: AgentMessage[], event: DelegateEven
     tools: existing?.tools ?? [],
     said: existing?.said ?? '',
     delegateId: event.delegateId,
+    ...(event.batchId ? { batchId: event.batchId } : {}),
+    ...(event.title ? { title: event.title } : {}),
     provider: event.provider,
     ...(event.model ? { model: event.model } : {}),
     task: event.task,

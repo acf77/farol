@@ -75,7 +75,7 @@ export const PIPELINE_MCP_TOOLS = [`mcp__${MCP_SERVER_KEY}__list_pipelines`, `mc
  * Git action with a `FAROL_GIT` line, which Farol performs once validation has passed and
  * with the files the turn changed, so Chat must not call these.
  */
-export const GIT_MCP_TOOLS = ['git_status', 'git_commit', 'git_push', 'git_create_pr'].map(
+export const GIT_MCP_TOOLS = ['git_status', 'git_diff', 'git_log', 'git_show', 'git_commit', 'git_push', 'git_create_pr'].map(
   (name) => `mcp__${MCP_SERVER_KEY}__${name}`
 )
 
@@ -84,16 +84,22 @@ export const GIT_MCP_TOOLS = ['git_status', 'git_commit', 'git_push', 'git_creat
  * start the server at all: a server with no tools fails the client's tool
  * listing and shows up as a broken server.
  */
-export const MANAGED_MCP_TOOLS = ['delegate', 'approve'] as const
+export const MANAGED_MCP_TOOLS = ['delegate', 'delegate_many', 'approve'] as const
 export type ManagedTool = (typeof MANAGED_MCP_TOOLS)[number]
 
+/** Most subagents one `delegate_many` call runs at the same time. */
+export const MAX_PARALLEL_SUBAGENTS = 3
+
 /**
- * The tools one run's server offers: `delegate` for the chat's own agent
- * (never a subagent's), and `approve` only where Claude asks through it — no
- * other CLI needs it, and a model that sees it might call it.
+ * The tools one run's server offers: `delegate` and `delegate_many` for the
+ * chat's own agent (never a subagent's), and `approve` only where Claude asks
+ * through it — no other CLI needs it, and a model that sees it might call it.
  */
 export function managedToolsFor(run: { subagent: boolean; claudeAsks: boolean }): ManagedTool[] {
-  return [...(run.subagent ? [] : (['delegate'] as const)), ...(run.claudeAsks ? (['approve'] as const) : [])]
+  return [
+    ...(run.subagent ? [] : (['delegate', 'delegate_many'] as const)),
+    ...(run.claudeAsks ? (['approve'] as const) : [])
+  ]
 }
 
 /** The tools `env` names; absent means all of them, as before `FAROL_TOOLS` existed. */
@@ -108,16 +114,14 @@ export function servedTools(env: Record<string, string | undefined>): ManagedToo
  * developer in Chat whether a tool call may run.
  */
 export const APPROVE_TOOL = `mcp__${MANAGED_MCP_SERVER_KEY}__approve`
-/** Farol's own delegate tool, which never needs the developer's approval. */
-export const DELEGATE_TOOL = `mcp__${MANAGED_MCP_SERVER_KEY}__delegate`
+/** Farol's own tools for handing work to subagents, which never need the developer's approval. */
+export const DELEGATE_TOOLS = (['delegate', 'delegate_many'] as const).map(
+  (tool) => `mcp__${MANAGED_MCP_SERVER_KEY}__${tool}`
+)
 
-/** How each provider names the managed `delegate` call: Claude, Codex, and ACP CLIs (OpenCode, OMP). */
+/** The supported managed CLI's name for one of those tools. */
 export function isDelegateToolName(name: string): boolean {
-  return (
-    name === DELEGATE_TOOL ||
-    name === `${MANAGED_MCP_SERVER_KEY}.delegate` ||
-    name === `${MANAGED_MCP_SERVER_KEY}_delegate`
-  )
+  return DELEGATE_TOOLS.includes(name)
 }
 
 /**
@@ -154,25 +158,4 @@ export function managedMcpEntry(
 /** Inline value for Claude's `--mcp-config`, which takes a JSON string as well as a path. */
 export function claudeMcpConfig(entry: McpServerEntry): string {
   return JSON.stringify({ mcpServers: { [MANAGED_MCP_SERVER_KEY]: entry } })
-}
-
-/**
- * `-c` overrides that add the managed server to one Codex run without
- * touching the user's `config.toml`. Codex parses each value as TOML, and a
- * JSON string or string array is valid TOML.
- */
-export function codexMcpOverrides(entry: McpServerEntry): string[] {
-  const key = `mcp_servers.${MANAGED_MCP_SERVER_KEY}`
-  const env = Object.entries(entry.env ?? {})
-    .map(([name, value]) => `${JSON.stringify(name)} = ${JSON.stringify(value)}`)
-    .join(', ')
-  return [
-    '-c',
-    `${key}.command=${JSON.stringify(entry.command)}`,
-    '-c',
-    `${key}.args=${JSON.stringify(entry.args)}`,
-    ...(env ? ['-c', `${key}.env={ ${env} }`] : []),
-    '-c',
-    `${key}.tool_timeout_sec=${MANAGED_TOOL_TIMEOUT_SEC}`
-  ]
 }

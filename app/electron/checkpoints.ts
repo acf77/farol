@@ -141,8 +141,8 @@ function serial<T>(taskId: string, work: () => Promise<T>): Promise<T | undefine
 export interface TurnRecord {
   /** The turn's number once its checkpoint is written; undefined if git refused. */
   started: Promise<number | undefined>
-  /** Write the end of the turn and prune old checkpoints. Never throws. */
-  finish(after: Capture | undefined, limit?: number): Promise<void>
+  /** Write the end of the turn and prune old checkpoints. Never throws; resolves to the finished turn, or undefined if git refused. */
+  finish(after: Capture | undefined, limit?: number): Promise<TurnInfo | undefined>
 }
 
 /**
@@ -173,10 +173,10 @@ export function startTurn(
     await writeCheckpoint(cwd, taskId, meta(turn), before.tree)
     return turn
   })
-  const finish = async (after: Capture | undefined, limit = DEFAULT_CHECKPOINT_LIMIT): Promise<void> => {
-    await serial(taskId, async () => {
+  const finish = (after: Capture | undefined, limit = DEFAULT_CHECKPOINT_LIMIT): Promise<TurnInfo | undefined> =>
+    serial(taskId, async () => {
       const turn = await started
-      if (turn === undefined) return
+      if (turn === undefined) return undefined
       const end = after ?? { tree: before.tree, skipped: [] }
       const files = await diffFiles(cwd, before.tree, end.tree)
       const done: TurnInfo = {
@@ -190,8 +190,8 @@ export function startTurn(
       await writeCheckpoint(cwd, taskId, done, before.tree, end.tree)
       if (done.skipped.length) console.warn(`[checkpoints] ${taskId} turn ${turn} skipped files over the size limit:`, done.skipped)
       await trim(cwd, taskId, limit)
+      return done
     })
-  }
   return { started, finish }
 }
 
@@ -254,6 +254,36 @@ export async function revertToTurn(cwd: string, taskId: string, turn: number, li
   const fileCount = (await diffFiles(cwd, now.tree, trees.before)).length
   try {
     await applyChange(cwd, now.tree, trees.before, false)
+    return { ok: true, fileCount }
+  } catch (error) {
+    return { ok: false, message: `The files could not be restored: ${error instanceof Error ? error.message : String(error)}` }
+  } finally {
+    await safety.finish(await captureLimited(cwd, CHECKPOINT_MAX_FILE_BYTES).catch(() => undefined), limit)
+  }
+}
+
+/**
+ * Reverse exactly what `turn` changed and nothing else: edits made since stay
+ * when they do not overlap, and when one does, no file is touched. The state
+ * being replaced is saved first as its own checkpoint, as a revert does.
+ */
+export async function undoTurn(cwd: string, taskId: string, turn: number, limit?: number): Promise<RevertOutcome> {
+  const trees = await turnTrees(cwd, taskId, turn)
+  if (!trees) return { ok: false, message: 'This turn is no longer saved.' }
+  const { before, after } = trees
+  if (!after) return { ok: false, message: 'This turn has no file changes to undo.' }
+  const now = await captureLimited(cwd, CHECKPOINT_MAX_FILE_BYTES)
+  if (!now) return { ok: false, message: 'This folder is not a git checkout.' }
+  try {
+    await applyChange(cwd, after, before, true)
+  } catch {
+    return { ok: false, message: 'Later changes overlap with this turn’s, so nothing was undone.' }
+  }
+  const safety = startTurn(cwd, taskId, now, `Undo turn ${turn}`, 'revert')
+  if ((await safety.started) === undefined) return { ok: false, message: 'Could not save a safety checkpoint, so nothing was changed.' }
+  const fileCount = (await diffFiles(cwd, before, after)).length
+  try {
+    await applyChange(cwd, after, before, false)
     return { ok: true, fileCount }
   } catch (error) {
     return { ok: false, message: `The files could not be restored: ${error instanceof Error ? error.message : String(error)}` }

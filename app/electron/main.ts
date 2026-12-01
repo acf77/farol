@@ -1,5 +1,5 @@
 import { scanAgents } from './agent-scan'
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, shell as electronShell } from 'electron'
 import path from 'path'
 import fs from 'fs'
 import type {
@@ -55,9 +55,9 @@ import {
   MCP_CONFIG_REL_PATHS,
   type McpServerEntry
 } from '../shared/mcp-config'
-import { codexHookCommand } from '../shared/codex-hook'
 import type { ProjectSession } from '../shared/session'
 import { pruneTrees } from './delegate-snapshot'
+import { sweepSubagentWorktrees } from './subagent-worktree'
 import { pruneCheckpoints } from './checkpoints'
 import { BRIDGE_ENV, socketPathFor, takeLines, type BridgeReply, type BridgeRequest } from '../shared/bridge'
 import { isAiProvider, normalizeEffort } from '../shared/ai'
@@ -66,16 +66,17 @@ import { appendTail, plainText } from '../shared/terminal'
 import { AgentController } from './agent-controller'
 import { createTodoStore } from './todos'
 import { createCustomPromptStore } from './custom-prompts'
-import { parseTodos } from '../shared/todos'
+import { mergeTodos, parseTodos } from '../shared/todos'
 import { closedProjects } from '../shared/session'
 import { owningWorktree } from '../shared/worktree'
 import { CHECKOUT_LOCKED, awaitIdle, checkoutLocked, lockCheckout, unlockCheckout } from './checkout-lock'
 import { scopedRuntimeId } from '../shared/runtime'
 import net from 'net'
+import { BrowserManager } from './browser'
+import { probeLocalPort } from './port-probe'
+import { isHttpUrl, normalizeBrowserUrl, parseBrowserBounds } from '../shared/browser'
 import { randomBytes } from 'crypto'
 import os from 'os'
-import { BrowserManager } from './browser'
-import { isHttpUrl, normalizeBrowserUrl, parseBrowserBounds } from '../shared/browser'
 import { ProcRegistry } from './proc-sessions'
 import { listPorts, ProcSampler } from './proc-sampler'
 import { ProcCleanup } from './proc-cleanup'
@@ -141,8 +142,7 @@ const agents = new AgentController(
   loadPipelines,
   MANAGED_MCP_TOOLS.length
     ? {
-        mcp: (taskId, delegateId, tools) => managedMcpEntry(managedScript('mcp.js'), taskId, delegateId, tools),
-        codexHook: (taskId, delegateId) => codexHookCommand(managedMcpEntry(managedScript('codex-hook.js'), taskId, delegateId))
+        mcp: (taskId, delegateId, tools) => managedMcpEntry(managedScript('mcp.js'), taskId, delegateId, tools)
       }
     : undefined,
   procs,
@@ -181,7 +181,7 @@ function createWindow(): void {
     minWidth: 860,
     minHeight: 520,
     show: false,
-    ...(process.platform === 'darwin' ? { titleBarStyle: 'hiddenInset' as const } : {}),
+    ...(process.platform === 'darwin' ? { titleBarStyle: 'hiddenInset' as const, trafficLightPosition: { x: 24, y: 20 } } : {}),
     backgroundColor: '#181817',
     ...(icon ? { icon } : {}),
     webPreferences: {
@@ -211,14 +211,13 @@ function createWindow(): void {
     win = null
   })
 
-  // Keep navigation inside the app.
+  // Keep navigation inside the app; send real http(s) links to the system browser.
   win.webContents.setWindowOpenHandler(({ url }) => {
-    openInBrowser(url)
+    openInAppBrowser(url)
     return { action: 'deny' }
   })
-  win.webContents.on('will-navigate', (event, url) => {
+  win.webContents.on('will-navigate', (event) => {
     event.preventDefault()
-    openInBrowser(url)
   })
   // OOM / GPU faults kill the renderer and leave an empty frame — reload it.
   win.webContents.on('render-process-gone', (_event, details) => {
@@ -333,13 +332,22 @@ async function openFeedback(template: FeedbackTemplate): Promise<boolean> {
   )
 }
 
-/** Sends an HTTP(S) link to the active workspace. */
-function openInBrowser(url: string): boolean {
-  if (!isHttpUrl(url)) return false
-  const normalized = normalizeBrowserUrl(url)
+/** Sends an HTTP(S) link to the workspace's Browser panel. */
+function openInAppBrowser(url: string): boolean {
+  const normalized = isHttpUrl(url) ? normalizeBrowserUrl(url) : null
   if (!normalized || !win || win.isDestroyed()) return false
   send('browser:open', normalized)
   return true
+}
+
+/** Opens `url` in the system browser; false when the system could not, so callers do not act as if it opened. */
+async function openInBrowser(url: string): Promise<boolean> {
+  try {
+    await electronShell.openExternal(url)
+    return true
+  } catch {
+    return false
+  }
 }
 
 async function openProjectDialog() {
@@ -683,7 +691,8 @@ function listenBridge(
   server.on('close', () => {
     if (bridges.get(file) === server) bridges.delete(file)
   })
-  server.listen(file)
+  // Owner only: another user on this machine cannot reach the bridge. (On Windows a named pipe has no mode; the error is ignored.)
+  server.listen(file, () => fs.chmod(file, 0o600, () => undefined))
   bridges.set(file, server)
   return server
 }
@@ -731,11 +740,7 @@ function startManagedBridge(): void {
       )
       return { id: req.id, ok: true, op: 'approve', ...answer }
     }
-    const result = await agents.delegate(
-      req.taskId,
-      { provider: req.provider, model: req.model, task: req.task, context: req.context },
-      signal
-    )
+    const result = await agents.delegate(req.taskId, { tasks: req.tasks }, signal)
     return result.ok
       ? { id: req.id, ok: true, op: 'delegate', text: result.text, failed: result.failed }
       : { id: req.id, ok: false, message: result.message }
@@ -915,7 +920,7 @@ function registerSessionIpc(): void {
     const { paths } = await loadOpenProjects()
     const checkouts = await Promise.all(paths.map(checkoutOf))
     if (!checkouts.includes(key)) throw new Error('Not an open checkout')
-    await todos.save(key, next, previous)
+    await todos.save(key, mergeTodos(previous, next, undefined, Date.now()), previous)
   })
   ipcMain.handle('pipelines:load', async (_e, projectPath: string) => {
     void pipelineFiles.watch(projectPath)
@@ -1129,21 +1134,35 @@ function registerTaskIpc(): void {
   registerTurnIpc()
 }
 
-/** Per-turn checkpoints: list, preview a revert, revert. Input comes from the renderer, so it is checked. */
+/**
+ * Per-turn checkpoints: list, preview a revert, revert, undo. Input comes from the renderer, so it is
+ * checked. A `cwd` it names (a chat the app no longer runs) must be inside an open project or one of
+ * its linked worktrees, and the action runs in the folder that check resolved.
+ */
 function registerTurnIpc(): void {
-  const turnArgs = (taskId: unknown, turn: unknown, cwd: unknown) =>
-    typeof taskId === 'string' && Number.isInteger(turn) && (turn as number) > 0 && (cwd === undefined || typeof cwd === 'string')
-  ipcMain.handle('agent:turns', (_e, taskId: unknown, cwd?: unknown) =>
-    typeof taskId === 'string' && (cwd === undefined || typeof cwd === 'string') ? agents.turns(taskId, cwd) : []
-  )
-  ipcMain.handle('agent:revertPreview', (_e, taskId: unknown, turn: unknown, cwd?: unknown) =>
-    turnArgs(taskId, turn, cwd) ? agents.revertPreview(taskId as string, turn as number, cwd as string | undefined) : { message: 'Invalid request.' }
-  )
-  ipcMain.handle('agent:revertTurn', (_e, taskId: unknown, turn: unknown, cwd?: unknown) =>
-    turnArgs(taskId, turn, cwd)
-      ? agents.revertTurn(taskId as string, turn as number, cwd as string | undefined)
-      : { ok: false, message: 'Invalid request.' }
-  )
+  const turnArgs = (taskId: unknown, turn: unknown) => typeof taskId === 'string' && Number.isInteger(turn) && (turn as number) > 0
+  /** `{}` when no cwd was named, the resolved folder when it is inside an open project, undefined otherwise. */
+  const turnDir = async (cwd: unknown): Promise<{ dir?: string } | undefined> => {
+    if (cwd === undefined) return {}
+    const hit = await openProjectDir(cwd)
+    return hit && { dir: hit.dir }
+  }
+  ipcMain.handle('agent:turns', async (_e, taskId: unknown, cwd?: unknown) => {
+    const where = await turnDir(cwd)
+    return typeof taskId === 'string' && where ? agents.turns(taskId, where.dir) : []
+  })
+  ipcMain.handle('agent:revertPreview', async (_e, taskId: unknown, turn: unknown, cwd?: unknown) => {
+    const where = await turnDir(cwd)
+    return turnArgs(taskId, turn) && where ? agents.revertPreview(taskId as string, turn as number, where.dir) : { message: 'Invalid request.' }
+  })
+  ipcMain.handle('agent:revertTurn', async (_e, taskId: unknown, turn: unknown, cwd?: unknown) => {
+    const where = await turnDir(cwd)
+    return turnArgs(taskId, turn) && where ? agents.revertTurn(taskId as string, turn as number, where.dir) : { ok: false, message: 'Invalid request.' }
+  })
+  ipcMain.handle('agent:undoTurn', async (_e, taskId: unknown, turn: unknown, cwd?: unknown) => {
+    const where = await turnDir(cwd)
+    return turnArgs(taskId, turn) && where ? agents.undoTurn(taskId as string, turn as number, where.dir) : { ok: false, message: 'Invalid request.' }
+  })
 }
 
 function registerRemoteIpc(): void {
@@ -1178,6 +1197,8 @@ function registerBrowserIpc(): void {
     const k = key(checkout)
     return k ? browsers.navigate(k, input) : false
   })
+  // Answers only "does 127.0.0.1:<port> accept a connection?"; the port is validated in the probe.
+  ipcMain.handle('browser:probe', (_e, port: unknown) => probeLocalPort(port))
   for (const action of ['back', 'forward', 'reload', 'dispose'] as const) {
     ipcMain.handle(`browser:${action}`, (_e, checkout: unknown) => {
       const k = key(checkout)
@@ -1287,6 +1308,7 @@ app.whenReady().then(() => {
   applyBrandIcon()
   registerIpc()
   startManagedBridge()
+  void sweepSubagentWorktrees().catch(() => undefined)
   // Mirrors the OpenRouter CLI choice before anything spawns an agent.
   void loadSettings().then(rememberMemoryLimits)
   buildMenu()

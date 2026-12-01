@@ -1,9 +1,13 @@
 import fs from 'fs'
 import path from 'path'
 
-/** Path confinement for checkouts; symlinks are resolved before compare. */
+/**
+ * Keeping a request inside the checkouts it may touch. Paths are compared by where they really
+ * are, with every symlink resolved: a link inside a project that leads to another repository is
+ * not inside the project, however its path is written.
+ */
 
-/** Whether `dir` is `root` or inside it (paths already resolved). */
+/** Whether `dir` is `root` or inside it. Resolve both first: this compares paths, it does not follow links. */
 export function isInside(root: string, dir: string): boolean {
   const rel = path.relative(root, dir)
   return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))
@@ -19,7 +23,11 @@ export async function realPath(p: unknown): Promise<string | undefined> {
   }
 }
 
-/** Resolved `dir` when it lies under a `roots` entry; use the returned path to run work. */
+/**
+ * Where `dir` really is, when that is one of `roots` or inside one; undefined otherwise. `dir`
+ * is what a caller sent, so it may be anything. Run in the `dir` returned, not the one passed in,
+ * so that what was checked is what runs. `checkout` is the entry of `roots` that holds it, as given.
+ */
 export async function confineTo(
   roots: readonly string[],
   dir: unknown
@@ -33,7 +41,11 @@ export async function confineTo(
   return undefined
 }
 
-/** Like `confineTo`, also searching linked worktrees from `worktreesOf`. */
+/**
+ * `confineTo` across projects: where `dir` really is, when it is inside one of `projects` or
+ * inside a linked worktree of one, which `worktreesOf` names. Every project's own folder is
+ * tried before any worktree is asked for, so the usual case runs no git.
+ */
 export async function confineToProjects(
   projects: readonly string[],
   worktreesOf: (project: string) => Promise<readonly string[]>,

@@ -26,6 +26,15 @@ describe('delegate chat cards', () => {
     expect(messages[1].text).toContain('a.ts | 2 +-')
   })
 
+  it('keeps the title and batch of a run on its card, and shows the title in the text', () => {
+    const messages = applyDelegateEvent([], { ...start, title: 'Tests', batchId: 't:d1' })
+    expect(messages[0].delegate).toMatchObject({ title: 'Tests', batchId: 't:d1' })
+    expect(messages[0].text).toContain('Codex subagent working: Tests')
+    const ended = applyDelegateEvent(messages, { ...start, title: 'Tests', batchId: 't:d1', state: 'done' })
+    expect(ended).toHaveLength(1)
+    expect(ended[0].delegate).toMatchObject({ title: 'Tests', batchId: 't:d1', state: 'done' })
+  })
+
   it('folds the subagent’s tools and words into its card, not the transcript', () => {
     let messages = applyDelegateEvent([], start)
     const tool = { kind: 'tool', taskId: 't', delegateId: 't:d1', toolId: 't:d1:x', name: 'shell', detail: 'ls', state: 'running' } as const

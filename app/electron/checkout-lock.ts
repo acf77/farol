@@ -1,6 +1,7 @@
 import fs from 'fs'
 import path from 'path'
-import { isInside } from '../shared/worktree'
+import { isInside } from './confine'
+import { waitUntil } from './wait-until'
 
 /** Folders being deleted. Nothing may start work inside one until it is unlocked. */
 const locked = new Set<string>()
@@ -13,6 +14,19 @@ function canonical(p: string): string {
     return fs.realpathSync(p)
   } catch {
     return path.resolve(p)
+  }
+}
+
+/**
+ * The folder of the repository that holds `cwd`: the nearest folder above it with a `.git` entry (a folder, or
+ * the file of a linked worktree), or `cwd` itself outside any repository. A snapshot, an undo and a revert act
+ * on all of it, whichever folder inside it a chat works in, so they are guarded by this, not by `cwd`.
+ */
+export function repositoryOf(cwd: string): string {
+  const start = canonical(cwd)
+  for (let dir = start; ; dir = path.dirname(dir)) {
+    if (fs.existsSync(path.join(dir, '.git'))) return dir
+    if (path.dirname(dir) === dir) return start
   }
 }
 
@@ -51,13 +65,8 @@ export function trackWork<T>(cwd: string, work: Promise<T>): Promise<T> {
 }
 
 /** Wait until no tracked work runs inside `dir`. Resolves false when `timeoutMs` passes first. */
-export async function awaitIdle(dir: string, timeoutMs = 10_000): Promise<boolean> {
-  const deadline = Date.now() + timeoutMs
-  while ([...inflight].some((entry) => insideCheckout(dir, entry.cwd))) {
-    if (Date.now() >= deadline) return false
-    await new Promise((resolve) => setTimeout(resolve, 25))
-  }
-  return true
+export function awaitIdle(dir: string, timeoutMs = 10_000): Promise<boolean> {
+  return waitUntil(() => ![...inflight].some((entry) => insideCheckout(dir, entry.cwd)), timeoutMs)
 }
 
 /** Wait for `work`, but at most `timeoutMs`. True when it finished first. */

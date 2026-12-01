@@ -1,14 +1,14 @@
 import { useEffect, useState } from 'react'
 import type { Project } from '@shared/types'
-import { C } from '../theme'
+import { C, MONO } from '../theme'
 import type { View } from '../types'
 import { SURFACES, SURFACE_LABEL, type Surface } from '../workspace-layout'
 import { REMOTE_ENABLED } from '@shared/features'
+import { gitBadge, type GitRailState } from '../git-rail'
 import AccountMenu from './AccountMenu'
 import { CHROME_ROW } from './side-panel'
 import ActivityDot from './ActivityDot'
 import { SettingsIcon } from './icons'
-import { Globe } from 'lucide-react'
 
 interface Props {
   project: Project | null
@@ -28,13 +28,17 @@ interface Props {
   updateVersion: string | null
   onInstallUpdate: () => void
   onOpenSettings: () => void
-  onOpenBrowser: () => void
+  onOpenCommands: () => void
+  /** Working-tree state, for the count on the source control toggle. */
+  git?: GitRailState | null
+  /** The right column is open on its Changes tab. */
+  sourceControlOpen?: boolean
+  /** Show or hide the Changes tab (⌘⇧G). Without it, the toggle is not drawn. */
+  onToggleSourceControl?: () => void
 }
 
 const drag = { WebkitAppRegion: 'drag' } as React.CSSProperties
 const noDrag = { WebkitAppRegion: 'no-drag' } as React.CSSProperties
-
-const SOFT = 'oklch(1 0 0 / 0.06)'
 
 const menuItem: React.CSSProperties = {
   display: 'block',
@@ -45,20 +49,68 @@ const menuItem: React.CSSProperties = {
   color: C.text
 }
 
-const VIEWS: { key: View; label: string; shortcut: string }[] = [
-  { key: 'chat', label: 'Chat', shortcut: '⌘1' },
-  { key: 'code', label: 'Code', shortcut: '⌘2' },
-  { key: 'terminal', label: 'Terminal', shortcut: '⌘3' },
-  { key: 'split', label: 'Split', shortcut: '⌘4' }
+/** `digit` is the ⌘ shortcut; the Chat · Browser preset has none, so Split keeps ⌘5. */
+const VIEWS: { key: View; label: string; digit?: string }[] = [
+  { key: 'chat', label: 'Chat', digit: '1' },
+  { key: 'code', label: 'Code', digit: '2' },
+  { key: 'terminal', label: 'Terminal', digit: '3' },
+  { key: 'browser', label: 'Browser', digit: '4' },
+  { key: 'chat-browser', label: 'Chat · Browser' },
+  { key: 'split', label: 'Split', digit: '5' }
 ]
 
-/** The two-pane glyph the design uses on the Split segment and the split menu trigger. */
+const viewTitle = (v: (typeof VIEWS)[number]): string => (v.digit ? `${v.label} (⌘${v.digit})` : v.label)
+
+/** The two-pane glyph the design uses on the split menu trigger. */
 function SplitGlyph({ size }: { size: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden>
       <rect x="1.5" y="2.5" width="13" height="11" rx="2" />
       <path d="M8 2.5v11" />
     </svg>
+  )
+}
+
+/** The git-branch glyph on the source control toggle: two commits, a branch and the line between. */
+function GitBranchGlyph() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" aria-hidden style={{ display: 'block', flex: 'none' }}>
+      <circle cx="4" cy="3" r="1.6" />
+      <circle cx="4" cy="11" r="1.6" />
+      <circle cx="10" cy="5.5" r="1.6" />
+      <path d="M4 4.6v4.8M10 7.1c0 2-2.5 2-6 3" />
+    </svg>
+  )
+}
+
+/** Title bar toggle for the Changes tab: the count is amber for changes, red for conflicts. */
+export function SourceControlToggle({ git, open, onToggle }: { git: GitRailState | null | undefined; open: boolean; onToggle: () => void }) {
+  const badge = gitBadge(git)
+  return (
+    <button
+      type="button"
+      className="bf-focus bf-icon-btn"
+      onClick={onToggle}
+      title="Source control (⌘⇧G)"
+      aria-label="Source control"
+      aria-pressed={open}
+      style={{
+        ...noDrag,
+        display: 'inline-flex',
+        alignItems: 'center',
+        gap: 6,
+        height: 24,
+        padding: '0 8px',
+        border: 0,
+        borderRadius: 12,
+        background: open ? C.hair : 'transparent',
+        color: open ? C.text : badge ? C.textMuted : C.faint,
+        cursor: 'pointer'
+      }}
+    >
+      <GitBranchGlyph />
+      {badge && <span style={{ fontFamily: MONO, fontSize: 11, lineHeight: '16px', color: badge.conflict ? C.red : C.yellow }}>{badge.count}</span>}
+    </button>
   )
 }
 
@@ -160,16 +212,19 @@ export default function Toolbar({
   updateVersion,
   onInstallUpdate,
   onOpenSettings,
-  onOpenBrowser
+  onOpenCommands,
+  git,
+  sourceControlOpen,
+  onToggleSourceControl
 }: Props) {
   const [splitOpen, setSplitOpen] = useState(false)
 
-  /** ⌘1–⌘4 jump between the views, as the segment tooltips promise. */
+  /** ⌘1–⌘5 jump between the views, as the segment tooltips promise. */
   useEffect(() => {
     if (!project) return
     const onKey = (e: KeyboardEvent): void => {
       if (!(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey) return
-      const view = VIEWS[Number(e.key) - 1]
+      const view = VIEWS.find((v) => v.digit === e.key)
       if (!view) return
       e.preventDefault()
       onView(view.key)
@@ -206,10 +261,9 @@ export default function Toolbar({
         display: 'grid',
         gridTemplateColumns: 'minmax(0, 1fr) auto minmax(0, 1fr)',
         alignItems: 'center',
-        padding: '0 12px 0 18px',
+        padding: '0 24px',
         columnGap: 18,
         zIndex: 30,
-        borderBottom: `1px solid ${C.hair}`,
         background: C.app
       }}
     >
@@ -219,7 +273,7 @@ export default function Toolbar({
         <div
           role="radiogroup"
           aria-label="View"
-          style={{ display: 'flex', padding: 2, borderRadius: 9, background: 'oklch(0.21 0.005 95)', border: `1px solid ${SOFT}` }}
+          style={{ display: 'flex', gap: 4 }}
         >
           {VIEWS.map((v) => {
             const on = view === v.key
@@ -240,21 +294,20 @@ export default function Toolbar({
                     onView(v.key)
                   }
                 }}
-                title={`${v.label} (${v.shortcut})`}
+                title={viewTitle(v)}
                 style={{
                   display: 'flex',
                   alignItems: 'center',
                   gap: 6,
-                  padding: '5px 14px',
-                  borderRadius: 7,
-                  fontSize: 12.5,
-                  fontWeight: 500,
+                  padding: '5px 12px',
+                  borderRadius: 6,
+                  fontSize: 13,
+                  fontWeight: on ? 500 : 400,
                   cursor: 'pointer',
-                  background: on ? 'oklch(0.31 0.006 95)' : 'transparent',
-                  color: on ? C.text : C.textMuted
+                  background: 'transparent',
+                  color: on ? C.text : C.faint
                 }}
               >
-                {v.key === 'split' && <SplitGlyph size={12} />}
                 <span>{v.label}</span>
                 {v.key === 'chat' && chatState === 'busy' && <ActivityDot active title="Agent working" />}
                 {v.key === 'chat' && chatState === 'asking' && (
@@ -332,16 +385,32 @@ export default function Toolbar({
           </button>
         )}
 
+        {onToggleSourceControl && <SourceControlToggle git={git} open={!!sourceControlOpen} onToggle={onToggleSourceControl} />}
+
         <button
           type="button"
           className="bf-focus bf-icon-btn"
-          onClick={onOpenBrowser}
-          title="Browser"
-          aria-label="Browser"
-          style={iconButton}
+          onClick={onOpenCommands}
+          title="Commands (⌘K)"
+          style={{
+            ...noDrag,
+            display: 'flex',
+            alignItems: 'center',
+            gap: 8,
+            height: 28,
+            padding: '0 8px',
+            border: 'none',
+            borderRadius: 6,
+            background: 'transparent',
+            color: C.textMuted,
+            fontSize: 13,
+            cursor: 'pointer'
+          }}
         >
-          <Globe size={14} />
+          <span>Commands</span>
+          <span style={{ fontFamily: MONO, fontSize: 12 }}>⌘K</span>
         </button>
+
         <button
           type="button"
           className="bf-focus bf-icon-btn"

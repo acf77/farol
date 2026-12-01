@@ -16,6 +16,8 @@ export class BrowserManager {
   /** Removes the listeners a view put on its session. */
   private readonly detach = new Map<string, () => void>()
   private readonly watched = new WeakSet<BrowserWindow>()
+  /** Why each page's last main-frame load failed; cleared when the next load starts. */
+  private readonly failures = new WeakMap<Electron.WebContents, string>()
 
   constructor(
     private readonly getWindow: () => BrowserWindow | null,
@@ -107,7 +109,8 @@ export class BrowserManager {
       title: wc.getTitle(),
       loading: wc.isLoading(),
       canGoBack: wc.navigationHistory.canGoBack(),
-      canGoForward: wc.navigationHistory.canGoForward()
+      canGoForward: wc.navigationHistory.canGoForward(),
+      failure: this.failures.get(wc) ?? ''
     }
   }
 
@@ -137,6 +140,12 @@ export class BrowserManager {
     const push = (): void => {
       if (!wc.isDestroyed()) this.emit(checkout, this.read(wc))
     }
+    wc.on('did-start-loading', () => this.failures.delete(wc))
+    wc.on('did-fail-load', (_event, errorCode, errorDescription, _url, isMainFrame) => {
+      if (!isMainFrame || errorCode === -3) return // -3 is a load the user or a redirect cancelled.
+      this.failures.set(wc, errorDescription)
+      push()
+    })
     for (const name of [
       'did-start-loading',
       'did-stop-loading',

@@ -1,39 +1,31 @@
-import { Fragment, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { Fragment, useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react'
 import type { GitInfo, Project } from '@shared/types'
-import { groupOpenProjects, shortPath, trimSlashes } from '@shared/project-groups'
+import { groupOpenProjects, trimSlashes } from '@shared/project-groups'
 import { primaryWorktreePath } from '@shared/worktree'
-import { C, MONO, ELLIPSIS } from '../theme'
+import { usageByRow, type ProcSnapshot, type WorktreeUsage } from '@shared/proc'
+import { C, MONO, UI, ELLIPSIS, EYEBROW } from '../theme'
+import { gitRailLine, type GitRailState } from '../git-rail'
+import { CHROME_ROW } from './side-panel'
 import CloseProjectDialog, { type RemoveResult } from './CloseProjectDialog'
-import {
-  CHROME_ROW,
-  SIDE_RAIL_WIDTH,
-  sidePanelShellStyle
-} from './side-panel'
-import { usageByRow, type WorktreeUsage } from '@shared/proc'
-import { AgentsFooter, MemoryChip, MemoryPopover, useMemoryHover, useProcSnapshot } from './AgentMemory'
-import {
-  BranchIcon,
-  ChevronLeft,
-  ChevronRight,
-  ClearChatIcon,
-  PinIcon,
-  RefreshIcon,
-  Spinner
-} from './icons'
+import { MemoryChip, MemoryPopover, memoryFigure, useMemoryHover, useProcSnapshot } from './AgentMemory'
+import { Glyph, Stroke } from './icons'
 
 const api = window.farol
 
-const PANEL_WIDTH = 250
+const PANEL_WIDTH = 232
+const SLIM_WIDTH = 52
 /** The leaving layer fades quickly; the arriving one starts just before it is gone. */
 const FADE_OUT_MS = 100
 const FADE_IN_MS = 140
 const FADE_IN_DELAY_MS = 90
+/** Paper's idle-dot colour: the text colour at 20%. */
+const IDLE_DOT = '#F0F0EC33'
 
 /** `inert` keeps the hidden layer out of focus order; React 18's types do not know it yet. */
 function inertWhen(on: boolean): Record<string, string> {
   return on ? { inert: '' } : {}
 }
-/** A row with no agent sessions still shows its (empty) meter. */
+/** A row with no agent sessions still has an (empty) usage. */
 const idleUsage = (worktree: string): WorktreeUsage => ({
   worktree,
   footprint: 0,
@@ -43,32 +35,431 @@ const idleUsage = (worktree: string): WorktreeUsage => ({
   leftoverSummary: '',
   sessions: []
 })
-const SOFT = 'oklch(1 0 0 / 0.06)'
-const noDrag = { WebkitAppRegion: 'no-drag' } as React.CSSProperties
+const noDrag = { WebkitAppRegion: 'no-drag' } as CSSProperties
 
-function iconButton(size: number, color: string = C.faint): React.CSSProperties {
+/* ---------------------------------------------------------------- glyphs (14 × 14, Paper paths) */
+
+const PlusIcon = ({ color }: { color: string }) => (
+  <Glyph><Stroke d="M7 3v8M3 7h8" color={color} cap /></Glyph>
+)
+const CloseIcon = ({ color }: { color: string }) => (
+  <Glyph><Stroke d="M3.5 3.5l7 7M10.5 3.5l-7 7" color={color} cap /></Glyph>
+)
+const EditIcon = ({ color }: { color: string }) => (
+  <Glyph>
+    <Stroke d="M6.5 2.5H3.5a1 1 0 0 0-1 1v7a1 1 0 0 0 1 1h7a1 1 0 0 0 1-1v-3" color={color} cap />
+    <Stroke d="M10.2 2.2l1.6 1.6L7.5 8.1l-2 .4.4-2 4.3-4.3z" color={color} cap={false} join />
+  </Glyph>
+)
+const ChevronIcon = ({ color }: { color: string }) => (
+  <Glyph><Stroke d="M5.5 4l3 3-3 3" color={color} cap join /></Glyph>
+)
+const ToggleIcon = ({ color }: { color: string }) => (
+  <Glyph>
+    <rect x="2" y="2.5" width="10" height="9" rx="1.5" fill="none" stroke={color} strokeWidth="1.1" />
+    <Stroke d="M5.5 2.5v9" color={color} cap={false} />
+  </Glyph>
+)
+/** A 20 × 20 hit area that holds one 14 px glyph. */
+function IconSlot({
+  title,
+  label,
+  onClick,
+  disabled,
+  children
+}: {
+  title: string
+  label: string
+  onClick: (e: React.MouseEvent) => void
+  disabled?: boolean
+  children: ReactNode
+}) {
+  return (
+    <button
+      type="button"
+      className="bf-focus bf-icon-btn"
+      title={title}
+      aria-label={label}
+      disabled={disabled}
+      onClick={onClick}
+      style={{ ...noDrag, width: 20, height: 20, flex: 'none', display: 'grid', placeItems: 'center', border: 0, borderRadius: 5, background: 'transparent', padding: 0, cursor: disabled ? 'default' : 'pointer' }}
+    >
+      {children}
+    </button>
+  )
+}
+
+/* ---------------------------------------------------------------- rows */
+
+type Activity = 'busy' | 'unread' | 'idle'
+
+function activityOf(busy: boolean, unread: boolean): Activity {
+  return busy ? 'busy' : unread ? 'unread' : 'idle'
+}
+
+const DOT_COLOR: Record<Activity, string> = { busy: C.accent, unread: C.text, idle: IDLE_DOT }
+
+function Dot({ color, pulse }: { color: string; pulse?: boolean }) {
+  return (
+    <span
+      aria-hidden
+      style={{ width: 6, height: 6, flex: 'none', borderRadius: 3, background: color, animation: pulse ? 'bfpulse 1.1s ease-in-out infinite' : 'none' }}
+    />
+  )
+}
+
+const labelStyle: CSSProperties = { ...EYEBROW, fontFamily: UI }
+
+function activityTip(display: string, busy: boolean, unread: boolean): string {
+  if (busy) return `${display}: work in progress`
+  if (unread) return `${display}: unread chat updates`
+  return display
+}
+
+/** What the second line of a branch row says, when it has one. */
+function statusOf(busy: boolean, unreadCount: number, usage: WorktreeUsage): { text: string; color: string } | null {
+  if (busy) return { text: 'Working', color: C.textMuted }
+  if (unreadCount > 0) return { text: `${unreadCount} new ${unreadCount === 1 ? 'reply' : 'replies'}`, color: C.textMuted }
+  if (usage.leftoverCount > 0) return { text: `${usage.leftoverCount} left running`, color: C.yellow }
+  return null
+}
+
+/** The branch's git state as a link: "3 changes · 16 ahead" opens that checkout's Changes tab. */
+function GitLink({ line, onOpen }: { line: { text: string; conflict: boolean }; onOpen: () => void }) {
+  return (
+    <button
+      type="button"
+      className="bf-focus"
+      title="Open source control"
+      onClick={(e) => {
+        e.stopPropagation()
+        onOpen()
+      }}
+      onKeyDown={(e) => e.stopPropagation()}
+      style={{
+        ...noDrag,
+        alignSelf: 'flex-start',
+        maxWidth: '100%',
+        padding: 0,
+        border: 0,
+        background: 'transparent',
+        font: 'inherit',
+        fontSize: 12,
+        lineHeight: '16px',
+        textAlign: 'left',
+        color: line.conflict ? C.red : C.textMuted,
+        textDecoration: 'underline',
+        textDecorationColor: line.conflict ? '#FF625A66' : C.faint,
+        cursor: 'pointer',
+        ...ELLIPSIS
+      }}
+    >
+      {line.text}
+    </button>
+  )
+}
+
+/** The activity line of a branch row ("Working", "2 new replies") with the memory chip at its end. */
+function StatusLine({
+  status,
+  usage,
+  memory,
+  figureColor,
+  onOpen,
+  onLeave
+}: {
+  status: { text: string; color: string }
+  usage: WorktreeUsage
+  memory: ProcSnapshot | null
+  figureColor: string
+  onOpen: (anchor: HTMLElement) => void
+  onLeave: () => void
+}) {
+  return (
+    <span style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingRight: 4 }}>
+      <span style={{ fontSize: 12, lineHeight: '16px', color: status.color }}>{status.text}</span>
+      {memory && <MemoryChip usage={usage} snapshot={memory} color={figureColor} onOpen={onOpen} onLeave={onLeave} />}
+    </span>
+  )
+}
+
+/** Branch rows with a second line (activity or git) are 8px-padded; single-line ones are 34px tall. */
+function branchRowStyle(twoLines: boolean, active: boolean, peek: boolean): CSSProperties {
+  const selected = peek ? C.hair : C.sidebar
   return {
-    ...noDrag,
-    width: size,
-    height: size,
-    flex: 'none',
-    borderRadius: size > 22 ? 7 : 5,
-    border: 0,
-    background: 'transparent',
-    display: 'grid',
-    placeItems: 'center',
+    display: 'flex',
+    alignItems: twoLines ? 'flex-start' : 'center',
+    gap: 12,
+    boxSizing: 'border-box',
+    width: '100%',
+    minWidth: 0,
+    borderRadius: 8,
     cursor: 'pointer',
-    color
+    background: active ? selected : undefined,
+    ...(twoLines ? { padding: '8px 8px 8px 12px' } : { height: 34, padding: '0 8px 0 12px' })
   }
 }
+
+function BranchRow({
+  project,
+  branch,
+  active,
+  peek,
+  busy,
+  unreadCount,
+  usage,
+  memory,
+  git,
+  onSelect,
+  onClose,
+  onNewChat,
+  onOpenMemory,
+  onLeaveMemory,
+  onOpenChanges
+}: {
+  project: Project
+  branch: string
+  active: boolean
+  /** The row sits on the floating panel, which is already raised. */
+  peek: boolean
+  busy: boolean
+  /** Replies the user has not seen yet. */
+  unreadCount: number
+  usage: WorktreeUsage
+  memory: ProcSnapshot | null
+  /** The git line under the branch name, when the checkout has something to report. */
+  git: { text: string; conflict: boolean } | null
+  onSelect: () => void
+  onClose: () => void
+  onNewChat: () => void
+  onOpenMemory: (path: string, anchor: HTMLElement) => void
+  onLeaveMemory: () => void
+  onOpenChanges: () => void
+}) {
+  const unread = unreadCount > 0
+  const activity = activityOf(busy, unread)
+  const status = statusOf(busy, unreadCount, usage)
+  const twoLines = !!status || !!git
+  const leftoverOnly = !busy && !unread && usage.leftoverCount > 0
+  const figureColor = leftoverOnly ? C.yellow : busy || active ? C.textMuted : C.faint
+  const nameColor = active || busy || unread ? C.text : C.textMuted
+  const actions = (
+    <span className="bf-rail-actions" style={{ alignItems: 'center', gap: 4, flex: 'none' }}>
+      <IconSlot
+        title="Clear this branch's chat (does not create a second chat)"
+        label="Clear this branch's chat"
+        onClick={(e) => {
+          e.stopPropagation()
+          onNewChat()
+        }}
+      >
+        <EditIcon color={C.textMuted} />
+      </IconSlot>
+      <IconSlot
+        title="Close project"
+        label="Close project"
+        onClick={(e) => {
+          e.stopPropagation()
+          onClose()
+        }}
+      >
+        <CloseIcon color={C.textMuted} />
+      </IconSlot>
+    </span>
+  )
+  const name = (
+    <span className="bf-rail-name" style={{ flex: 1, minWidth: 0, fontSize: 13, lineHeight: '20px', color: nameColor, ...ELLIPSIS }}>
+      {branch}
+    </span>
+  )
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      className="bf-focus bf-rail-row"
+      data-selected={active}
+      title={activityTip(project.display, busy, unread)}
+      onClick={onSelect}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault()
+          onSelect()
+        }
+      }}
+      onAuxClick={(e) => {
+        if (e.button === 1) onClose()
+      }}
+      style={branchRowStyle(twoLines, active, peek)}
+    >
+      <span style={{ width: 8, flex: 'none', display: 'flex', alignItems: 'center', justifyContent: 'center', ...(twoLines ? { height: 20 } : {}) }}>
+        <Dot color={DOT_COLOR[activity]} pulse={busy} />
+      </span>
+      {twoLines ? (
+        <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
+          <span style={{ display: 'flex', alignItems: 'center', gap: 4, height: 20 }}>
+            {name}
+            {actions}
+          </span>
+          {status && (
+            <StatusLine
+              status={status}
+              usage={usage}
+              memory={memory}
+              figureColor={figureColor}
+              onOpen={(anchor) => onOpenMemory(project.path, anchor)}
+              onLeave={onLeaveMemory}
+            />
+          )}
+          {git && <GitLink line={git} onOpen={onOpenChanges} />}
+        </span>
+      ) : (
+        <>
+          {name}
+          {actions}
+        </>
+      )}
+    </div>
+  )
+}
+
+function GroupHeader({
+  label,
+  folded,
+  count,
+  onToggle,
+  onNewBranch
+}: {
+  label: string
+  folded: boolean
+  count: number
+  onToggle: () => void
+  onNewBranch?: () => void
+}) {
+  return (
+    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flex: 'none', height: 28, padding: '0 8px 0 12px' }}>
+      <button
+        type="button"
+        className="bf-focus"
+        aria-expanded={!folded}
+        title={folded ? 'Expand' : 'Collapse'}
+        onClick={onToggle}
+        style={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', justifyContent: 'space-between', height: '100%', padding: 0, border: 0, background: 'transparent', textAlign: 'left', cursor: 'pointer', ...labelStyle }}
+      >
+        <span title={label} style={ELLIPSIS}>
+          {label}
+          {folded && <span style={{ fontWeight: 400, letterSpacing: 0, textTransform: 'none' }}> · {count}</span>}
+        </span>
+        {folded && <ChevronIcon color={C.faint} />}
+      </button>
+      {!folded && onNewBranch && (
+        <IconSlot title="Open branch as project" label="Open branch as project" onClick={onNewBranch}>
+          <PlusIcon color={C.faint} />
+        </IconSlot>
+      )}
+    </div>
+  )
+}
+
+/* ---------------------------------------------------------------- footer rows */
+
+function AgentsRow({ memory }: { memory: ProcSnapshot }) {
+  return (
+    <div style={{ display: 'flex', alignItems: 'center', gap: 12, height: 34, boxSizing: 'border-box', padding: '0 8px 0 12px', borderRadius: 8 }}>
+      <span style={{ width: 8, flex: 'none' }} />
+      <span style={{ flex: 1, fontSize: 13, lineHeight: '20px', color: C.textMuted }}>Agents</span>
+      <span style={{ paddingRight: 4, fontFamily: MONO, fontSize: 11, lineHeight: '16px', color: C.faint }}>
+        {memoryFigure(memory.totalFootprint, memory)}
+      </span>
+    </div>
+  )
+}
+
+/** Dot colour for the remote service row. */
+export type RemoteRowStatus = 'signedIn' | 'signedOut' | 'payment' | 'unknown'
+
+const REMOTE_DOT: Record<RemoteRowStatus, string> = {
+  signedIn: C.green,
+  signedOut: C.yellow,
+  payment: C.yellow,
+  unknown: C.faint
+}
+
+const REMOTE_STATE_LABEL: Record<RemoteRowStatus, string> = {
+  signedIn: 'signed in',
+  signedOut: 'signed out',
+  payment: 'payment required',
+  unknown: 'unknown'
+}
+
+/** Map account + billing into the quiet Remote row's status. */
+export function remoteRowStatus(
+  account: { state: string } | null,
+  paymentRequired: boolean
+): RemoteRowStatus {
+  if (!account) return 'unknown'
+  if (paymentRequired) return 'payment'
+  if (account.state === 'signedIn') return 'signedIn'
+  if (account.state === 'signedOut') return 'signedOut'
+  return 'unknown'
+}
+
+/** Quiet footer row for the built-in remote service host. */
+export function RemoteRow({
+  host,
+  status,
+  onOpen
+}: {
+  host: string
+  status: RemoteRowStatus
+  onOpen?: () => void
+}) {
+  const label = `Remote · ${REMOTE_STATE_LABEL[status]}`
+  return (
+    <button
+      type="button"
+      className="bf-focus bf-rail-row"
+      title={label}
+      aria-label={label}
+      onClick={onOpen}
+      style={{
+        ...noDrag,
+        display: 'flex',
+        alignItems: 'center',
+        gap: 12,
+        boxSizing: 'border-box',
+        width: '100%',
+        height: 32,
+        margin: 0,
+        padding: '0 8px 0 12px',
+        border: 0,
+        borderTop: `1px solid ${C.hair}`,
+        borderRadius: 0,
+        background: 'transparent',
+        font: 'inherit',
+        textAlign: 'left',
+        cursor: onOpen ? 'pointer' : 'default'
+      }}
+    >
+      <span style={{ width: 8, flex: 'none', display: 'flex', justifyContent: 'center' }}>
+        <Dot color={REMOTE_DOT[status]} />
+      </span>
+      <span style={{ flex: 1, minWidth: 0, fontSize: 13, lineHeight: '20px', color: C.textMuted }}>Remote</span>
+      <span style={{ flex: 'none', maxWidth: '55%', fontFamily: MONO, fontSize: 12, lineHeight: '16px', color: C.textMuted, ...ELLIPSIS }}>
+        {host}
+      </span>
+    </button>
+  )
+}
+
+/* ---------------------------------------------------------------- the rail */
 
 interface Props {
   projects: Project[]
   activePath: string | null
   /** Project paths with active agent or pipeline work. */
   busyPaths?: ReadonlySet<string>
-  /** Finished chats with updates the user has not opened yet. */
-  unreadPaths?: ReadonlySet<string>
+  /** Unseen replies per checkout, for finished chats the user has not opened yet. */
+  unreadCounts?: ReadonlyMap<string, number>
   onSelect: (path: string) => void
   onClose: (path: string) => void
   /** Delete the checkout's worktree folder, then close it. Resolves with git's result. */
@@ -81,80 +472,20 @@ interface Props {
   onNewChat: (projectPath: string) => void
   collapsed: boolean
   onSetCollapsed: (collapsed: boolean) => void
-  /** Source Control trigger for the active checkout. */
-  gitAnchorRef?: React.RefObject<HTMLButtonElement>
-  showGit?: boolean
-  gitOpen?: boolean
-  gitDotColor?: string
-  /** "3 changes · 16 ahead". */
-  gitSummary?: string
-  onGitToggle?: () => void
-  gitBusy?: boolean
-  gitPulling?: boolean
-  gitPullResult?: { ok: boolean; message: string }
-  onGitPull?: () => void
-}
-
-function PinButton({ pinned, onClick }: { pinned: boolean; onClick: () => void }) {
-  const label = pinned ? 'Keep projects open' : 'Keep collapsed, reveal on hover'
-  return (
-    <button
-      type="button"
-      className="bf-focus bf-icon-btn"
-      onClick={onClick}
-      title={label}
-      aria-label={label}
-      aria-pressed={pinned}
-      style={{
-        ...iconButton(26),
-        background: pinned ? 'oklch(0.91 0.19 115 / 0.14)' : 'transparent',
-        color: pinned ? C.accent : C.faint
-      }}
-    >
-      <PinIcon size={12} />
-    </button>
-  )
-}
-
-type Activity = 'busy' | 'unread' | 'idle'
-
-function activityOf(busy: boolean, unread: boolean): Activity {
-  return busy ? 'busy' : unread ? 'unread' : 'idle'
-}
-
-/** Status dot: lime with a halo while the agent works, lavender for unread replies, faint otherwise. */
-function ActivityMark({ activity, size }: { activity: Activity; size: number }) {
-  return (
-    <span
-      aria-hidden
-      style={{
-        width: size,
-        height: size,
-        flex: 'none',
-        borderRadius: '50%',
-        background: activity === 'busy' ? C.accent : activity === 'unread' ? C.purpleSoft : C.border,
-        boxShadow: activity === 'busy' ? '0 0 0 3px oklch(0.91 0.19 115 / 0.18)' : 'none',
-        animation: activity === 'busy' ? 'bfpulse 1.1s ease-in-out infinite' : 'none'
-      }}
-    />
-  )
-}
-
-function activityTip(display: string, busy: boolean, unread: boolean): string {
-  if (busy) return `${display}: work in progress`
-  if (unread) return `${display}: unread chat updates`
-  return display
-}
-
-function activityMeta(path: string, busy: boolean, unread: boolean): string {
-  return busy ? 'Agent working…' : unread ? 'New replies' : shortPath(path)
+  /** Working-tree state per checkout; a branch with changes or commits to sync gets a link line. */
+  gitStates?: ReadonlyMap<string, GitRailState>
+  /** The link line was clicked: select this checkout and open the Changes tab. */
+  onOpenChanges?: (projectPath: string) => void
+  /** When set, show the quiet Remote footer row (caller gates on REMOTE_ENABLED). */
+  remote?: { host: string; status: RemoteRowStatus }
+  onOpenRemote?: () => void
 }
 
 export default function ProjectRail({
   projects,
   activePath,
   busyPaths,
-  unreadPaths,
+  unreadCounts,
   onSelect,
   onClose,
   onDelete,
@@ -162,25 +493,19 @@ export default function ProjectRail({
   onNewChat,
   collapsed,
   onSetCollapsed,
-  gitAnchorRef,
-  showGit,
-  gitOpen,
-  gitDotColor,
-  gitSummary,
+  gitStates,
+  onOpenChanges,
   onOpenProject,
-  onGitToggle,
-  gitBusy,
-  gitPulling,
-  gitPullResult,
-  onGitPull
+  remote,
+  onOpenRemote
 }: Props) {
   const agentBusy = (path: string): boolean => !!busyPaths?.has(path)
-  const agentUnread = (path: string): boolean => !!unreadPaths?.has(path)
+  const unreadCount = (path: string): number => unreadCounts?.get(path) ?? 0
   const [gitByPath, setGitByPath] = useState<Record<string, GitInfo>>({})
-  const [groupCollapsed, setGroupCollapsed] = useState<Record<string, boolean>>({})
-  const [closing, setClosing] = useState<{ path: string; branch: string } | null>(null)
-  const [pinned, setPinned] = useState(false)
+  const [groupFolded, setGroupFolded] = useState<Record<string, boolean>>({})
   const [hover, setHover] = useState(false)
+  /** The row being closed: asks whether to keep its folder or delete it. */
+  const [closing, setClosing] = useState<{ path: string; branch: string } | null>(null)
   const memory = useProcSnapshot()
   const memoryHover = useMemoryHover()
   const memoryByPath = useMemo(
@@ -190,60 +515,9 @@ export default function ProjectRail({
   const memoryOpen = memoryHover.view
     ? (memoryByPath?.get(memoryHover.view.path) ?? memory?.worktrees.find((w) => w.worktree === memoryHover.view?.path))
     : undefined
-  const peek = pinned && (hover || !!gitOpen)
-  const slim = (collapsed || pinned) && !peek
-  const shellStyle = {
-    ...sidePanelShellStyle(slim, { panelWidth: PANEL_WIDTH, railWidth: SIDE_RAIL_WIDTH }),
-    marginTop: pinned && peek ? 0 : CHROME_ROW,
-    ...(pinned && peek
-      ? {
-          position: 'absolute' as const,
-          inset: `${CHROME_ROW}px auto 0 0`,
-          width: PANEL_WIDTH,
-          zIndex: 50,
-          boxShadow: '0 12px 32px rgba(0,0,0,0.5)'
-        }
-      : pinned
-        ? { position: 'relative' as const, flex: 1, minHeight: 0 }
-        : { position: 'relative' as const })
-  }
-
-  const releasePin = (nextCollapsed: boolean): void => {
-    setPinned(false)
-    setHover(false)
-    onSetCollapsed(nextCollapsed)
-  }
-
-  const togglePin = (): void => {
-    if (pinned) {
-      releasePin(false)
-      return
-    }
-    setPinned(true)
-    setHover(!slim)
-    onSetCollapsed(true)
-  }
-
-  const host = (node: ReactNode): ReactNode =>
-    pinned ? (
-      <div
-        onMouseEnter={() => setHover(true)}
-        onMouseLeave={() => setHover(false)}
-        style={{
-          position: 'relative',
-          flex: 'none',
-          alignSelf: 'stretch',
-          display: 'flex',
-          flexDirection: 'column',
-          width: SIDE_RAIL_WIDTH,
-          zIndex: peek ? 50 : undefined
-        }}
-      >
-        {node}
-      </div>
-    ) : (
-      node
-    )
+  /** Hovering the collapsed rail floats the full panel over the workspace. */
+  const peek = collapsed && hover
+  const slim = collapsed && !peek
 
   useEffect(() => {
     let cancelled = false
@@ -269,93 +543,88 @@ export default function ProjectRail({
     })
   }, [])
 
-  const groups = useMemo(
-    () => groupOpenProjects(projects, gitByPath),
-    [projects, gitByPath]
+  const groups = useMemo(() => groupOpenProjects(projects, gitByPath), [projects, gitByPath])
+  const branchOf = (path: string): string => groups.flatMap((g) => g.projects).find((p) => p.project.path === path)?.branch ?? ''
+  const primary = closing ? primaryWorktreePath(gitByPath[closing.path]?.worktrees ?? []) : null
+
+  const toggleCollapsed = (): void => {
+    setHover(false)
+    onSetCollapsed(!collapsed)
+  }
+
+  /* ------------------------------------------------------------ layers */
+
+  const projectGroups = (
+    <div style={{ flex: '0 1 auto', minHeight: 0, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 28, ...noDrag }}>
+      {groups.map((group) => {
+        const folded = !!groupFolded[group.id]
+        const hasRepo = group.projects.some((p) => gitByPath[p.project.path]?.isRepo)
+        return (
+          <div key={group.id} style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+            <GroupHeader
+              label={group.label}
+              folded={folded}
+              count={group.projects.length}
+              onToggle={() => setGroupFolded((prev) => ({ ...prev, [group.id]: !prev[group.id] }))}
+              onNewBranch={
+                hasRepo
+                  ? () => {
+                      const preferred =
+                        group.projects.find((p) => p.project.path === activePath)?.project.path ?? group.projects[0]?.project.path
+                      if (preferred) onNewBranch(preferred)
+                    }
+                  : undefined
+              }
+            />
+            {!folded &&
+              group.projects.map(({ project, branch }) => (
+                <BranchRow
+                  key={project.path}
+                  project={project}
+                  branch={branch}
+                  active={project.path === activePath}
+                  peek={peek}
+                  busy={agentBusy(project.path)}
+                  unreadCount={unreadCount(project.path)}
+                  usage={memoryByPath?.get(project.path) ?? idleUsage(project.path)}
+                  memory={memory}
+                  git={gitRailLine(gitStates?.get(project.path))}
+                  onOpenChanges={() => onOpenChanges?.(project.path)}
+                  onSelect={() => onSelect(project.path)}
+                  onClose={() => setClosing({ path: project.path, branch })}
+                  onNewChat={() => onNewChat(project.path)}
+                  onOpenMemory={memoryHover.open}
+                  onLeaveMemory={memoryHover.leave}
+                />
+              ))}
+          </div>
+        )
+      })}
+    </div>
   )
 
-  const gitStatusLabel = !gitDotColor
-    ? ''
-    : gitDotColor === C.green
-      ? 'working tree clean'
-      : gitDotColor === C.red
-        ? 'conflicts present'
-        : 'working tree has changes'
+  const slimButton = (size: number, selected: boolean): CSSProperties => ({
+    ...noDrag,
+    width: size,
+    height: size,
+    flex: 'none',
+    display: 'grid',
+    placeItems: 'center',
+    border: 0,
+    borderRadius: 8,
+    padding: 0,
+    background: selected ? C.sidebar : 'transparent',
+    cursor: 'pointer'
+  })
 
-  const gitButton = (size: 'rail' | 'row') => (
-    <button
-      ref={gitAnchorRef}
-      type="button"
-      className="bf-focus bf-icon-btn"
-      onClick={onGitToggle}
-      title="Open Source Control"
-      aria-label={gitStatusLabel ? `Open Source Control: ${gitStatusLabel}` : 'Open Source Control'}
-      aria-expanded={gitOpen}
-      style={{
-        ...noDrag,
-        position: 'relative',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        gap: 9,
-        cursor: 'pointer',
-        color: C.textRow,
-        font: 'inherit',
-        textAlign: 'left',
-        ...(size === 'rail'
-          ? { width: 32, height: 32, flex: 'none', borderRadius: 8, border: `1px solid ${gitOpen ? C.accent : 'oklch(1 0 0 / 0.08)'}`, background: 'transparent' }
-          : { flex: 1, minWidth: 0, justifyContent: 'flex-start', padding: '7px 10px', borderRadius: 8, border: 0, background: gitOpen ? 'oklch(1 0 0 / 0.05)' : 'transparent' })
-      }}
-    >
-      <BranchIcon size={13} color={C.textRow} style={{ flex: 'none' }} />
-      {size === 'row' && (
-        <span style={{ flex: 1, minWidth: 0 }}>
-          <span style={{ display: 'block', fontSize: 12.5, fontWeight: 500, color: C.text }}>Source Control</span>
-          <span style={{ display: 'block', marginTop: 1, fontSize: 11, color: C.faint, ...ELLIPSIS }}>
-            {gitPulling ? 'Pulling…' : gitSummary}
-          </span>
-        </span>
-      )}
-      {gitDotColor && (
-        <span
-          style={{
-            width: 6,
-            height: 6,
-            borderRadius: '50%',
-            background: gitDotColor,
-            flex: 'none',
-            ...(size === 'rail' ? { position: 'absolute', top: 5, right: 5 } : {})
-          }}
-        />
-      )}
-    </button>
-  )
-
-  const pullButton = onGitPull && (
-    <button
-      type="button"
-      className="bf-focus bf-icon-btn"
-      disabled={gitBusy}
-      aria-label={gitPulling ? 'Pulling current branch' : 'Pull and refresh current branch'}
-      title={gitPulling ? 'Pulling current branch…' : gitPullResult?.message || 'Pull current branch'}
-      onClick={onGitPull}
-      style={{
-        ...iconButton(34, !gitPulling && gitPullResult?.ok === false ? C.red : C.textMuted),
-        borderRadius: 8,
-        opacity: gitBusy && !gitPulling ? 0.5 : 1
-      }}
-    >
-      {gitPulling ? <Spinner size={13} /> : <RefreshIcon size={13} />}
-    </button>
-  )
-
-  // One aside whose width animates; the rail and the full panel sit stacked inside
+  // One aside whose width animates; the slim rail and the full panel sit stacked inside
   // and cross-fade, so collapsing never swaps elements mid-motion.
-  const layer = (visible: boolean): React.CSSProperties => ({
+  const layer = (visible: boolean): CSSProperties => ({
     position: 'absolute',
     top: 0,
     bottom: 0,
     left: 0,
+    boxSizing: 'border-box',
     display: 'flex',
     flexDirection: 'column',
     opacity: visible ? 1 : 0,
@@ -366,230 +635,91 @@ export default function ProjectRail({
       : `opacity ${FADE_OUT_MS}ms ease 0s, visibility 0s linear ${FADE_OUT_MS}ms`
   })
 
-  const primary = closing ? primaryWorktreePath(gitByPath[closing.path]?.worktrees ?? []) : null
+  const shellStyle: CSSProperties = {
+    boxSizing: 'border-box',
+    width: collapsed ? SLIM_WIDTH : PANEL_WIDTH,
+    flex: 'none',
+    minHeight: 0,
+    alignSelf: 'stretch',
+    position: 'relative',
+    marginTop: CHROME_ROW,
+    overflow: 'hidden',
+    background: C.app,
+    color: C.text,
+    fontFamily: UI,
+    fontSize: 13,
+    WebkitFontSmoothing: 'antialiased',
+    ...(peek
+      ? {
+          position: 'absolute',
+          inset: `${CHROME_ROW + 8}px auto 8px 8px`,
+          width: PANEL_WIDTH,
+          marginTop: 0,
+          zIndex: 50,
+          borderRadius: 12,
+          background: C.sidebar,
+          boxShadow: '0 12px 32px #00000080'
+        }
+      : {})
+  }
 
-  return host(
-    <>
+  const aside = (
     <aside aria-label="Projects" className="bf-side-panel" style={shellStyle}>
-      <div aria-hidden={!slim} {...inertWhen(!slim)} style={{ ...layer(slim), width: SIDE_RAIL_WIDTH, alignItems: 'center', gap: 14, padding: '12px 0', boxSizing: 'border-box' }}>
-        <button
-          type="button"
-          className="bf-focus bf-icon-btn"
-          onClick={() => releasePin(false)}
-          title={pinned ? 'Keep projects open' : 'Show projects'}
-          aria-label={pinned ? 'Keep projects open' : 'Show projects'}
-          style={iconButton(28, C.textMuted)}
-        >
-          <ChevronRight size={10} />
-        </button>
-        <PinButton pinned={pinned} onClick={togglePin} />
-        <div style={{ width: 20, height: 1, background: 'oklch(1 0 0 / 0.08)' }} />
-
-        {groups.map((group, index) => (
-          <Fragment key={group.id}>
-            {index > 0 && <div style={{ width: 12, height: 1, background: 'oklch(1 0 0 / 0.08)' }} />}
-            {group.projects.map(({ project }) => {
-          const busy = agentBusy(project.path)
-          const unread = agentUnread(project.path)
-          const on = project.path === activePath
-          return (
-            <button
-              key={project.path}
-              type="button"
-              className="bf-focus bf-icon-btn"
-              onClick={() => {
-                onSelect(project.path)
-                if (!pinned) onSetCollapsed(false)
-              }}
-              title={activityTip(project.display, busy, unread)}
-              aria-label={activityTip(project.display, busy, unread)}
-              style={{ ...iconButton(28), background: on ? 'oklch(1 0 0 / 0.08)' : 'transparent' }}
-            >
-              <ActivityMark activity={activityOf(busy, unread)} size={8} />
-            </button>
-          )
-            })}
-          </Fragment>
-        ))}
-
-        <span style={{ flex: 1 }} />
-        {showGit && onGitToggle && gitButton('rail')}
-      </div>
-      <div aria-hidden={slim} {...inertWhen(slim)} style={{ ...layer(!slim), width: PANEL_WIDTH }}>
-        <div style={{ flex: 'none', display: 'flex', alignItems: 'center', gap: 4, padding: '12px 10px 12px 16px' }}>
-          <span style={{ flex: 1, fontSize: 13, fontWeight: 600 }}>Projects</span>
-          <PinButton pinned={pinned} onClick={togglePin} />
-          {onOpenProject && (
-            <button
-              type="button"
-              className="bf-focus bf-icon-btn"
-              onClick={onOpenProject}
-              title="Open project"
-              aria-label="Open project"
-              style={{ ...iconButton(26, C.textSoft), fontSize: 16, lineHeight: 1 }}
-            >
-              +
-            </button>
-          )}
-          <button
-            type="button"
-            className="bf-focus bf-icon-btn"
-            onClick={() => releasePin(true)}
-            title="Collapse"
-            aria-label="Collapse projects panel"
-            style={iconButton(26)}
-          >
-            <ChevronLeft size={10} />
+      <div
+        aria-hidden={!slim}
+        {...inertWhen(!slim)}
+        style={{ ...layer(slim), width: SLIM_WIDTH, alignItems: 'center', justifyContent: 'space-between', padding: '16px 0' }}
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6, minHeight: 0, overflowY: 'auto' }}>
+          <button type="button" className="bf-focus bf-icon-btn" onClick={toggleCollapsed} title="Show projects" aria-label="Show projects" style={slimButton(28, false)}>
+            <ToggleIcon color={C.textMuted} />
           </button>
-        </div>
-
-        <div
-          style={{ flex: 1, minHeight: 0, overflow: 'auto', padding: '0 8px 12px', display: 'flex', flexDirection: 'column', gap: 14, ...noDrag }}
-        >
-          {groups.map((group) => {
-            const isCollapsed = groupCollapsed[group.id]
-            const hasRepo = group.projects.some((p) => gitByPath[p.project.path]?.isRepo)
-            return (
-              <div key={group.id} style={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '4px 8px' }}>
+          <span style={{ width: 16, height: 1, flex: 'none', background: C.hair }} />
+          {groups.map((group, index) => (
+            <Fragment key={group.id}>
+              {index > 0 && <span style={{ width: 16, height: 1, flex: 'none', background: C.hair }} />}
+              {group.projects.map(({ project }) => {
+                const busy = agentBusy(project.path)
+                const unread = unreadCount(project.path) > 0
+                return (
                   <button
+                    key={project.path}
                     type="button"
-                    className="bf-focus"
-                    aria-expanded={!isCollapsed}
-                    title={isCollapsed ? 'Expand' : 'Collapse'}
-                    onClick={() => setGroupCollapsed((prev) => ({ ...prev, [group.id]: !prev[group.id] }))}
-                    style={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', gap: 6, padding: 0, border: 0, background: 'transparent', color: 'inherit', font: 'inherit', cursor: 'pointer', textAlign: 'left' }}
+                    className="bf-focus bf-icon-btn"
+                    onClick={() => onSelect(project.path)}
+                    title={activityTip(project.display, busy, unread)}
+                    aria-label={activityTip(project.display, busy, unread)}
+                    style={slimButton(28, project.path === activePath)}
                   >
-                    <ChevronRight
-                      size={8}
-                      color={C.faint}
-                      style={{ flex: 'none', transform: isCollapsed ? 'none' : 'rotate(90deg)', transition: 'transform .12s' }}
-                    />
-                    <span title={group.label} style={{ fontSize: 11, fontWeight: 600, letterSpacing: '.04em', color: C.textMuted, ...ELLIPSIS }}>
-                      {group.label}
-                    </span>
+                    <Dot color={DOT_COLOR[activityOf(busy, unread)]} pulse={busy} />
                   </button>
-                  {hasRepo && (
-                    <button
-                      type="button"
-                      className="bf-focus bf-icon-btn"
-                      title="Open branch as project"
-                      aria-label="Open branch as project"
-                      onClick={() => {
-                        const preferred =
-                          group.projects.find((p) => p.project.path === activePath)?.project.path ??
-                          group.projects[0]?.project.path
-                        if (preferred) onNewBranch(preferred)
-                      }}
-                      style={{ ...iconButton(20), fontSize: 14, lineHeight: 1 }}
-                    >
-                      +
-                    </button>
-                  )}
-                </div>
-
-                {!isCollapsed &&
-                  group.projects.map(({ project, branch }) => {
-                    const active = project.path === activePath
-                    const busy = agentBusy(project.path)
-                    const unread = agentUnread(project.path)
-                    const rowMemory = memoryByPath?.get(project.path)
-                    return (
-                      <div
-                        key={project.path}
-                        role="button"
-                        tabIndex={0}
-                        className="bf-focus bf-reveal-host bf-proj-row"
-                        title={activityTip(project.display, busy, unread)}
-                        onClick={() => onSelect(project.path)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' || e.key === ' ') {
-                            e.preventDefault()
-                            onSelect(project.path)
-                          }
-                        }}
-                        onAuxClick={(e) => {
-                          if (e.button === 1) setClosing({ path: project.path, branch })
-                        }}
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: 10,
-                          padding: '7px 8px 7px 22px',
-                          borderRadius: 7,
-                          background: active ? 'oklch(0.26 0.005 95)' : 'transparent',
-                          cursor: 'pointer',
-                          minWidth: 0
-                        }}
-                      >
-                        <ActivityMark activity={activityOf(busy, unread)} size={7} />
-                        <span style={{ flex: 1, minWidth: 0 }}>
-                          <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                            <span style={{ flex: 1, minWidth: 0, fontFamily: MONO, fontSize: 12, fontWeight: active ? 600 : 400, color: active ? C.text : C.textRow, ...ELLIPSIS }}>
-                              {branch}
-                            </span>
-                            <button
-                              type="button"
-                              className="bf-focus bf-icon-btn bf-reveal"
-                              title="Clear this branch's chat (does not create a second chat)"
-                              aria-label="Clear this branch's chat"
-                              onClick={(e) => {
-                                e.stopPropagation()
-                                onNewChat(project.path)
-                              }}
-                              style={iconButton(18)}
-                            >
-                              <ClearChatIcon size={12} />
-                            </button>
-                            <button
-                              type="button"
-                              className="bf-focus bf-icon-btn bf-reveal"
-                              title="Close project"
-                              aria-label="Close project"
-                              onClick={(e) => {
-                                e.stopPropagation()
-                                setClosing({ path: project.path, branch })
-                              }}
-                              style={{ ...iconButton(18), fontSize: 13, lineHeight: 1 }}
-                            >
-                              ×
-                            </button>
-                          </span>
-                          <span style={{ display: 'flex', alignItems: 'center', gap: 4, marginTop: 1 }}>
-                            <span style={{ flex: 1, minWidth: 0, fontSize: 11, color: 'oklch(0.5 0.006 95)', ...ELLIPSIS }}>
-                              {activityMeta(project.path, busy, unread)}
-                            </span>
-                            {memory && (
-                              <MemoryChip
-                                usage={rowMemory ?? idleUsage(project.path)}
-                                snapshot={memory}
-                                onOpen={(anchor) => memoryHover.open(project.path, anchor)}
-                                onLeave={memoryHover.leave}
-                              />
-                            )}
-                          </span>
-                        </span>
-                      </div>
-                    )
-                  })}
-              </div>
-            )
-          })}
+                )
+              })}
+            </Fragment>
+          ))}
         </div>
-
-        {memory && memory.totalFootprint > 0 && (
-          <AgentsFooter snapshot={memory} onOpen={memoryHover.open} onLeave={memoryHover.leave} />
-        )}
-
-        {showGit && onGitToggle && (
-          <div style={{ flex: 'none', display: 'flex', gap: 6, padding: 10, borderTop: `1px solid ${SOFT}`, ...noDrag }}>
-            {gitButton('row')}
-            {pullButton}
+      </div>
+      <div
+        aria-hidden={slim}
+        {...inertWhen(slim)}
+        style={{
+          ...layer(!slim),
+          width: PANEL_WIDTH,
+          justifyContent: 'space-between',
+          padding: peek ? '16px 12px' : '20px 12px'
+        }}
+      >
+        {projectGroups}
+        {!peek && (
+          <div style={{ flex: 'none', display: 'flex', flexDirection: 'column', gap: 2, ...noDrag }}>
+            {memory && memory.totalFootprint > 0 && <AgentsRow memory={memory} />}
+            {remote && <RemoteRow host={remote.host} status={remote.status} onOpen={onOpenRemote} />}
           </div>
         )}
       </div>
       {memory && memoryHover.view && memoryOpen && (
         <MemoryPopover
+          title={branchOf(memoryHover.view.path) || memoryOpen.worktree}
           usage={memoryOpen}
           snapshot={memory}
           anchor={memoryHover.view.anchor}
@@ -599,24 +729,53 @@ export default function ProjectRail({
         />
       )}
     </aside>
-    {closing && (
-      <CloseProjectDialog
-        branch={closing.branch}
-        path={closing.path}
-        canDelete={!!primary && trimSlashes(primary) !== trimSlashes(closing.path)}
-        busy={agentBusy(closing.path)}
-        onCancel={() => setClosing(null)}
-        onClose={() => {
-          setClosing(null)
-          onClose(closing.path)
-        }}
-        onDelete={async (force) => {
-          const res = await onDelete(closing.path, force)
-          if (res.ok) setClosing(null)
-          return res
-        }}
-      />
-    )}
+  )
+
+  return (
+    <>
+      <div style={{ position: 'fixed', top: 0, left: 92, height: CHROME_ROW, zIndex: 31, display: 'flex', alignItems: 'center', gap: 8, ...noDrag }}>
+        <IconSlot
+          title={collapsed ? 'Show projects' : 'Hide projects'}
+          label={collapsed ? 'Show projects' : 'Hide projects'}
+          onClick={toggleCollapsed}
+        >
+          <ToggleIcon color={C.faint} />
+        </IconSlot>
+        {onOpenProject && (
+          <IconSlot title="Open project" label="Open project" onClick={onOpenProject}>
+            <PlusIcon color={C.faint} />
+          </IconSlot>
+        )}
+      </div>
+      {collapsed ? (
+        <div
+          onMouseEnter={() => setHover(true)}
+          onMouseLeave={() => setHover(false)}
+          style={{ position: 'relative', flex: 'none', alignSelf: 'stretch', display: 'flex', flexDirection: 'column', width: SLIM_WIDTH, zIndex: peek ? 50 : undefined }}
+        >
+          {aside}
+        </div>
+      ) : (
+        aside
+      )}
+      {closing && (
+        <CloseProjectDialog
+          branch={closing.branch}
+          path={closing.path}
+          canDelete={!!primary && trimSlashes(primary) !== trimSlashes(closing.path)}
+          busy={agentBusy(closing.path)}
+          onCancel={() => setClosing(null)}
+          onClose={() => {
+            setClosing(null)
+            onClose(closing.path)
+          }}
+          onDelete={async (force) => {
+            const res = await onDelete(closing.path, force)
+            if (res.ok) setClosing(null)
+            return res
+          }}
+        />
+      )}
     </>
   )
 }

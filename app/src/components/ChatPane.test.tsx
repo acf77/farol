@@ -41,18 +41,19 @@ describe('ChatPane context meter and fresh start', () => {
     expect(html).not.toContain('Fresh start')
   })
 
-  it('recommends a fresh start once the context is large', () => {
+  it('shows only the toolbar link once the context is large', () => {
     const html = renderChatPane({
       pane: makeAgentPane({ messages, usage: { tokens: 150_000, window: 200_000 } }),
       onFreshStart: vi.fn()
     })
     expect(html).toContain('aria-label="Context 75%"')
     expect(html).toContain('consider a fresh start')
-    expect(html).toContain('Context is large (150k of 200k tokens).')
-    expect(html).toContain('Fresh start')
+    expect(html).toContain('>· Fresh start</button>')
+    expect(html).not.toContain('Context is large (150k of 200k tokens).')
+    expect(html).not.toContain('>Fresh start</button>')
   })
 
-  it('recommends a fresh start after the agent runs out of context', () => {
+  it('keeps the banner when the toolbar link is not shown', () => {
     const html = renderChatPane({
       pane: makeAgentPane({
         messages: [...messages, { role: 'system', text: 'Agent stopped: context length exceeded' }]
@@ -60,6 +61,14 @@ describe('ChatPane context meter and fresh start', () => {
       onFreshStart: vi.fn()
     })
     expect(html).toContain('The agent ran out of context.')
+    expect(html).toContain('>Fresh start</button>')
+    expect(html).not.toContain('>· Fresh start</button>')
+  })
+
+  it('shows the default as plain text in the agent trigger when no model is selected', () => {
+    const html = renderChatPane({ pane: makeAgentPane({ provider: 'claude' }), onFreshStart: vi.fn() })
+    expect(html).toContain('>Default</span>')
+    expect(html).not.toContain('· Default')
   })
 })
 
@@ -85,5 +94,41 @@ describe('ChatPane effort selector', () => {
     expect(claude).toContain('Effort: High')
     expect(renderChatPane({ pane: makeAgentPane({ provider: 'claude' }), onEffortChange })).toContain('Effort: default')
     expect(renderChatPane({ pane: makeAgentPane({ provider: 'cursor' }), onEffortChange })).not.toContain('aria-label="Effort')
+  })
+})
+
+describe('ChatPane prose column', () => {
+  it('keeps transcript and composer at 640px of content plus 32px side padding', () => {
+    const html = renderChatPane({ pane: makeAgentPane({ messages: [{ role: 'user', text: 'Hi' }] }) })
+    expect(html).toContain('max-width:704px')
+    expect(html).not.toContain('max-width:784px')
+    expect(html).toContain('border-radius:14px')
+  })
+})
+
+describe('ChatPane pipeline summary row', () => {
+  const card = {
+    runId: 'run-1', pipelineId: 'lint', pipelineName: 'Pre-push', status: 'passed' as const, startedAt: 1,
+    durationMs: 38_000, tabId: 'run:lint:main',
+    steps: [{ name: 'Lint', status: 'passed' as const, durationMs: 38_000 }]
+  }
+  const paneWith = (pipeline: NonNullable<AgentPane['messages'][number]['pipeline']>): AgentPane =>
+    makeAgentPane({ messages: [{ role: 'system', text: 'passed', pipeline }] })
+  const onUndoPipeline = vi.fn().mockResolvedValue({ ok: true })
+
+  it('shows the turn’s file count and Undo for a card that names a checkpoint', () => {
+    const html = renderChatPane({ pane: paneWith({ ...card, turn: 3, filesChanged: 2 }), onUndoPipeline })
+    expect(html).toContain('2 files changed')
+    expect(html).toContain('>Undo</button>')
+  })
+
+  it('has no Undo without a handler, without a checkpoint, or once the turn was undone', () => {
+    expect(renderChatPane({ pane: paneWith({ ...card, turn: 3, filesChanged: 2 }) })).not.toContain('>Undo</button>')
+    const unlinked = renderChatPane({ pane: paneWith(card), onUndoPipeline })
+    expect(unlinked).not.toContain('>Undo</button>')
+    expect(unlinked).not.toMatch(/files? changed/)
+    const undone = renderChatPane({ pane: paneWith({ ...card, turn: 3, filesChanged: 2, undone: true }), onUndoPipeline })
+    expect(undone).not.toContain('>Undo</button>')
+    expect(undone).toContain('Undone')
   })
 })

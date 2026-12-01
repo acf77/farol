@@ -9,6 +9,11 @@ export interface RemoveResult {
   dirty?: boolean
 }
 
+/** `/Users/me/work/x` reads as `~/work/x`; paths outside a home folder are left alone. */
+export function tildify(path: string): string {
+  return path.replace(/^(?:\/(?:Users|home)\/[^/]+|[A-Za-z]:[\\/]Users[\\/][^\\/]+)(?=[\\/]|$)/, '~')
+}
+
 /** Asks what to do when a chat row on the left is closed: keep the folder or delete it. */
 export default function CloseProjectDialog({
   branch,
@@ -21,7 +26,7 @@ export default function CloseProjectDialog({
 }: {
   branch: string
   path: string
-  /** False for the main checkout, which cannot be deleted. */
+  /** False for the main checkout, which has no worktree folder to delete. */
   canDelete: boolean
   /** An agent is still working in this checkout. */
   busy: boolean
@@ -35,7 +40,7 @@ export default function CloseProjectDialog({
 
   useEffect(() => {
     const previousFocus = document.activeElement
-    cardRef.current?.querySelector<HTMLButtonElement>('button')?.focus({ preventScroll: true })
+    cardRef.current?.querySelector<HTMLButtonElement>('[data-autofocus]')?.focus({ preventScroll: true })
     return () => {
       if (previousFocus instanceof HTMLElement && previousFocus.isConnected) {
         previousFocus.focus({ preventScroll: true })
@@ -102,46 +107,59 @@ export default function CloseProjectDialog({
           width: '100%',
           maxWidth: 380,
           boxSizing: 'border-box',
-          padding: '16px 18px',
-          borderRadius: 12,
-          background: C.sidebar,
-          border: `1px solid ${C.border}`,
-          boxShadow: '0 18px 48px rgba(0,0,0,0.55)',
+          padding: 24,
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 20,
+          borderRadius: 14,
+          background: C.panel,
+          boxShadow: '0 12px 32px #00000080',
           animation: 'bfOverlayCardIn 140ms ease-out'
         }}
       >
-        <div id="close-project-title" style={{ fontSize: 13, fontWeight: 700, color: C.text }}>
-          Close <span style={{ fontFamily: MONO }}>{branch}</span>?
-        </div>
-        <div id="close-project-desc" style={{ fontSize: 12, lineHeight: 1.45, color: C.textMuted, marginTop: 6 }}>
-          Close hides this chat and keeps the folder.{' '}
-          {canDelete
-            ? `Delete also removes the worktree folder ${path}. The git branch stays.`
-            : 'The main checkout cannot be deleted.'}
-          {busy && ' An agent is working here. Both choices stop it.'}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          <div id="close-project-title" style={{ fontSize: 16, fontWeight: 500, lineHeight: '24px', color: C.text, overflowWrap: 'anywhere' }}>
+            {`Close ${branch}?`}
+          </div>
+          <div id="close-project-desc" style={{ fontSize: 13, fontWeight: 300, lineHeight: '20px', color: C.textMuted }}>
+            {canDelete ? (
+              <>
+                Closing keeps the worktree folder and its chat. Deleting removes the folder at{' '}
+                <span style={{ fontFamily: MONO, fontSize: 12, color: C.text, overflowWrap: 'anywhere' }}>{tildify(path)}</span>. The
+                branch stays.
+              </>
+            ) : (
+              'Closing keeps the folder and its chat.'
+            )}
+            {busy && ' An agent is working here. Both choices stop it.'}
+          </div>
         </div>
         {failure && (
-          <div role="alert" style={{ fontSize: 12, lineHeight: 1.45, color: C.red, marginTop: 8 }}>
+          <div role="alert" style={{ fontSize: 13, fontWeight: 300, lineHeight: '20px', color: C.red, marginTop: -4 }}>
             {failure.dirty
               ? 'The folder has uncommitted changes. Force delete discards them.'
               : failure.message}
           </div>
         )}
-        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 16 }}>
-          <Button disabled={pending} onClick={onCancel}>
-            Cancel
-          </Button>
-          <Button disabled={pending} onClick={onClose}>
-            Close
-          </Button>
-          <Button
-            variant="danger"
-            disabled={pending || !canDelete}
-            onClick={() => void remove(!!failure?.dirty)}
-            style={{ background: 'rgba(255, 98, 90,0.16)' }}
-          >
-            {failure?.dirty ? 'Force delete' : 'Delete'}
-          </Button>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: canDelete ? 'space-between' : 'flex-end', width: '100%' }}>
+          {canDelete && (
+            <Button
+              variant="danger"
+              disabled={pending}
+              onClick={() => void remove(!!failure?.dirty)}
+              style={{ padding: '0 8px', marginLeft: -8 }}
+            >
+              {failure?.dirty ? 'Force delete' : 'Delete worktree'}
+            </Button>
+          )}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+            <Button variant="ghost" disabled={pending} onClick={onCancel} data-autofocus style={{ padding: '0 8px', color: C.textMuted }}>
+              Cancel
+            </Button>
+            <Button variant="primary" size="md" disabled={pending} onClick={onClose}>
+              Close
+            </Button>
+          </div>
         </div>
       </div>
     </div>

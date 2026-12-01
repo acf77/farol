@@ -167,15 +167,16 @@ describe('managed MCP server', () => {
     expect(Object.keys(JSON.parse(claudeMcpConfig(script)).mcpServers)).toEqual(['farol-chat'])
   })
 
-  it('recognises the delegate call as Claude and Codex name it', () => {
+  it('recognises both managed Claude delegate calls', () => {
     expect(isDelegateToolName('mcp__farol-chat__delegate')).toBe(true)
-    expect(isDelegateToolName('farol-chat.delegate')).toBe(true)
+    expect(isDelegateToolName('mcp__farol-chat__delegate_many')).toBe(true)
+    expect(isDelegateToolName('farol-chat.delegate')).toBe(false)
     expect(isDelegateToolName('mcp__farol__run_pipeline')).toBe(false)
   })
 
-  it('offers delegate to the chat’s own agent and approve only where Claude asks', () => {
-    expect(managedToolsFor({ subagent: false, claudeAsks: false })).toEqual(['delegate'])
-    expect(managedToolsFor({ subagent: false, claudeAsks: true })).toEqual(['delegate', 'approve'])
+  it('offers both delegate tools to the chat’s own agent and approve only where Claude asks', () => {
+    expect(managedToolsFor({ subagent: false, claudeAsks: false })).toEqual(['delegate', 'delegate_many'])
+    expect(managedToolsFor({ subagent: false, claudeAsks: true })).toEqual(['delegate', 'delegate_many', 'approve'])
     expect(managedToolsFor({ subagent: true, claudeAsks: true })).toEqual(['approve'])
     expect(managedToolsFor({ subagent: true, claudeAsks: false })).toEqual([])
   })
@@ -183,12 +184,9 @@ describe('managed MCP server', () => {
   it('serves the tools the entry names, all of them when it names none', () => {
     expect(managedMcpEntry({ command: 'x', args: [] }, 't1', undefined, ['delegate']).env?.FAROL_TOOLS).toBe('delegate')
     expect(servedTools({ FAROL_TOOLS: 'delegate' })).toEqual(['delegate'])
+    expect(servedTools({ FAROL_TOOLS: 'delegate_many' })).toEqual(['delegate_many'])
     expect(servedTools({ FAROL_TOOLS: '' })).toEqual([])
-    expect(servedTools({})).toEqual(['delegate', 'approve'])
-  })
-
-  it('recognises the delegate call as ACP CLIs name it', () => {
-    expect(isDelegateToolName('farol-chat_delegate')).toBe(true)
+    expect(servedTools({})).toEqual(['delegate', 'delegate_many', 'approve'])
   })
 
   it('offers pipeline tools only outside managed Chat', () => {

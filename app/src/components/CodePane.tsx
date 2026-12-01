@@ -66,11 +66,11 @@ const farolTheme = EditorView.theme(
     '.cm-activeLine': { backgroundColor: 'rgba(255,255,255,0.04)' },
     '.cm-activeLineGutter': { backgroundColor: 'rgba(255,255,255,0.04)', color: C.textMuted },
     '&.cm-focused .cm-selectionBackground, .cm-selectionBackground': {
-      backgroundColor: 'rgba(214, 242, 58, 0.22)'
+      backgroundColor: 'rgba(207, 184, 255, 0.22)'
     },
     '.cm-cursor, .cm-dropCursor': { borderLeftColor: C.text },
-    '.cm-searchMatch': { backgroundColor: 'rgba(214, 242, 58, 0.18)' },
-    '.cm-searchMatch.cm-searchMatch-selected': { backgroundColor: 'rgba(214, 242, 58, 0.35)' }
+    '.cm-searchMatch': { backgroundColor: 'rgba(207, 184, 255, 0.18)' },
+    '.cm-searchMatch.cm-searchMatch-selected': { backgroundColor: 'rgba(207, 184, 255, 0.35)' }
   },
   { dark: true }
 )

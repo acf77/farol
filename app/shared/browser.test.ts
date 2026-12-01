@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isHttpUrl, normalizeBrowserUrl, parseBrowserBounds } from './browser'
+import { describeLoadFailure, isHttpUrl, normalizeBrowserUrl, parseBrowserBounds } from './browser'
 
 describe('isHttpUrl', () => {
   it('allows http and https only', () => {
@@ -48,5 +48,18 @@ describe('parseBrowserBounds', () => {
     expect(parseBrowserBounds({ x: 0, y: 0, width: 1e9, height: 1 })).toBeNull()
     expect(parseBrowserBounds({ x: 0, y: 0, width: 1 })).toBeNull()
     expect(parseBrowserBounds(null)).toBeNull()
+  })
+})
+
+describe('describeLoadFailure', () => {
+  it('names the port when a dev server stopped', () => {
+    expect(describeLoadFailure('http://localhost:5173/docs', 'ERR_CONNECTION_REFUSED')).toBe(
+      'Nothing is listening on port 5173. Start the server and reload.'
+    )
+  })
+
+  it('falls back to a plain line for other failures', () => {
+    expect(describeLoadFailure('http://x.test', 'ERR_NAME_NOT_RESOLVED')).toContain('does not exist')
+    expect(describeLoadFailure('http://x.test', 'ERR_FAILED')).toBe('The page did not load. Check the address and reload.')
   })
 })

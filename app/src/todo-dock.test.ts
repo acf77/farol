@@ -57,7 +57,9 @@ describe('TodoDockView', () => {
   it('expands into a checklist with accessible status labels and strikethrough for done work', () => {
     const html = renderDock({ open: true })
     expect(html).toContain('aria-expanded="true"')
-    expect(html).toContain('Shared by every chat in this checkout')
+    // The shared-by note lives in the header's title, not in the body.
+    expect(html).toContain('title="Shared by every chat in this checkout."')
+    expect(html).not.toContain('<p style="margin:0 0 8px')
     expect(html).toContain('data-status="completed"')
     expect(html).toContain('data-status="in_progress"')
     expect(html).toContain('data-status="pending"')
@@ -67,6 +69,33 @@ describe('TodoDockView', () => {
     expect(html).toContain('Completed')
     expect(html).toContain('Cancelled')
     expect(html).toContain('Pending')
+  })
+
+  it('offers a text Run link on the next pending item, disabled when the agent is busy', () => {
+    const ready = renderDock({ open: true })
+    expect(ready).toContain('aria-label="Run todo 3"')
+    expect(ready).toContain('>Run</button>')
+    expect(ready).not.toContain('aria-label="Run todo 1"')
+    const busy = renderDock({ open: true, canRun: false })
+    expect(busy).toMatch(/<button[^>]*disabled=""[^>]*aria-label="Run todo 3"|<button[^>]*aria-label="Run todo 3"[^>]*disabled=""/)
+  })
+
+  it('notes which chat added an item and how long ago it last changed', () => {
+    const todos: Todo[] = [
+      {
+        content: 'Mine',
+        status: 'in_progress',
+        priority: 'high',
+        source: { chatId: 'agent:1', title: 'Fix login' },
+        changedAt: Date.now() - 2 * 3_600_000
+      },
+      { content: 'Theirs', status: 'pending', priority: 'low', source: { chatId: 'agent:2', title: 'Add dark mode' } },
+      { content: 'Added by hand', status: 'pending', priority: 'low' }
+    ]
+    const html = renderDock({ open: true, todos, chatId: 'agent:1' })
+    expect(html).toContain('This chat · 2h ago')
+    expect(html).toContain('Add dark mode')
+    expect(html).not.toContain('Fix login')
   })
 
   it('keeps empty, loading, and unavailable headers reachable', () => {

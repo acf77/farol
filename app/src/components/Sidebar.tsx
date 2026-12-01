@@ -1,17 +1,18 @@
-import { useMemo, useState } from 'react'
+import { useId, useMemo, useState, type ReactNode } from 'react'
 import type { GitStatus, Pipeline, PipelineNode, StepState } from '@shared/types'
 import { topoSort } from '@shared/graph'
-import { C, MONO, ELLIPSIS } from '../theme'
-import { SIDE_RAIL_WIDTH, SideCard, sideCardStyle, sidePanelShellStyle, useCollapseRail } from './side-panel'
+import { ago } from '@shared/ago'
+import { C, MONO, ELLIPSIS, BARE_BUTTON } from '../theme'
+import { SIDE_RAIL_WIDTH, sideCardStyle, sidePanelShellStyle, useCollapseRail } from './side-panel'
 import type { DetailLog, RunState } from '../types'
 import FilesChanged from './FilesChanged'
 import TurnPanel from './chat/TurnPanel'
-import { BranchIcon, ChevronLeft, ChevronRight, ChevronUp, Spinner } from './icons'
+import { ChevronLeft, ChevronRight, StatusGlyph } from './icons'
+import SidebarTabs, { panelId, tabId, type SidebarTab } from './SidebarTabs'
+import type { GitRailState } from '../git-rail'
 
 interface Props {
   pipelines: Pipeline[]
-  /** Branch the runs below belong to. */
-  branch: string
   /** Runs for the branch currently checked out, keyed by pipeline id. */
   runs: Record<string, RunState>
   logs: DetailLog[]
@@ -33,11 +34,18 @@ interface Props {
   onSetCollapsed: (collapsed: boolean) => void
   /** The open chat, for its turn checkpoints; null when there is none. */
   turns: { taskId: string; cwd: string; busy: boolean } | null
+  /** Which tab of the column shows. */
+  tab: SidebarTab
+  onTab: (tab: SidebarTab) => void
+  /** The Changes tab's body; with none (not a repository) the column has no tabs. */
+  changes?: ReactNode
+  /** Counts for the Changes tab's badge. */
+  git?: GitRailState | null
 }
 
-const PIPELINE_PANEL_WIDTH = 320
-const SOFT = 'oklch(1 0 0 / 0.06)'
-const FAIL_TEXT = 'oklch(0.72 0.17 25)'
+const PIPELINE_PANEL_WIDTH = 300
+/** The Output section shows this many of the newest log lines. */
+const OUTPUT_LINES = 6
 
 type PipelineStatus = 'idle' | 'running' | 'pass' | 'fail' | 'cancelled'
 
@@ -45,52 +53,42 @@ function statusOf(run: RunState | undefined): PipelineStatus {
   return run?.status ?? 'idle'
 }
 
-/** The design's status swatch: lime run-ring, red, hollow or muted. */
+/** The design's status swatch: violet while running, mint when passed, red, hollow or muted. */
 function dotColor(status: PipelineStatus | StepState | undefined): string {
-  if (status === 'pass' || status === 'running') return C.accent
+  if (status === 'running') return C.accent
+  if (status === 'pass') return C.green
   if (status === 'fail') return C.red
   if (status === 'cancelled') return C.faint
-  return C.border
-}
-
-function ago(at: number): string {
-  const s = Math.max(0, Math.round((Date.now() - at) / 1000))
-  if (s < 60) return 'just now'
-  if (s < 3600) return `${Math.floor(s / 60)}m ago`
-  if (s < 86400) return `${Math.floor(s / 3600)}h ago`
-  return `${Math.floor(s / 86400)}d ago`
+  return '#F0F0EC40'
 }
 
 function nodesOf(pipeline: Pipeline): PipelineNode[] {
   return topoSort(pipeline.nodes) ?? pipeline.nodes
 }
 
-function subLine(pipeline: Pipeline, run: RunState | undefined): { text: string; color: string } {
-  const line = runLine(pipeline, run)
-  return pipeline.mandatory ? { ...line, text: `Required · ${line.text}` } : line
-}
-
-function runLine(pipeline: Pipeline, run: RunState | undefined): { text: string; color: string } {
+/** What the second line of a row says, in the muted text colour; "required" trails settled states. */
+function subLine(pipeline: Pipeline, run: RunState | undefined): string {
   const nodes = nodesOf(pipeline)
   const status = statusOf(run)
-  if (!run || status === 'idle') return { text: 'Not run on this branch', color: C.faint }
+  const required = pipeline.mandatory ? ' · required' : ''
+  if (!run || status === 'idle') return `Not run on this branch${required}`
   if (status === 'running') {
     const index = Math.max(0, nodes.findIndex((n) => run.stepResults[n.id] === 'running'))
-    return { text: `Step ${index + 1} of ${nodes.length} · ${nodes[index]?.name ?? ''}`, color: C.accent }
+    return `Running step ${index + 1} of ${nodes.length} · ${nodes[index]?.name ?? ''}`
   }
-  if (status === 'pass') return { text: `Passed · ${ago(run.startedAt)}`, color: C.faint }
-  if (status === 'fail') return { text: `Failed · ${ago(run.startedAt)}`, color: FAIL_TEXT }
+  if (status === 'pass') return `Passed ${ago(run.startedAt)}${required}`
+  if (status === 'fail') return `Failed ${ago(run.startedAt)}${required}`
   const done = nodes.filter((n) => run.stepResults[n.id] === 'pass').length
-  return { text: `Cancelled at ${done}/${nodes.length} · ${ago(run.startedAt)}`, color: C.faint }
+  return `Cancelled at ${done}/${nodes.length} · ${ago(run.startedAt)}${required}`
 }
 
-/** The run/stop control: plain check when passed, red ringed cross when failed, ring otherwise. */
+/** The run/stop control: the status glyph in a 16 by 20 cell. */
 function StatusButton({ name, status, onRun, onStop }: { name: string; status: PipelineStatus; onRun: () => void; onStop: () => void }) {
   const running = status === 'running'
   return (
     <button
       type="button"
-      className="bf-focus bf-icon-btn"
+      className="bf-focus"
       onClick={(e) => {
         e.stopPropagation()
         if (running) onStop()
@@ -98,20 +96,9 @@ function StatusButton({ name, status, onRun, onStop }: { name: string; status: P
       }}
       title={running ? 'Stop' : 'Run'}
       aria-label={`${running ? 'Stop' : 'Run'} ${name}`}
-      style={{ width: 22, height: 22, flex: 'none', display: 'grid', placeItems: 'center', border: 0, borderRadius: '50%', background: 'transparent', cursor: 'pointer', padding: 0 }}
+      style={{ width: 16, height: 20, flex: 'none', display: 'grid', placeItems: 'center', border: 0, borderRadius: 4, background: 'transparent', cursor: 'pointer', padding: 0 }}
     >
-      {status === 'pass' && (
-        <svg width="14" height="14" viewBox="0 0 12 12" fill="none" stroke={C.textSoft} strokeWidth="1.6" aria-hidden><path d="M2.5 6.2 5 8.5l4.5-5" /></svg>
-      )}
-      {status === 'fail' && (
-        <span style={{ width: 16, height: 16, boxSizing: 'border-box', borderRadius: '50%', border: `1.5px solid ${FAIL_TEXT}`, display: 'grid', placeItems: 'center' }}>
-          <svg width="7" height="7" viewBox="0 0 10 10" fill="none" stroke={FAIL_TEXT} strokeWidth="1.8" aria-hidden><path d="M2 2l6 6M8 2 2 8" /></svg>
-        </span>
-      )}
-      {(status === 'idle' || status === 'cancelled') && (
-        <span style={{ width: 16, height: 16, borderRadius: '50%', border: `1.5px solid ${C.fainter}` }} />
-      )}
-      {running && <Spinner size={16} />}
+      <StatusGlyph status={status} />
     </button>
   )
 }
@@ -122,7 +109,8 @@ function CollapsedRail({
   runs,
   onSetCollapsed,
   onSelect,
-  setExpanded
+  setExpanded,
+  onShowPipelines
 }: {
   shellStyle: React.CSSProperties
   pipelines: Pipeline[]
@@ -130,9 +118,10 @@ function CollapsedRail({
   onSetCollapsed: (collapsed: boolean) => void
   onSelect: (id: string) => void
   setExpanded: (id: string) => void
+  onShowPipelines: () => void
 }) {
   return (
-    <div className="bf-side-panel" style={{ ...shellStyle, background: C.app, borderLeft: 'none', padding: 8 }}>
+    <div className="bf-side-panel" style={{ ...shellStyle, padding: 8 }}>
     <div style={{ ...sideCardStyle, flex: 'none', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 14, padding: '12px 0' }}>
       <button
         type="button"
@@ -155,6 +144,7 @@ function CollapsedRail({
             onClick={() => {
               onSelect(p.id)
               setExpanded(p.id)
+              onShowPipelines()
               onSetCollapsed(false)
             }}
             title={p.name}
@@ -194,19 +184,27 @@ const railButton: React.CSSProperties = {
 function StepRow({ node, state }: { node: PipelineNode; state: StepState | undefined }) {
   const pending = !state || state === 'pending' || state === 'skip'
   return (
-    <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '5px 0' }}>
-      <span style={{ width: 6, height: 6, flex: 'none', borderRadius: '50%', background: dotColor(state) }} />
-      <span title={node.cmd} style={{ flex: 1, minWidth: 0, fontSize: 12, color: pending ? C.faint : C.textSoft, ...ELLIPSIS }}>
+    <div style={{ display: 'flex', alignItems: 'center', gap: 10, minHeight: 24 }}>
+      <span style={{ width: 6, height: 6, flex: 'none', borderRadius: 3, background: dotColor(state) }} />
+      <span title={node.cmd} style={{ flex: 1, minWidth: 0, fontSize: 13, lineHeight: '20px', color: pending ? C.faint : C.text, ...ELLIPSIS }}>
         {node.name}
       </span>
-      <span style={{ flex: 'none', fontFamily: MONO, fontSize: 10.5, color: C.faint }}>
+      <span style={{ flex: 'none', fontFamily: MONO, fontSize: 11, lineHeight: '16px', color: C.faint }}>
         {state === 'running' ? 'running' : state === 'skip' ? 'skipped' : ''}
       </span>
     </div>
   )
 }
 
-function PipelineCard({
+const textAction: React.CSSProperties = {
+  ...BARE_BUTTON,
+  fontFamily: 'inherit',
+  fontSize: 13,
+  lineHeight: '20px',
+  cursor: 'pointer'
+}
+
+function PipelineRow({
   pipeline,
   run,
   isExp,
@@ -232,68 +230,53 @@ function PipelineCard({
   const status = statusOf(run)
   const running = status === 'running'
   const nodes = useMemo(() => nodesOf(pipeline), [pipeline])
-  const sub = subLine(pipeline, run)
+  const settled = status === 'pass' || status === 'fail' || running
+  const toggle = (): void => {
+    onSelect()
+    onToggleExpand()
+  }
 
   return (
-    <div onContextMenu={onContextMenu} style={{ borderRadius: 10 }}>
+    <div onContextMenu={onContextMenu} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
       <div
         role="button"
         tabIndex={0}
         aria-expanded={isExp}
-        className="bf-focus bf-pipe-row"
-        onClick={() => {
-          onSelect()
-          onToggleExpand()
-        }}
+        className="bf-focus"
+        onClick={toggle}
         onKeyDown={(e) => {
           if (e.key !== 'Enter' && e.key !== ' ') return
           e.preventDefault()
-          onSelect()
-          onToggleExpand()
+          toggle()
         }}
-        style={{ display: 'flex', alignItems: 'center', gap: 11, padding: 10, borderRadius: 10, cursor: 'pointer' }}
+        style={{ display: 'flex', gap: 14, borderRadius: 4, cursor: 'pointer' }}
       >
         <StatusButton name={pipeline.name} status={status} onRun={onRun} onStop={onStop} />
-        <div style={{ flex: 1, minWidth: 0 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
-            <span title={pipeline.name} style={{ fontSize: 13, fontWeight: 500, ...ELLIPSIS }}>{pipeline.name}</span>
-          </div>
-          <div style={{ fontSize: 11.5, marginTop: 2, color: sub.color, ...ELLIPSIS }}>{sub.text}</div>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 2, flex: 1, minWidth: 0 }}>
+          <span title={pipeline.name} style={{ fontSize: 14, lineHeight: '20px', fontWeight: settled ? 500 : 400, color: settled ? C.text : C.textMuted, ...ELLIPSIS }}>
+            {pipeline.name}
+          </span>
+          <span style={{ fontSize: 13, lineHeight: '20px', fontWeight: 300, color: C.textMuted, ...ELLIPSIS }}>{subLine(pipeline, run)}</span>
         </div>
       </div>
 
       {isExp && (
-        <div style={{ padding: '0 10px 10px 43px', display: 'flex', flexDirection: 'column', gap: 10 }}>
+        <div style={{ paddingLeft: 30, display: 'flex', flexDirection: 'column', gap: 12 }}>
           <div style={{ display: 'flex', flexDirection: 'column' }}>
             {nodes.map((n) => (
               <StepRow key={n.id} node={n} state={run?.stepResults[n.id]} />
             ))}
           </div>
-          <div style={{ display: 'flex', gap: 6 }}>
-            <button
-              type="button"
-              className="bf-focus"
-              onClick={running ? onStop : onRun}
-              style={{
-                ...cardButton,
-                fontWeight: 600,
-                background: running ? 'oklch(0.69 0.2 25 / 0.14)' : C.accent,
-                color: running ? 'oklch(0.76 0.17 25)' : C.accentInk
-              }}
-            >
+          <div style={{ display: 'flex', gap: 16 }}>
+            <button type="button" className="bf-focus bf-chat-text-btn" onClick={running ? onStop : onRun} style={{ ...textAction, color: C.text }}>
               {running ? 'Stop' : status === 'idle' ? 'Run' : 'Run again'}
             </button>
             {status === 'fail' && (
-              <button
-                type="button"
-                className="bf-focus bf-ai-btn"
-                onClick={onFix}
-                style={{ ...cardButton, background: 'oklch(0.73 0.16 300 / 0.12)', color: C.purpleSoft }}
-              >
+              <button type="button" className="bf-focus" onClick={onFix} style={{ ...textAction, color: C.accent }}>
                 Fix in Chat
               </button>
             )}
-            <button type="button" className="bf-focus bf-icon-btn" onClick={onEdit} style={{ ...cardButton, background: 'transparent', color: C.textRow }}>
+            <button type="button" className="bf-focus bf-chat-text-btn" onClick={onEdit} style={{ ...textAction, color: C.textMuted }}>
               Edit
             </button>
           </div>
@@ -303,70 +286,33 @@ function PipelineCard({
   )
 }
 
-const cardButton: React.CSSProperties = {
-  padding: '5px 10px',
-  border: 'none',
-  borderRadius: 6,
-  fontFamily: 'inherit',
-  fontSize: 11.5,
+const SECTION_LABEL: React.CSSProperties = {
+  fontSize: 11,
+  lineHeight: '16px',
   fontWeight: 500,
-  cursor: 'pointer'
+  letterSpacing: '0.06em',
+  textTransform: 'uppercase',
+  color: C.faint
 }
 
-function OutputPane({
-  name,
-  logs,
-  onOpenTerminal
-}: {
-  name: string
-  logs: DetailLog[]
-  onOpenTerminal: () => void
-}) {
-  const [open, setOpen] = useState(false)
+/** The newest log lines of the selected pipeline, always in view under the list. */
+function OutputSection({ name, logs, onOpenTerminal }: { name: string; logs: DetailLog[]; onOpenTerminal: () => void }) {
   return (
-    <SideCard label="Output">
-      <div
-        role="button"
-        tabIndex={0}
-        aria-expanded={open}
-        className="bf-focus"
-        onClick={() => setOpen((v) => !v)}
-        onKeyDown={(e) => {
-          if (e.key !== 'Enter' && e.key !== ' ') return
-          e.preventDefault()
-          setOpen((v) => !v)
-        }}
-        style={{ flex: 'none', height: 36, display: 'flex', alignItems: 'center', gap: 8, padding: '0 12px 0 16px', cursor: 'pointer' }}
-      >
-        <span style={{ fontSize: 11, fontWeight: 600, letterSpacing: '.06em', color: C.faint }}>OUTPUT</span>
-        <span title={name} style={{ flex: 1, minWidth: 0, fontSize: 11.5, color: C.textMuted, ...ELLIPSIS }}>{name}</span>
-        <button
-          type="button"
-          className="bf-focus bf-icon-btn"
-          onClick={(e) => {
-            e.stopPropagation()
-            onOpenTerminal()
-          }}
-          style={{ fontSize: 11.5, color: C.textRow, padding: '3px 6px', borderRadius: 5, border: 0, background: 'transparent', fontFamily: 'inherit', cursor: 'pointer' }}
-        >
+    <section aria-label="Output" style={{ flex: 'none', display: 'flex', flexDirection: 'column', gap: 14, minWidth: 0 }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+        <span style={{ ...SECTION_LABEL, ...ELLIPSIS }}>Output · {name}</span>
+        <button type="button" className="bf-focus bf-chat-text-btn" onClick={onOpenTerminal} style={{ ...textAction, flex: 'none', color: C.textMuted }}>
           Open in terminal
         </button>
-        <ChevronUp size={10} color={C.faint} style={{ flex: 'none', transform: open ? 'rotate(180deg)' : 'none' }} />
       </div>
-      {open && (
-        <div
-          role="log"
-          style={{ maxHeight: 210, overflow: 'auto', margin: '0 8px 8px', padding: '10px 12px', borderRadius: 8, background: C.app, display: 'flex', flexDirection: 'column', gap: 5, fontFamily: MONO, fontSize: 11, lineHeight: 1.5 }}
-        >
-          {logs.slice(-8).map((l, i) => (
-            <div key={i} style={{ display: 'flex', gap: 12 }}>
-              <span style={{ flex: 'none', color: C.fainter }}>{l.t}</span>
-              <span style={{ minWidth: 0, overflowWrap: 'anywhere', color: l.color }}>{l.text}</span>
-            </div>
-          ))}
-        </div>
-      )}
-    </SideCard>
+      <div role="log" style={{ display: 'flex', flexDirection: 'column' }}>
+        {logs.slice(-OUTPUT_LINES).map((l, i) => (
+          <div key={i} title={l.t} style={{ fontFamily: MONO, fontSize: 12, lineHeight: '22px', color: l.color, overflowWrap: 'anywhere' }}>
+            {l.text}
+          </div>
+        ))}
+      </div>
+    </section>
   )
 }
 
@@ -394,11 +340,10 @@ function PipelineContextMenu({
           top: Math.min(menu.y, window.innerHeight - 90),
           zIndex: 61,
           width: 160,
-          background: C.sidebar,
-          border: `1px solid ${C.border}`,
+          background: C.panel,
           borderRadius: 8,
-          boxShadow: '0 12px 32px rgba(0,0,0,0.5)',
-          padding: 4
+          boxShadow: '0 8px 24px #00000059',
+          padding: 6
         }}
       >
         <button
@@ -431,9 +376,32 @@ function PipelineContextMenu({
   )
 }
 
+/** The Changes tab's body. It stays mounted while Pipelines shows, so the pane keeps its view and drafts. */
+function ChangesPanel({ show, idPrefix, children }: { show: boolean; idPrefix: string; children: ReactNode }) {
+  return (
+    <div
+      id={panelId(idPrefix, 'changes')}
+      role="tabpanel"
+      aria-labelledby={tabId(idPrefix, 'changes')}
+      hidden={!show}
+      style={{ width: PIPELINE_PANEL_WIDTH - 1, boxSizing: 'border-box', flex: 1, minHeight: 0, display: show ? 'flex' : 'none', flexDirection: 'column' }}
+    >
+      {children}
+    </div>
+  )
+}
+
+/** The scrolling Pipelines body; a tab panel once the column has tabs, hidden while Changes shows. */
+function pipelinesPanel(idPrefix: string, tabbed: boolean, hidden: boolean): React.HTMLAttributes<HTMLDivElement> {
+  return {
+    id: panelId(idPrefix, 'pipelines'),
+    ...(tabbed ? { role: 'tabpanel', 'aria-labelledby': tabId(idPrefix, 'pipelines') } : {}),
+    style: { width: PIPELINE_PANEL_WIDTH - 1, boxSizing: 'border-box', flex: 1, minHeight: 0, overflowY: 'auto', padding: '20px 24px 24px', display: hidden ? 'none' : 'flex', flexDirection: 'column', gap: 32 }
+  }
+}
+
 export default function Sidebar({
   pipelines,
-  branch,
   runs,
   logs,
   gitStatus,
@@ -449,14 +417,20 @@ export default function Sidebar({
   onOpenTerminal,
   collapsed,
   onSetCollapsed,
-  turns
+  turns,
+  tab,
+  onTab,
+  changes,
+  git
 }: Props) {
+  const idPrefix = useId()
   const [expanded, setExpanded] = useState<string | null>(selected?.id ?? null)
   const [menu, setMenu] = useState<{ id: string; x: number; y: number } | null>(null)
   const { showRail, onWidthTransitionEnd } = useCollapseRail(collapsed)
   const shellStyle = sidePanelShellStyle(collapsed, { panelWidth: PIPELINE_PANEL_WIDTH, railWidth: SIDE_RAIL_WIDTH + 16, edge: 'left' })
   const required = pipelines.filter((p) => p.mandatory && p.nodes.length)
   const canRunRequired = required.some((p) => runs[p.id]?.status !== 'running')
+  const showChanges = !!changes && tab === 'changes'
 
   if (showRail) {
     return (
@@ -467,60 +441,44 @@ export default function Sidebar({
         onSetCollapsed={onSetCollapsed}
         onSelect={onSelect}
         setExpanded={setExpanded}
+        onShowPipelines={() => onTab('pipelines')}
       />
     )
   }
 
   return (
-    <div className="bf-side-panel" style={{ ...shellStyle, background: C.app, borderLeft: 'none' }} onTransitionEnd={onWidthTransitionEnd}>
-      <div style={{ width: PIPELINE_PANEL_WIDTH, boxSizing: 'border-box', flex: 1, minHeight: 0, overflowY: 'auto', padding: 8, display: 'flex', flexDirection: 'column', gap: 8 }}>
-        <SideCard label="Pipelines" max={460}>
-        <div style={{ position: 'sticky', top: 0, zIndex: 1, background: C.sidebar, display: 'flex', flexDirection: 'column', gap: 10, padding: '12px 10px 12px 16px', borderBottom: `1px solid ${SOFT}`, marginBottom: 8 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-            <span style={{ flex: 1, fontSize: 13, fontWeight: 600 }}>Pipelines</span>
-            <button
-              type="button"
-              className="bf-focus bf-icon-btn"
-              onClick={onNew}
-              title="New pipeline"
-              aria-label="New pipeline"
-              style={{ ...headerButton, color: C.textSoft, fontSize: 16, lineHeight: 1 }}
-            >
-              +
-            </button>
-            <button
-              type="button"
-              className="bf-focus bf-icon-btn"
-              onClick={() => onSetCollapsed(true)}
-              title="Collapse"
-              aria-label="Collapse pipelines panel"
-              style={{ ...headerButton, color: C.faint }}
-            >
-              <ChevronRight size={10} />
-            </button>
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingRight: 6 }}>
-            <div style={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', gap: 7 }}>
-              <BranchIcon size={11} color={C.textMuted} style={{ flex: 'none' }} />
-              <span title={branch} style={{ fontFamily: MONO, fontSize: 12, color: C.textSoft, ...ELLIPSIS }}>{branch}</span>
+    <div className="bf-side-panel" style={shellStyle} onTransitionEnd={onWidthTransitionEnd}>
+      {changes && (
+        <>
+          <SidebarTabs tab={tab} onTab={onTab} git={git} idPrefix={idPrefix} />
+          <ChangesPanel show={showChanges} idPrefix={idPrefix}>{changes}</ChangesPanel>
+        </>
+      )}
+      <div {...pipelinesPanel(idPrefix, !!changes, showChanges)}>
+        <section aria-label="Pipelines" style={{ flex: '1 0 auto', display: 'flex', flexDirection: 'column', gap: 24, minWidth: 0 }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: changes ? 'flex-end' : 'space-between', height: 28, flex: 'none' }}>
+            {!changes && <span style={SECTION_LABEL}>Pipelines</span>}
+            <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+              <button
+                type="button"
+                className="bf-focus bf-chat-text-btn"
+                disabled={!canRunRequired}
+                onClick={() => required.filter((p) => runs[p.id]?.status !== 'running').forEach((p) => onRun(p.id))}
+                title="Run required pipelines"
+                style={{ ...textAction, color: C.textMuted, cursor: canRunRequired ? 'pointer' : 'default', opacity: canRunRequired ? 1 : 0.4 }}
+              >
+                Run required
+              </button>
+              <button type="button" className="bf-focus bf-chat-text-btn" onClick={onNew} title="New pipeline" aria-label="New pipeline" style={{ ...headerButton, fontSize: 16 }}>
+                +
+              </button>
+              <button type="button" className="bf-focus bf-chat-text-btn" onClick={() => onSetCollapsed(true)} title="Collapse" aria-label="Collapse pipelines panel" style={headerButton}>
+                <ChevronRight size={12} />
+              </button>
             </div>
-            <button
-              type="button"
-              className="bf-focus bf-hover-fill"
-              disabled={!canRunRequired}
-              onClick={() => required.filter((p) => runs[p.id]?.status !== 'running').forEach((p) => onRun(p.id))}
-              title="Run required pipelines"
-              style={{ flex: 'none', height: 26, padding: '0 10px', display: 'flex', alignItems: 'center', gap: 6, borderRadius: 7, background: C.panel, border: `1px solid ${SOFT}`, color: C.textSoft, fontFamily: 'inherit', fontSize: 11.5, fontWeight: 500, cursor: canRunRequired ? 'pointer' : 'default', opacity: canRunRequired ? 1 : 0.4 }}
-            >
-              <svg width="7" height="8" viewBox="0 0 8 9" fill="currentColor" aria-hidden><path d="M1 .8v7.4L7.2 4.5Z" /></svg>
-              <span>Run required</span>
-            </button>
           </div>
-        </div>
-
-        <div style={{ padding: '2px 8px 12px', display: 'flex', flexDirection: 'column', gap: 2 }}>
           {pipelines.map((p) => (
-            <PipelineCard
+            <PipelineRow
               key={p.id}
               pipeline={p}
               run={runs[p.id]}
@@ -538,20 +496,15 @@ export default function Sidebar({
             />
           ))}
           {!pipelines.length && (
-            <div style={{ padding: '10px 8px', fontSize: 12, color: C.faint, lineHeight: 1.5 }}>
-              No pipelines yet. Use + to create one.
-            </div>
+            <span style={{ fontSize: 13, lineHeight: '20px', fontWeight: 300, color: C.textMuted }}>No pipelines yet. Use + to create one.</span>
           )}
-        </div>
-        </SideCard>
+        </section>
 
         <FilesChanged status={gitStatus} onOpen={onOpenFile} />
 
-        {selected && logs.length > 0 && (
-          <OutputPane name={selected.name} logs={logs} onOpenTerminal={onOpenTerminal} />
-        )}
-
         {turns && <TurnPanel taskId={turns.taskId} cwd={turns.cwd} busy={turns.busy} />}
+
+        {selected && logs.length > 0 && <OutputSection name={selected.name} logs={logs} onOpenTerminal={onOpenTerminal} />}
       </div>
 
       {menu && (
@@ -568,13 +521,14 @@ export default function Sidebar({
 }
 
 const headerButton: React.CSSProperties = {
-  width: 26,
-  height: 26,
+  width: 20,
+  height: 20,
   flex: 'none',
   display: 'grid',
   placeItems: 'center',
+  padding: 0,
   border: 0,
-  borderRadius: 7,
   background: 'transparent',
+  color: C.faint,
   cursor: 'pointer'
 }

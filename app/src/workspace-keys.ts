@@ -8,7 +8,6 @@ export interface WorkspaceKeyCtx {
   editor: EditorState | null
   paletteOpen: boolean
   settingsOpen: boolean
-  gitOpen: boolean
   setSettingsOpen: Dispatch<SetStateAction<boolean>>
   activeTab: string
   active: Tab | undefined
@@ -27,11 +26,13 @@ export interface WorkspaceKeyCtx {
   setActiveTab: Dispatch<SetStateAction<string>>
   saveCodeFile: () => void
   closeCodeTab: () => void
+  /** Show the Changes tab of the right column, or go back to Pipelines when it is already showing. */
+  toggleSourceControl: () => void
 }
 
 /** A modal dialog is open (or the workspace is hidden): shortcuts stay with it. */
 function dialogOwnsKeys(ctx: WorkspaceKeyCtx): boolean {
-  return !ctx.visible || ctx.newTabOpen || !!ctx.editor || ctx.paletteOpen || ctx.settingsOpen || ctx.gitOpen
+  return !ctx.visible || ctx.newTabOpen || !!ctx.editor || ctx.paletteOpen || ctx.settingsOpen
 }
 
 function hasModKey(e: KeyboardEvent): boolean {
@@ -101,6 +102,11 @@ export function handleWorkspaceKeyDown(e: KeyboardEvent, ctx: WorkspaceKeyCtx): 
   }
   if (k === 'w') {
     handleCloseShortcut(e, ctx)
+    return
+  }
+  if (k === 'g' && e.shiftKey) {
+    e.preventDefault()
+    ctx.toggleSourceControl()
     return
   }
   if (k >= '1' && k <= '9') handleDigitShortcut(e, ctx, k)

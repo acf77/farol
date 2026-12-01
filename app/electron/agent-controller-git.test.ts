@@ -1,4 +1,6 @@
+import { execFileSync } from 'child_process'
 import fs from 'fs'
+import os from 'os'
 import path from 'path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { GitActionResult } from '../shared/git-action'
@@ -16,7 +18,7 @@ import { makeTempGitRepo } from './agent-controller-test-helpers'
 let repo: string
 
 beforeEach(() => {
-  repo = makeTempGitRepo('farol-git-actions-')
+  repo = makeTempGitRepo('farol-git-actions-', { 'app.ts': 'export const name = "Widget"\n' })
 })
 
 afterEach(() => fs.rmSync(repo, { recursive: true, force: true }))
@@ -54,9 +56,9 @@ function request(overrides: Partial<AgentTaskRequest> = {}): AgentTaskRequest {
 }
 
 /** An agent that says `turns` in order (the last one again, if asked more), after running `change` in its first. */
-function agent(turns: string[], change?: () => void): AgentExecutor {
+function agent(turns: string[], change?: () => void) {
   let turn = 0
-  return vi.fn(async (_request, _prompt, output) => {
+  return vi.fn<AgentExecutor>().mockImplementation(async (_request, _prompt, output) => {
     if (turn === 0) change?.()
     output(`Done.\n${turns[Math.min(turn, turns.length - 1)]}\n`)
     turn += 1
@@ -75,12 +77,13 @@ interface Options {
 
 function setup(execute: AgentExecutor, options: Options = {}) {
   const events: AgentTaskEvent[] = []
-  const run = vi.fn(() => Promise.resolve(passed))
-  const gitRun = vi.fn(options.run ?? (async () => DONE))
+  const run = vi.fn().mockResolvedValue(passed)
+  const gitRun = vi.fn<GitActions['run']>(options.run ?? (async () => DONE))
   const git: GitActions = { enabled: async () => options.enabled ?? true, branch: async () => options.branch, run: gitRun }
   const controller = new AgentController({ run }, (event) => events.push(event), execute, undefined, undefined, undefined, undefined, undefined, git)
   controller.start(options.request ?? request())
-  const completed = () => vi.waitFor(() => expect(events.filter((e) => e.kind === 'status' && e.status === 'completed')).not.toHaveLength(0))
+  const completed = () =>
+    vi.waitFor(() => expect(events.filter((e) => e.kind === 'status' && e.status === 'completed')).not.toHaveLength(0), { timeout: 10_000 })
   return { events, run, gitRun, controller, completed }
 }
 
@@ -97,13 +100,15 @@ describe('Git actions a managed Chat asks for', () => {
     await completed()
 
     expect(gitRun).toHaveBeenCalledTimes(1)
+    // The renderer's checkout is not handed on: the app finds the folder's project itself.
     const [cwd, action, scope] = gitRun.mock.calls[0]!
     expect(cwd).toBe(repo)
+    // The commit is held to the working copy validation saw: a git tree of it, taken when the attempt ended.
     expect(scope.tree).toMatch(/^[0-9a-f]{40,64}$/)
     expect(action).toMatchObject({ action: 'commit', message: 'feat: rename widget' })
     expect(action.action === 'commit' && [...(action.files ?? [])].sort()).toEqual(['app.ts', 'new.ts'])
     expect(run.mock.invocationCallOrder[0]).toBeLessThan(gitRun.mock.invocationCallOrder[0]!)
-    expect(events.some((e) => e.kind === 'tool' && e.name === 'git' && e.state === 'done')).toBe(true)
+    expect(events.some((e) => e.kind === 'pipeline' && !!e.git && e.status === 'passed')).toBe(true)
   })
 
   it('stops at the first action that fails, so a failed commit is not pushed', async () => {
@@ -128,12 +133,66 @@ describe('Git actions a managed Chat asks for', () => {
     expect(commitScope.signal?.aborted).toBe(false)
   })
 
+  it('keeps an in-flight action queue in its original repository and mode', async () => {
+    execFileSync('git', ['branch', '-M', 'main'], { cwd: repo })
+    const other = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'farol-other-repo-')))
+    execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: other })
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    const execute = agent([
+      'FAROL_GIT: {"action":"push"}\nFAROL_GIT: {"action":"create_pr"}\nFAROL_PIPELINES: []',
+      'FAROL_PIPELINES: []'
+    ])
+    let calls = 0
+    const { gitRun, controller, events } = setup(execute, {
+      branch: 'main',
+      run: async () => { if (++calls === 1) await gate; return DONE }
+    })
+    try {
+      await vi.waitFor(() => expect(gitRun).toHaveBeenCalledTimes(1), { timeout: 10_000 })
+      controller.message('task-1', 'Read the other repository', undefined, undefined, undefined, 'plan', undefined, other, other)
+      expect(execute.mock.calls[0][0]).toMatchObject({ cwd: repo, mode: 'build' })
+      release()
+      await vi.waitFor(() => expect(events.filter((event) => event.kind === 'status' && event.status === 'completed')).toHaveLength(2), { timeout: 10_000 })
+      expect(gitRun.mock.calls.map((call) => [call[0], call[1].action, call[2].branch])).toEqual([
+        [repo, 'push', 'main'], [repo, 'create_pr', 'main']
+      ])
+      expect(execute.mock.calls[1][0]).toMatchObject({ cwd: other, checkout: other, mode: 'plan' })
+    } finally {
+      release()
+      fs.rmSync(other, { recursive: true, force: true })
+    }
+  })
+
+  it('cannot lift an active Plan restriction with a queued Build request', async () => {
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    let calls = 0
+    const execute = vi.fn<AgentExecutor>(async (_request, _prompt, output) => {
+      if (++calls === 1) {
+        await gate
+        output('FAROL_GIT: {"action":"push"}\nFAROL_PIPELINES: []\n')
+      } else output('FAROL_PIPELINES: []\n')
+      return 0
+    })
+    const { gitRun, controller, events } = setup(execute, { request: request({ mode: 'plan' }) })
+    await vi.waitFor(() => expect(execute).toHaveBeenCalledTimes(1), { timeout: 10_000 })
+    controller.setProvider('task-1', 'claude', undefined, 'build')
+    controller.message('task-1', 'Start the change', undefined, undefined, undefined, 'build')
+    expect(execute.mock.calls[0][0].mode).toBe('plan')
+    release()
+    await vi.waitFor(() => expect(events.filter((event) => event.kind === 'status' && event.status === 'completed')).toHaveLength(2), { timeout: 10_000 })
+    expect(gitRun).not.toHaveBeenCalled()
+    expect(events.some((event) => event.kind === 'pipeline' && event.git?.detail.includes('Plan permits only Git read actions'))).toBe(true)
+    expect(execute.mock.calls[1][0].mode).toBe('build')
+  })
+
   it('does not commit when another chat worked in the same checkout during the turn', async () => {
     let release!: () => void
     const gate = new Promise<void>((resolve) => {
       release = resolve
     })
-    const execute = vi.fn(async (req, _prompt, output) => {
+    const execute = vi.fn<AgentExecutor>().mockImplementation(async (req, _prompt, output) => {
       if (req.id === 'task-1') {
         await gate
         changeFiles()
@@ -142,13 +201,16 @@ describe('Git actions a managed Chat asks for', () => {
       return 0
     })
     const { events, gitRun, controller } = setup(execute, { request: request({ id: 'task-1' }) })
-    await vi.waitFor(() => expect(execute).toHaveBeenCalledTimes(1))
+    await vi.waitFor(() => expect(execute).toHaveBeenCalledTimes(1), { timeout: 10_000 })
     controller.start(request({ id: 'task-2' }))
     release()
-    await vi.waitFor(() => expect(events.filter((e) => e.kind === 'status' && e.status === 'completed')).toHaveLength(2))
+    await vi.waitFor(() => expect(events.filter((e) => e.kind === 'status' && e.status === 'completed')).toHaveLength(2), {
+      timeout: 10_000
+    })
 
+    // Neither chat can say which files are its own, so neither commit goes on.
     expect(gitRun).not.toHaveBeenCalled()
-    expect(events.filter((e) => e.kind === 'tool' && e.name === 'git' && e.state === 'error')).toHaveLength(2)
+    expect(events.filter((e) => e.kind === 'pipeline' && !!e.git && e.status === 'failed')).toHaveLength(2)
   })
 
   it('hands a hook pipeline\'s failure back to the agent and commits after the repair', async () => {
@@ -159,7 +221,7 @@ describe('Git actions a managed Chat asks for', () => {
     await completed()
 
     expect(execute).toHaveBeenCalledTimes(2)
-    const repair = execute.mock.calls[1]![1]
+    const repair = vi.mocked(execute).mock.calls[1]![1]
     expect(repair).toContain('Blocked by pre-commit')
     expect(repair).toContain('lint: 2 errors')
     expect(gitRun).toHaveBeenCalledTimes(2)
@@ -172,11 +234,11 @@ describe('Git actions a managed Chat asks for', () => {
     await completed()
 
     expect(execute).toHaveBeenCalledTimes(1)
-    expect(events.some((e) => e.kind === 'tool' && e.name === 'git' && e.state === 'error')).toBe(true)
+    expect(events.some((e) => e.kind === 'pipeline' && !!e.git && e.status === 'failed')).toBe(true)
 
     controller.message('task-1', 'carry on')
-    await vi.waitFor(() => expect(execute).toHaveBeenCalledTimes(2))
-    expect(execute.mock.calls[1]![1]).toContain('Note from Farol: Git commit refused: Git actions are turned off in Settings.')
+    await vi.waitFor(() => expect(execute).toHaveBeenCalledTimes(2), { timeout: 10_000 })
+    expect(vi.mocked(execute).mock.calls[1]![1]).toContain('Note from Farol: Git commit refused: Git actions are turned off in Settings.')
   })
 
   it('lets the action in flight finish when the task is stopped, but runs none that were queued behind it', async () => {
@@ -189,13 +251,15 @@ describe('Git actions a managed Chat asks for', () => {
       }
     })
     stop.now = () => controller.cancel('task-1')
-    await vi.waitFor(() => expect(events.some((e) => e.kind === 'status' && e.status === 'cancelled')).toBe(true))
+    await vi.waitFor(() => expect(events.some((e) => e.kind === 'status' && e.status === 'cancelled')).toBe(true), { timeout: 10_000 })
 
+    // The chat is usable again, and nothing more happens to the stopped turn.
     controller.message('task-1', 'carry on')
-    await vi.waitFor(() => expect(execute).toHaveBeenCalledTimes(2))
-    await vi.waitFor(() => expect(events.filter((e) => e.kind === 'status' && e.status === 'completed')).toHaveLength(1))
+    await vi.waitFor(() => expect(execute).toHaveBeenCalledTimes(2), { timeout: 10_000 })
+    await vi.waitFor(() => expect(events.filter((e) => e.kind === 'status' && e.status === 'completed')).toHaveLength(1), { timeout: 10_000 })
     expect(gitRun).toHaveBeenCalledTimes(1)
     expect(gitRun.mock.calls[0]![1]).toMatchObject({ action: 'commit' })
+    // Stop reached the action through its scope, so one still waiting for its turn on the checkout would not begin.
     expect(gitRun.mock.calls[0]![2].signal?.aborted).toBe(true)
   })
 
@@ -204,28 +268,51 @@ describe('Git actions a managed Chat asks for', () => {
     const { gitRun, completed } = setup(execute)
     await completed()
 
-    expect(execute.mock.calls[1]![1]).toContain('Farol could not read a FAROL_GIT: line.')
+    expect(vi.mocked(execute).mock.calls[1]![1]).toContain('Farol could not read a FAROL_GIT: line.')
     expect(gitRun).toHaveBeenCalledTimes(1)
     expect(gitRun.mock.calls[0]![1]).toEqual({ action: 'push' })
   })
 
-  it('tells the agent about Git actions, and acts on them, only while they are switched on', async () => {
+  it('keeps the Git rule when actions are off and refuses requests without another route', async () => {
     const on = agent(['FAROL_PIPELINES: []'])
     await setup(on).completed()
-    expect(on.mock.calls[0]![1]).toContain('FAROL_GIT:')
+    expect(vi.mocked(on).mock.calls[0]![1]).toContain('FAROL_GIT:')
 
     const off = agent([`FAROL_GIT: ${COMMIT}\nFAROL_PIPELINES: []`])
     const { gitRun, completed } = setup(off, { enabled: false })
     await completed()
-    expect(off.mock.calls[0]![1]).not.toContain('FAROL_GIT:')
+    expect(vi.mocked(off).mock.calls[0]![1]).toContain('Never run git or gh')
+    expect(vi.mocked(off).mock.calls[0]![1]).toContain('Git actions are off')
     expect(gitRun).not.toHaveBeenCalled()
   })
 
-  it('ignores a Git request in Plan mode', async () => {
+  it('refuses a Git write request in Plan and keeps the Git rule', async () => {
     const execute = agent(['FAROL_GIT: {"action":"push"}\nFAROL_PIPELINES: []'])
-    const { gitRun, completed } = setup(execute, { request: request({ mode: 'plan' }) })
+    const { gitRun, events, completed } = setup(execute, { request: request({ mode: 'plan' }) })
     await completed()
-    expect(execute.mock.calls[0]![1]).not.toContain('FAROL_GIT:')
+    expect(vi.mocked(execute).mock.calls[0]![1]).toContain('Plan permits only Git read actions')
+    expect(events.some((event) => event.kind === 'pipeline' && event.git?.detail.includes('Plan permits only Git read actions'))).toBe(true)
     expect(gitRun).not.toHaveBeenCalled()
   })
+
+  for (const mode of ['build', 'plan'] as const) {
+    it(`returns Git read results for the agent to use in ${mode}`, async () => {
+      const execute = agent([
+        'FAROL_GIT: {"action":"status"}\nFAROL_GIT: {"action":"diff"}\nFAROL_GIT: {"action":"log"}\nFAROL_GIT: {"action":"show","ref":"HEAD"}\nFAROL_PIPELINES: []',
+        'FAROL_PIPELINES: []'
+      ])
+      const { gitRun, run, completed } = setup(execute, {
+        request: request({ mode, maxAttempts: 1 }), run: async (_cwd, action) => ({ ok: true, message: `Read ${action.action}` })
+      })
+      await completed()
+      expect(gitRun.mock.calls.map((call) => call[1].action)).toEqual(['status', 'diff', 'log', 'show'])
+      expect(execute).toHaveBeenCalledTimes(2)
+      const prompt = execute.mock.calls[1]![1]
+      expect(prompt).toContain('Git status done: Read status')
+      expect(prompt).toContain('Git show done: Read show')
+      expect(prompt).toContain('Do not repeat completed actions')
+      expect(run).not.toHaveBeenCalled()
+    })
+  }
+
 })

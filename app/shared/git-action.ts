@@ -1,14 +1,27 @@
-/** Git actions via FAROL_GIT or MCP: status, commit, push, create_pr. */
+/**
+ * Git actions an agent asks Farol to perform instead of running git itself: status,
+ * commit, push, and open a pull request. Farol does them inside the app, so a Git hook
+ * pipeline can gate them and the Git panel shows them. Managed Chat asks with a
+ * `FAROL_GIT:` line; any other agent uses the matching MCP tool.
+ */
 
 import { GIT_MARKER, allControlLines } from './control-line'
 import type { GitActionEvent, GitHookRun, GitStatus } from './types'
 
 export type GitAction =
   | { action: 'status' }
+  | { action: 'diff' }
+  | { action: 'log' }
+  | { action: 'show'; ref: string }
   /** `files`: the paths to commit. Managed Chat ignores it and commits the files the turn changed. */
   | { action: 'commit'; message: string; files?: string[] }
   | { action: 'push' }
   | { action: 'create_pr'; base?: string; title?: string; body?: string }
+
+/** These actions can run in Plan and return their output to the agent. */
+export function isGitReadAction(request: GitAction): boolean {
+  return ['status', 'diff', 'log', 'show'].includes(request.action)
+}
 
 export interface GitActionResult {
   ok: boolean
@@ -31,6 +44,9 @@ export const staleFilesMessage = (files: string[]): string =>
 const text = (value: unknown): string | undefined =>
   typeof value === 'string' && value.trim() ? value.trim() : undefined
 
+const optional = <K extends string>(key: K, value: string | undefined): Partial<Record<K, string>> =>
+  value ? ({ [key]: value } as Record<K, string>) : {}
+
 /** A request from a `FAROL_GIT` line or the bridge, checked; anything else is an error the agent can read. */
 export function parseGitAction(value: unknown): GitAction | { error: string } {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
@@ -39,7 +55,16 @@ export function parseGitAction(value: unknown): GitAction | { error: string } {
   const raw = value as Record<string, unknown>
   switch (raw.action) {
     case 'status':
-      return { action: 'status' }
+    case 'diff':
+    case 'log':
+      return { action: raw.action }
+    case 'show': {
+      const ref = raw.ref === undefined ? 'HEAD' : text(raw.ref)
+      if (!ref || !/^(?:HEAD(?:~[0-9]{1,3})?|[0-9a-fA-F]{7,64})$/.test(ref)) {
+        return { error: 'Git show needs HEAD, HEAD~<number>, or a commit hash.' }
+      }
+      return { action: 'show', ref }
+    }
     case 'push':
       return { action: 'push' }
     case 'commit': {
@@ -48,23 +73,22 @@ export function parseGitAction(value: unknown): GitAction | { error: string } {
       const files = Array.isArray(raw.files) ? raw.files.filter((file): file is string => typeof file === 'string') : []
       return { action: 'commit', message, ...(files.length ? { files } : {}) }
     }
-    case 'create_pr': {
-      const base = text(raw.base)
-      const title = text(raw.title)
-      const body = text(raw.body)
+    case 'create_pr':
       return {
         action: 'create_pr',
-        ...(base ? { base } : {}),
-        ...(title ? { title } : {}),
-        ...(body ? { body } : {})
+        ...optional('base', text(raw.base)),
+        ...optional('title', text(raw.title)),
+        ...optional('body', text(raw.body))
       }
-    }
     default:
-      return { error: `Unknown Git action ${JSON.stringify(raw.action)}; use status, commit, push or create_pr.` }
+      return { error: `Unknown Git action ${JSON.stringify(raw.action)}; use status, diff, log, show, commit, push or create_pr.` }
   }
 }
 
-/** Parsed `FAROL_GIT` lines from control text; duplicate lines count once. */
+/**
+ * The Git actions a reply asks for, in order, and what was wrong with the lines that were not understood.
+ * A line repeated word for word counts once: a chat can report the same text twice.
+ */
 export function gitActionsFrom(control: string): { actions: GitAction[]; errors: string[] } {
   const actions: GitAction[] = []
   const errors: string[] = []
@@ -108,20 +132,23 @@ export function formatGitStatus(branch: string, status: GitStatus): string {
   ].join('\n')
 }
 
-const LABELS: Record<GitActionEvent['action'], string> = {
+export const GIT_ACTION_NAMES: Record<GitActionEvent['action'], string> = {
   status: 'status',
+  diff: 'diff',
+  log: 'log',
+  show: 'show',
   commit: 'commit',
   push: 'push',
   create_pr: 'pull request'
 }
 
 /** The Git log's name for an action. */
-export const gitActionLabel = (action: GitActionEvent['action']): string => `Agent ${LABELS[action]}`
+export const gitActionLabel = (action: GitActionEvent['action']): string => `Agent ${GIT_ACTION_NAMES[action]}`
 
 /** What an agent is told about a finished action, with the output of any hook that blocked it. */
 export function formatGitResult(action: GitAction['action'], result: GitActionResult): string {
   const outcome = result.ok ? 'done' : result.refused ? 'refused' : 'failed'
-  const head = `Git ${LABELS[action]} ${outcome}: ${result.message}`
+  const head = `Git ${GIT_ACTION_NAMES[action]} ${outcome}: ${result.message}`
   if (!result.hookRun) return head
   return `${head}\nBlocked by ${result.hookRun.hooks.join(', ')}. Its output:\n${result.hookRun.output}`
 }
