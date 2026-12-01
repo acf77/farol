@@ -1308,7 +1308,7 @@ app.whenReady().then(() => {
   applyBrandIcon()
   registerIpc()
   startManagedBridge()
-  void sweepSubagentWorktrees()
+  void sweepSubagentWorktrees().catch(() => undefined)
   // Mirrors the OpenRouter CLI choice before anything spawns an agent.
   void loadSettings().then(rememberMemoryLimits)
   buildMenu()

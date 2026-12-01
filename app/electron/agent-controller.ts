@@ -394,6 +394,9 @@ const DEFAULT_MAX_ATTEMPTS = 5
 const SAME_MODEL_RETRIES = 3
 /** How much trailing output the marker and failure scans keep in memory. */
 const SCAN_WINDOW = 16_384
+
+/** The longest one delegate call may run its subagents before Farol kills their process groups. */
+const SUBAGENT_DEADLINE_MS = 2 * 60 * 60 * 1000
 /** Cap pipeline activity retained for prompt context. */
 const MAX_PIPELINE_RUNS = 40
 
@@ -1107,13 +1110,18 @@ export class AgentController {
     })
   }
 
-  /** Run every subagent at the same time. Stop, or the asking agent going away, ends them all. */
+  /** Run every subagent at the same time. Stop, the asking agent going away, or the deadline ends them all. */
   private async runAll(task: Task, runs: SubagentRun[], isolate: boolean, signal: AbortSignal | undefined): Promise<void> {
     const stop = (): void => this.killSubagents(task)
+    const deadline = setTimeout(() => {
+      for (const run of runs) run.diagnostics = `${run.diagnostics}\nStopped: the subagents ran longer than ${SUBAGENT_DEADLINE_MS / 60000} minutes.`
+      stop()
+    }, SUBAGENT_DEADLINE_MS)
     signal?.addEventListener('abort', stop)
     try {
       await Promise.all(runs.map((run) => this.runSubagent(task, run, isolate, signal)))
     } finally {
+      clearTimeout(deadline)
       signal?.removeEventListener('abort', stop)
     }
   }
@@ -1307,6 +1315,7 @@ export class AgentController {
     const claim = this.claimRestore(taskId, task.request.cwd, 'undoing')
     if ('refused' in claim) return claim.refused
     try {
+      await this.settleTurnEnds(claim.dir)
       const failure = await alone(claim.dir, () => trackWork(claim.dir, reverseRun(claim.dir, run, restore)))
       if (failure) return failure
       this.afterUndo(task, run, restore)
@@ -1682,6 +1691,13 @@ export class AgentController {
     return { dir }
   }
 
+  /** A finished turn snapshots its files in the background. A restore waits for those, in any chat of the repository, so it is not recorded as the agent's change. */
+  private async settleTurnEnds(dir: string): Promise<void> {
+    const repository = repositoryOf(dir)
+    const ending = [...this.tasks.values()].filter((task) => task.turnEnded && repositoryOf(task.request.cwd) === repository)
+    await Promise.all(ending.map((task) => task.turnEnded))
+  }
+
   /**
    * Put the files back to before a turn. Files only: the agent's own memory
    * still holds the later turns, so its next turn is told what changed.
@@ -1707,6 +1723,7 @@ export class AgentController {
     const task = this.tasks.get(taskId)
     try {
       const work = restore ? revertToTurn : undoTurn
+      await this.settleTurnEnds(dir)
       const outcome = await alone(dir, () => trackWork(dir, work(dir, taskId, turn, task?.request.checkpointLimit)))
       if (outcome.ok) {
         const note = restore

@@ -20,6 +20,18 @@ describe('opencode run config', () => {
     })
   })
 
+  it('denies every tool but reading for a Plan subagent, so no configured external tool can write', () => {
+    const rules = { '*': 'deny', read: 'allow', grep: 'allow', glob: 'allow', list: 'allow' }
+    const config = opencodeRunConfig('plan', false, false, true, true)
+    expect(config).toEqual({
+      agent: { plan: { permission: { bash: 'deny', ...rules } } },
+      permission: { bash: 'deny', ...rules }
+    })
+    expect(Object.keys(config!.permission as object).indexOf('*')).toBeLessThan(
+      Object.keys(config!.permission as object).indexOf('read')
+    )
+  })
+
   it('lets MCP calls wait as long as a delegate runs when Farol’s server rides along', () => {
     expect(opencodeRunConfig('build', false, true)).toEqual({ experimental: { mcp_timeout: 86_400_000 } })
     expect(opencodeRunConfig('plan', true, true)).toEqual({

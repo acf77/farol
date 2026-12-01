@@ -589,8 +589,9 @@ function subagentOpencode(prompt: string, model: string | undefined, plan: boole
     ),
     hint: 'Install OpenCode (https://opencode.ai) to run OpenCode subagents.',
     stream: 'ndjson',
-    // `--auto` approves whatever is not explicitly denied, so the run denies the shell.
-    opencodeConfig: opencodeRunConfig(plan ? 'plan' : 'build', false, false, true)
+    // `--auto` approves whatever is not explicitly denied, so the run denies the shell, and in Plan (which
+    // runs in the live checkout, unconfined) every tool but reading, so no configured MCP tool can write.
+    opencodeConfig: opencodeRunConfig(plan ? 'plan' : 'build', false, false, true, plan)
   }
 }
 

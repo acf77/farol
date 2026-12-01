@@ -74,7 +74,7 @@ export async function sweepSubagentWorktrees(): Promise<void> {
   for (const entry of await fs.promises.readdir(PARENT).catch(() => [])) {
     const pid = Number(entry)
     if (Number.isInteger(pid) && pid !== process.pid && !stillRunning([pid]).length) {
-      await fs.promises.rm(path.join(PARENT, entry), { recursive: true, force: true })
+      await fs.promises.rm(path.join(PARENT, entry), { recursive: true, force: true }).catch(() => undefined)
     }
   }
 }
