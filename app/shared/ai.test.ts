@@ -366,6 +366,10 @@ describe('subagentCommand', () => {
       'sandbox_workspace_write.exclude_slash_tmp=true',
       '-c',
       'sandbox_workspace_write.exclude_tmpdir_env_var=true',
+      '-c',
+      'sandbox_workspace_write.writable_roots=[]',
+      '-c',
+      'sandbox_workspace_write.network_access=false',
       '--sandbox',
       'workspace-write',
       '--model',
@@ -478,15 +482,21 @@ describe('antigravity', () => {
     expect(effortSupported('antigravity')).toBe(true)
   })
 
-  it('runs a pipeline review in plan mode with plain text', () => {
+  it('runs a pipeline review in plan mode with plain text, the prompt right after -p', () => {
     expect(aiCommand('antigravity', 'review').args).toEqual([
-      '-p',
       '--mode',
       'plan',
       '--output-format',
       'text',
       '--print-timeout',
       '30m',
+      '-p',
+      'review'
+    ])
+    expect(aiCommand('antigravity', 'review', 'gemini-3-pro').args.slice(-4)).toEqual([
+      '--model',
+      'gemini-3-pro',
+      '-p',
       'review'
     ])
   })

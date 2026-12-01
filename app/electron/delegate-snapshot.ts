@@ -15,6 +15,7 @@ import { execFile } from 'child_process'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
+import { isSecretPath } from '../shared/git-status'
 import { killPidTree } from './kill'
 
 const GIT_TIMEOUT_MS = 30_000
@@ -136,9 +137,14 @@ export async function treeDiffStat(cwd: string, before: string, after: string, s
   return (await git(cwd, ['diff', '--stat', '--no-color', '--no-ext-diff', '--no-textconv', before, after], undefined, signal)).trimEnd()
 }
 
-/** The patch between two snapshots, cut at `max` characters. */
+/** The patch between two snapshots, cut at `max` characters. Files that may hold secrets are left out, since this text reaches an agent. */
 export async function treeDiff(cwd: string, before: string, after: string, max = 20_000): Promise<string> {
-  const patch = (await git(cwd, ['diff', '--no-color', '--no-ext-diff', '--no-textconv', before, after])).trimEnd()
+  const paths = await changedPaths(cwd, before, after)
+  const safe = paths.filter((p) => !isSecretPath(p))
+  if (!safe.length) return paths.length ? '[the changed files may hold secrets, so their diff is not shown]' : ''
+  const args = ['diff', '--no-color', '--no-ext-diff', '--no-textconv', before, after, '--', ...safe.map((p) => `:(literal)${p}`)]
+  const omitted = paths.length - safe.length ? `\n[${paths.length - safe.length} file(s) that may hold secrets are not shown]` : ''
+  const patch = (await git(cwd, args)).trimEnd() + omitted
   return patch.length > max ? `${patch.slice(0, max)}\n[cut here: the diff is longer]` : patch
 }
 

@@ -345,6 +345,12 @@ const ANTIGRAVITY_HINT = 'Install the Antigravity CLI (https://antigravity.googl
 /** Some `agy -p` builds print nothing without a TTY; a limit makes such a run end. */
 const ANTIGRAVITY_TIMEOUT = '30m'
 
+/** `agy -p` takes the prompt as its value, so `-p <prompt>` goes last, after every other flag. */
+function antigravityArgv(flags: string[], prompt: string, model: string | undefined): string[] {
+  const id = normalizeModel(model)
+  return [...flags, ...(id ? ['--model', id] : []), '-p', prompt]
+}
+
 /**
  * Non-interactive argv for each CLI. Cursor runs in ask mode with plain
  * text so a review step returns a string instead of Agent "ACT" chrome.
@@ -396,8 +402,9 @@ export function aiCommand(
       return {
         bins: ['agy'],
         // Plan mode is read-only; the timeout stops a headless run that prints nothing.
-        args: withModel(
-          ['-p', '--mode', 'plan', '--output-format', 'text', '--print-timeout', ANTIGRAVITY_TIMEOUT, prompt],
+        args: antigravityArgv(
+          ['--mode', 'plan', '--output-format', 'text', '--print-timeout', ANTIGRAVITY_TIMEOUT],
+          prompt,
           passed
         ),
         hint: ANTIGRAVITY_HINT
@@ -541,6 +548,17 @@ export function managedAiCommand(provider: AiProvider, prompt: string, model?: s
 const OMP_SUBAGENT_TOOLS = `${OMP_READONLY_TOOLS},edit,write,notebook`
 const PI_SUBAGENT_TOOLS = `${PI_READONLY_TOOLS},edit,write`
 
+/**
+ * What a Build subagent's `workspace-write` sandbox may not widen. A developer's own Codex config can add
+ * `writable_roots` (the live checkout, say) or network access; clearing them keeps the run in its private copy.
+ */
+const CODEX_SUBAGENT_WRITE_LIMITS = [
+  'sandbox_workspace_write.exclude_slash_tmp=true',
+  'sandbox_workspace_write.exclude_tmpdir_env_var=true',
+  'sandbox_workspace_write.writable_roots=[]',
+  'sandbox_workspace_write.network_access=false'
+]
+
 function subagentCodex(prompt: string, model: string | undefined, plan: boolean): AiCommand {
   return {
     bins: ['codex'],
@@ -554,7 +572,7 @@ function subagentCodex(prompt: string, model: string | undefined, plan: boolean)
         '--json',
         '-c',
         'approval_policy=never',
-        ...(plan ? [] : ['-c', 'sandbox_workspace_write.exclude_slash_tmp=true', '-c', 'sandbox_workspace_write.exclude_tmpdir_env_var=true']),
+        ...(plan ? [] : CODEX_SUBAGENT_WRITE_LIMITS.flatMap((setting) => ['-c', setting])),
         '--sandbox',
         plan ? 'read-only' : 'workspace-write',
         prompt
