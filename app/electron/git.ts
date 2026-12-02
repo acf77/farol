@@ -122,6 +122,51 @@ async function gitRemote(
   }
 }
 
+/** What git prints when a remote refuses the credentials it was given. */
+const AUTH_FAILURE =
+  /authentication failed|invalid (username|credentials)|could not read (username|password)|permission to .+ denied|returned error: 40[13]/i
+
+/** The remote a push or fetch uses when the caller names none: the upstream of the current branch. */
+async function upstreamRemote(cwd: string): Promise<string | undefined> {
+  const head = await git(cwd, ['symbolic-ref', '-q', 'HEAD'])
+  if (head.code !== 0) return undefined
+  const res = await git(cwd, ['for-each-ref', '--format=%(upstream:remotename)', head.out.trim()])
+  return res.out.trim() || undefined
+}
+
+/** Only an https://github.com remote spends the one-use token grant; a hook can redeem a grant git never asked for. */
+async function isGithubHttps(cwd: string, remote: string, push: boolean): Promise<boolean> {
+  const res = await git(cwd, ['remote', 'get-url', ...(push ? ['--push'] : []), '--', remote])
+  return res.code === 0 && /^https:\/\/([^@/]*@)?github\.com\//i.test(res.out.trim())
+}
+
+/**
+ * Remote git with Farol's GitHub token, only for an https://github.com remote. On auth refuse (128) retry
+ * once with machine creds. A push keeps its hooks, run without the grant; a fetch runs with hooks off.
+ */
+async function gitRemote(
+  cwd: string,
+  args: string[],
+  timeout: number,
+  remote?: string
+): Promise<{ code: number; out: string; err: string }> {
+  const push = args[0] === 'push'
+  const named = remote ?? (await upstreamRemote(cwd))
+  const env = named && (await isGithubHttps(cwd, named, push)) ? await githubGitEnv() : undefined
+  if (!env) return git(cwd, push ? args : ['-c', `core.hooksPath=${os.devNull}`, ...args], timeout)
+  // A fetch runs no hook. A push runs its hooks through shims that drop the grant, which git may never spend.
+  const shield = push ? shieldHooks(await hooksInfo(cwd)) : undefined
+  const run = shield ? [...shield.args, ...args] : ['-c', `core.hooksPath=${os.devNull}`, ...args]
+  try {
+    const res = await execCli('git', cwd, run, timeout, env)
+    if (res.code !== 128 || !AUTH_FAILURE.test(res.err)) return res
+    return git(cwd, push ? args : run, timeout)
+  } finally {
+    shield?.cleanup()
+    releaseCredential(env[CREDENTIAL_NONCE_ENV])
+  }
+}
+
 function cliFirstLine(res: { out: string; err: string }): string {
   return (res.err || res.out).trim().split('\n').filter(Boolean)[0] ?? ''
 }

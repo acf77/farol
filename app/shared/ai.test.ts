@@ -333,7 +333,6 @@ describe('managedAiCommand', () => {
       }).map((m) => m.id)
     ).toEqual(['fable', 'opus'])
   })
-
 })
 
 describe('subagentCommand', () => {
