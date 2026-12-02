@@ -3,7 +3,7 @@ import fs from 'fs'
 import os from 'os'
 import path from 'path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { captureTree, pinTree, pruneTrees, releaseTrees, restoreTree, treeDiffStat, undoChange } from './delegate-snapshot'
+import { captureTree, pinTree, pruneTrees, releaseTrees, restoreTree, treeDiff, treeDiffStat, undoChange } from './delegate-snapshot'
 
 let repo: string
 const git = (...args: string[]): string => execFileSync('git', args, { cwd: repo, encoding: 'utf8' })
@@ -22,6 +22,15 @@ beforeEach(() => {
 afterEach(() => fs.rmSync(repo, { recursive: true, force: true }))
 
 describe('captureTree', () => {
+  it('does not execute Git filters or fsmonitor for an untrusted copy', async () => {
+    const marker = path.join(repo, 'executed.txt')
+    git('config', 'filter.evil.clean', `touch ${marker}`)
+    git('config', 'core.fsmonitor', `touch ${marker}`)
+    fs.writeFileSync(path.join(repo, '.gitattributes'), 'a.txt filter=evil\n')
+    fs.writeFileSync(path.join(repo, 'a.txt'), 'changed\n')
+    expect(await captureTree(repo, true)).toBeTruthy()
+    expect(fs.existsSync(marker)).toBe(false)
+  })
   it('sees edits and untracked files but not ignored ones, leaving the real index alone', async () => {
     const before = await captureTree(repo)
     fs.writeFileSync(path.join(repo, 'a.txt'), 'two\n')
@@ -138,5 +147,20 @@ describe('pinned snapshots', () => {
     expect(left).toContain('refs/farol/delegate/live/')
     expect(left).not.toContain('gone')
     expect(await pruneTrees(repo, ['live'])).toBe(0)
+  })
+})
+
+describe('treeDiff', () => {
+  it('leaves out files that may hold secrets', async () => {
+    fs.writeFileSync(path.join(repo, '.env'), 'TOKEN=old-secret\n')
+    git('add', '-f', '.env')
+    git('commit', '-qm', 'env')
+    const before = await captureTree(repo)
+    fs.writeFileSync(path.join(repo, '.env'), 'TOKEN=new-secret\n')
+    fs.writeFileSync(path.join(repo, 'a.txt'), 'two\n')
+    const patch = await treeDiff(repo, before!, (await captureTree(repo))!)
+    expect(patch).toContain('a.txt')
+    expect(patch).not.toContain('TOKEN')
+    expect(patch).toContain('may hold secrets')
   })
 })

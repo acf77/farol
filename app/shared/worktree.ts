@@ -6,12 +6,16 @@ export interface WorktreeEntry {
   branch: string | null
 }
 
+/** The folder that holds the private worktrees parallel subagents work in; they are never a checkout to open. */
+export const SUBAGENT_WORKTREE_DIR = 'farol-subagents'
+
+/** Git's list of worktrees, less the private ones a parallel subagent run holds for a while. */
 export function parseWorktreeList(raw: string): WorktreeEntry[] {
   const entries: WorktreeEntry[] = []
   let dir = ''
   let branch: string | null = null
   const flush = (): void => {
-    if (dir) entries.push({ path: dir, branch })
+    if (dir && !dir.split(/[/\\]/).includes(SUBAGENT_WORKTREE_DIR)) entries.push({ path: dir, branch })
     dir = ''
     branch = null
   }
@@ -53,20 +57,23 @@ export function primaryRepoFolderName(toplevel: string, entries: WorktreeEntry[]
  * path sits outside every listed worktree.
  */
 export function owningWorktree<T extends { path: string }>(cwd: string, worktrees: T[]): T | null {
-  const target = cwd.replace(/[/\\]+$/, '')
   let best: T | null = null
   let bestLen = -1
   for (const worktree of worktrees) {
     const dir = worktree.path.replace(/[/\\]+$/, '')
-    if (
-      (target === dir || target.startsWith(dir + '/') || target.startsWith(dir + '\\')) &&
-      dir.length > bestLen
-    ) {
+    if (isInside(dir, cwd) && dir.length > bestLen) {
       best = worktree
       bestLen = dir.length
     }
   }
   return best
+}
+
+/** True when `target` is `dir` or sits inside it. */
+export function isInside(dir: string, target: string): boolean {
+  const base = dir.replace(/[/\\]+$/, '')
+  const t = target.replace(/[/\\]+$/, '')
+  return t === base || t.startsWith(base + '/') || t.startsWith(base + '\\')
 }
 
 function isAbsolutePath(p: string): boolean {

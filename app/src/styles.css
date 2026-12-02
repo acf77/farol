@@ -1,8 +1,8 @@
 :root {
-  --bf-accent: #D6F23A;
-  --bf-accent-ink: #1B1D13;
+  --bf-accent: #CFB8FF;
+  --bf-accent-ink: #1E1830;
   --bf-text-soft: #D8D8D3;
-  --bf-accent-hover: #E3F86C;
+  --bf-accent-hover: #E0D0FF;
   --bf-text-muted: #A1A19A;
   --bf-text-faint: #777772;
   --bf-text: #F0F0EC;
@@ -25,6 +25,7 @@ body,
   background: var(--bf-bg);
   overflow: hidden;
   font-family:
+    'Atkinson Hyperlegible Next',
     -apple-system,
     BlinkMacSystemFont,
     'SF Pro Text',
@@ -40,7 +41,7 @@ a {
   text-decoration: none;
 }
 a:hover {
-  color: #EDF99E;
+  color: #EBDFFF;
 }
 
 input,
@@ -142,18 +143,6 @@ button:disabled {
   will-change: width;
 }
 
-.bf-source-control-grid {
-  display: grid;
-  grid-template-columns: minmax(360px, 1fr) minmax(420px, 1fr);
-  gap: 16px;
-}
-
-@media (max-width: 900px) {
-  .bf-source-control-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
 ::-webkit-scrollbar {
   width: 9px;
   height: 9px;
@@ -168,7 +157,7 @@ button:disabled {
   background: transparent;
 }
 ::selection {
-  background: rgba(214, 242, 58, 0.35);
+  background: rgba(207, 184, 255, 0.35);
 }
 
 /*
@@ -181,14 +170,16 @@ button:disabled {
 }
 
 .bf-menu-item {
-  padding: 6px 10px;
-  border-radius: 5px;
-  font-size: 12.5px;
+  min-height: 32px;
+  padding: 0 10px;
+  border-radius: 6px;
+  font-size: 13px;
+  line-height: 20px;
   cursor: pointer;
 }
 .bf-menu-item:hover {
-  background: var(--bf-accent) !important;
-  color: var(--bf-accent-ink) !important;
+  background: #f0f0ec14 !important;
+  color: var(--bf-text) !important;
 }
 
 .bf-btn-primary:hover:not(:disabled) {
@@ -216,8 +207,8 @@ button:disabled {
   filter: brightness(0.92);
 }
 .bf-btn-primary:active:not(:disabled) {
-  background: #BDD927 !important;
-  filter: none;
+  background: var(--bf-accent) !important;
+  filter: brightness(0.92);
 }
 
 /*
@@ -240,7 +231,7 @@ button:disabled {
   position: absolute;
   inset: 0 auto 0 0;
   width: 0;
-  background: var(--bf-accent);
+  background: #CFB8FF59;
   pointer-events: none;
 }
 .bf-hold-btn.is-holding .bf-hold-fill {
@@ -252,10 +243,6 @@ button:disabled {
   .bf-hold-btn.is-holding .bf-hold-fill {
     transition-duration: var(--bf-hold-ms, 2.5s) !important;
   }
-}
-/* Darker than the pressed primary (#BDD927), or the sweep vanishes into it. */
-.bf-hold-btn.is-primary .bf-hold-fill {
-  background: #9bb21a;
 }
 .bf-hold-label {
   position: relative;
@@ -286,13 +273,13 @@ button:disabled {
 .bf-todo-dock-toggle {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 12px;
   width: 100%;
-  min-height: 38px;
-  padding: 0 14px;
+  box-sizing: border-box;
+  padding: 18px 20px 16px;
   border: 0;
-  border-bottom: 1px solid oklch(1 0 0 / 0.07);
-  border-radius: 13px 13px 0 0;
+  border-bottom: 1px solid #f0f0ec14;
+  border-radius: 12px 12px 0 0;
   background: transparent;
   color: inherit;
   font: inherit;
@@ -302,8 +289,12 @@ button:disabled {
 
 .bf-todo-dock-progress {
   flex: none;
-  color: var(--bf-text);
-  font-weight: 600;
+  color: var(--bf-text-faint);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
   white-space: nowrap;
 }
 
@@ -313,39 +304,37 @@ button:disabled {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font-size: 13px;
+  line-height: 20px;
   color: var(--bf-text-muted);
 }
 
 .bf-todo-dock-chevron {
-  display: flex;
   margin-left: auto;
   flex: none;
-  transition: transform 180ms ease;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--bf-text-muted);
 }
 
 .bf-todo-dock-body {
   max-height: min(360px, 40vh);
   overflow-y: auto;
-  padding: 10px 14px 6px;
-  border-bottom: 1px solid oklch(1 0 0 / 0.07);
+  padding: 16px 20px;
+  border-bottom: 1px solid #f0f0ec14;
 }
 
 .bf-todo-dock-list {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 10px;
 }
 
 .bf-todo-row {
   display: flex;
   align-items: flex-start;
-  gap: 8px;
-  padding: 8px 4px;
-  border-radius: 8px;
-}
-
-.bf-todo-row[data-status='pending'] {
-  opacity: 0.94;
+  gap: 12px;
+  padding: 0;
 }
 
 .bf-todo-status {
@@ -354,8 +343,14 @@ button:disabled {
   padding-top: 2px;
 }
 
+.bf-todo-text {
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--bf-text);
+}
+
 .bf-todo-text.is-done {
-  color: var(--bf-text-muted);
+  color: var(--bf-text-faint);
   text-decoration: line-through;
 }
 
@@ -388,7 +383,6 @@ button:disabled {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .bf-todo-dock-chevron,
   .bf-todo-actions {
     transition: none;
   }
@@ -462,7 +456,7 @@ button:disabled {
  */
 :root {
   --bf-chat-fade-height: 120px;
-  --bf-chat-fade-color: oklch(0.17 0.006 95);
+  --bf-chat-fade-color: var(--bf-bg);
 }
 
 .bf-chat-scroll {
@@ -552,12 +546,15 @@ button:disabled {
 
 /* Inline code inside assistant Markdown turns. */
 .bf-md-code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 12px;
-  padding: 1px 5px;
-  border-radius: 4px;
-  background: oklch(1 0 0 / 0.07);
+  font-family: 'Atkinson Hyperlegible Mono', ui-monospace, Menlo, monospace;
+  font-size: 14px;
+  font-weight: 400;
   color: var(--bf-text);
+}
+
+/* Quiet text actions in the chat: composer chips and pipeline row links. */
+.bf-chat-text-btn:hover:not(:disabled) {
+  color: var(--bf-text) !important;
 }
 
 /* Agent-authored tables stay semantic and scroll within narrow chat panes. */
@@ -629,35 +626,31 @@ button:disabled {
   height: auto;
 }
 
-/* Row actions stay out of sight until the row is hovered or holds focus. */
-.bf-reveal {
-  opacity: 0;
+/* Right-column tabs: quiet hover on the idle one; the ring sits inside the flush button so .bf-side-panel's overflow clip can't cut it. */
+.bf-sidebar-tab:not(.is-active):hover {
+  color: var(--bf-text) !important;
 }
-.bf-reveal-host:hover .bf-reveal,
-.bf-reveal-host:focus-within .bf-reveal {
-  opacity: 1;
+.bf-sidebar-tab.bf-focus:focus-visible {
+  outline-offset: -2px !important;
+  box-shadow: none !important;
 }
 
 /* Source Control: link-style actions, AI draft buttons and file rows. */
 .bf-link-btn:hover:not(:disabled) {
-  color: oklch(0.94 0.006 95) !important;
+  color: var(--bf-text) !important;
   background: transparent !important;
 }
-.bf-ai-btn:hover:not(:disabled) {
-  background: oklch(0.73 0.16 300 / 0.2) !important;
+.bf-change-row:hover,
+.bf-change-row:has(:focus-visible) {
+  color: var(--bf-text) !important;
+  background: #F0F0EC14;
 }
-.bf-file-row:focus-within .bf-file-box {
+.bf-change-row:has(:focus-visible) {
   outline: 2px solid var(--bf-accent);
-  outline-offset: 1px;
+  outline-offset: -2px;
 }
-
-/* Projects panel rows: hover tint, per the Pipelines Sidebar design. */
-.bf-proj-row:hover,
-.bf-pipe-row:hover {
-  background: oklch(1 0 0 / 0.04);
-}
-.bf-reveal:focus-visible {
-  opacity: 1;
+.bf-commit-input::placeholder {
+  color: var(--bf-text-faint);
 }
 
 /* Empty chat: quip and starter pills. */
@@ -669,56 +662,26 @@ button:disabled {
   color: oklch(0.94 0.006 95) !important;
 }
 
-/* Agent memory meter: a soft wave through the lit squares while the agent is busy. */
-@keyframes bfmem {
-  0%, 100% { opacity: 1; filter: brightness(1); }
-  50% { opacity: 0.3; filter: brightness(0.8); }
+/* Sidebar rows: hover wash, and actions that appear on hover, focus or selection. */
+.bf-rail-actions {
+  display: none;
 }
-.bf-mem-seg {
-  transition: background 240ms ease;
+.bf-rail-row:hover .bf-rail-actions,
+.bf-rail-row:focus-within .bf-rail-actions,
+.bf-rail-row[data-selected='true'] .bf-rail-actions {
+  display: flex;
 }
-.bf-mem-busy {
-  animation: bfmem 1.2s ease-in-out infinite;
-  animation-delay: calc(var(--i) * 110ms);
+.bf-rail-row[data-selected='false']:hover {
+  background: #F0F0EC0F;
+}
+.bf-rail-row:hover .bf-rail-name {
+  color: var(--bf-text) !important;
 }
 
-/* Chip: the size shows quietly and brightens on hover. */
-.bf-mem-chip {
-  transition: background 120ms ease;
-}
+/* Memory figure brightens on hover. */
 .bf-mem-chip:hover,
 .bf-mem-chip:focus-visible {
-  background: oklch(1 0 0 / 0.06) !important;
-}
-.bf-mem-size {
-  color: oklch(0.56 0.006 95);
-  transition: color 120ms ease;
-}
-.bf-mem-chip:hover .bf-mem-size,
-.bf-mem-chip:focus-visible .bf-mem-size {
-  color: oklch(0.8 0.006 95);
-}
-
-/* Usage bar: fill up to the alert level, tick at the warn level. */
-.bf-mem-bar {
-  position: relative;
-  flex: 1;
-  height: 3px;
-  border-radius: 2px;
-  background: oklch(1 0 0 / 0.08);
-}
-.bf-mem-bar-fill {
-  position: absolute;
-  inset: 0 auto 0 0;
-  border-radius: 2px;
-  transition: width 320ms ease, background 240ms ease;
-}
-.bf-mem-bar-tick {
-  position: absolute;
-  top: -1px;
-  bottom: -1px;
-  width: 1px;
-  background: oklch(1 0 0 / 0.35);
+  color: var(--bf-text) !important;
 }
 
 /* Popover. */
@@ -729,38 +692,25 @@ button:disabled {
 .bf-mem-pop {
   animation: bfpop 120ms ease-out;
 }
-.bf-mem-row:hover {
-  background: oklch(1 0 0 / 0.04);
-}
-.bf-mem-share {
-  position: absolute;
-  inset: 0 auto 0 0;
-  border-radius: 5px;
-  background: oklch(1 0 0 / 0.05);
-  pointer-events: none;
-}
-.bf-mem-port {
-  margin-left: 6px;
-  padding: 0 5px;
-  border-radius: 4px;
-  background: oklch(1 0 0 / 0.07);
-  color: oklch(0.7 0.006 95);
-  font-size: 10.5px;
-}
-.bf-mem-stop {
-  opacity: 0;
-  transition: opacity 120ms ease, color 120ms ease;
-}
-.bf-mem-row:hover .bf-mem-stop,
-.bf-mem-stop:focus-visible {
-  opacity: 1;
-}
-.bf-mem-stop:hover:not(:disabled) {
-  color: oklch(0.69 0.2 25) !important;
-}
 @media (prefers-reduced-motion: reduce) {
-  .bf-mem-busy,
   .bf-mem-pop { animation: none; }
-  .bf-mem-seg,
-  .bf-mem-bar-fill { transition: none; }
+}
+
+/* While files hover over the composer the placeholder reads as an instruction, not a hint. */
+.bf-composer-drop textarea::placeholder {
+  color: var(--bf-text-muted);
+}
+
+/* Browser: the loading hairline under the toolbar creeps toward the end and waits there. */
+@keyframes bfBrowserProgress {
+  from { width: 0; }
+  to { width: 90%; }
+}
+.bf-browser-progress {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 2px;
+  background: var(--bf-accent);
+  animation: bfBrowserProgress 8s cubic-bezier(0.1, 0.6, 0.2, 1) forwards;
 }

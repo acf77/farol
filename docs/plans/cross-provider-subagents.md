@@ -1,4 +1,4 @@
-> Managed Chat now uses the restricted Claude execution path in ADR 0001. The ACP and Codex hook paths described below were removed. This document records the earlier design.
+> Managed Chat now uses the restricted Claude execution path in ADR 0001. The ACP and Codex hook paths described below were removed. This document records the earlier design. Subagents on other providers came back under a per-CLI barrier and always in a private copy, and parallel subagents landed as `delegate_many` (ADR 0009).
 
 # Plan: cross-provider subagents in managed Chat
 
@@ -214,7 +214,7 @@ Chosen: 1 and 3 (OpenCode first; it is used more than Pi).
 
 ## Deferred
 
-- **Parallel fan-out in one checkout.** Needs file claims or separate worktrees (`app/shared/worktree.ts`). Revisit after Phase 2 usage data.
+- ~~**Parallel fan-out in one checkout.**~~ Landed as `delegate_many`: separate worktrees, not file claims (ADR 0009).
 - **Delegation from agents outside Farol** (the user's own terminal agent via project `.mcp.json`). Cheap once Phase 2 exists, but needs a policy for which Chat the work shows up in.
 
 ## Open questions

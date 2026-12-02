@@ -84,16 +84,22 @@ export const GIT_MCP_TOOLS = ['git_status', 'git_diff', 'git_log', 'git_show', '
  * start the server at all: a server with no tools fails the client's tool
  * listing and shows up as a broken server.
  */
-export const MANAGED_MCP_TOOLS = ['delegate', 'approve'] as const
+export const MANAGED_MCP_TOOLS = ['delegate', 'delegate_many', 'approve'] as const
 export type ManagedTool = (typeof MANAGED_MCP_TOOLS)[number]
 
+/** Most subagents one `delegate_many` call runs at the same time. */
+export const MAX_PARALLEL_SUBAGENTS = 3
+
 /**
- * The tools one run's server offers: `delegate` for the chat's own agent
- * (never a subagent's), and `approve` only where Claude asks through it — no
- * other CLI needs it, and a model that sees it might call it.
+ * The tools one run's server offers: `delegate` and `delegate_many` for the
+ * chat's own agent (never a subagent's), and `approve` only where Claude asks
+ * through it — no other CLI needs it, and a model that sees it might call it.
  */
 export function managedToolsFor(run: { subagent: boolean; claudeAsks: boolean }): ManagedTool[] {
-  return [...(run.subagent ? [] : (['delegate'] as const)), ...(run.claudeAsks ? (['approve'] as const) : [])]
+  return [
+    ...(run.subagent ? [] : (['delegate', 'delegate_many'] as const)),
+    ...(run.claudeAsks ? (['approve'] as const) : [])
+  ]
 }
 
 /** The tools `env` names; absent means all of them, as before `FAROL_TOOLS` existed. */
@@ -108,12 +114,14 @@ export function servedTools(env: Record<string, string | undefined>): ManagedToo
  * developer in Chat whether a tool call may run.
  */
 export const APPROVE_TOOL = `mcp__${MANAGED_MCP_SERVER_KEY}__approve`
-/** Farol's own delegate tool, which never needs the developer's approval. */
-export const DELEGATE_TOOL = `mcp__${MANAGED_MCP_SERVER_KEY}__delegate`
+/** Farol's own tools for handing work to subagents, which never need the developer's approval. */
+export const DELEGATE_TOOLS = (['delegate', 'delegate_many'] as const).map(
+  (tool) => `mcp__${MANAGED_MCP_SERVER_KEY}__${tool}`
+)
 
-/** The supported managed CLI's delegate tool name. */
+/** The supported managed CLI's name for one of those tools. */
 export function isDelegateToolName(name: string): boolean {
-  return name === DELEGATE_TOOL
+  return DELEGATE_TOOLS.includes(name)
 }
 
 /**

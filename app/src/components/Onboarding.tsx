@@ -23,7 +23,8 @@ const MAIN: AgentRow[] = [
 ]
 const OTHERS: AgentRow[] = [
   { provider: 'cursor', install: 'curl https://cursor.com/install -fsS | bash' },
-  { provider: 'omp', install: 'npm i -g omp-cli' }
+  { provider: 'omp', install: 'npm i -g omp-cli' },
+  { provider: 'antigravity', install: 'https://antigravity.google/docs/cli' }
 ]
 const ALL = [...MAIN, ...OTHERS]
 
@@ -513,7 +514,7 @@ function Agents({
                   cursor: found ? 'pointer' : 'default',
                   transition: 'border-color .15s, background .15s',
                   background: checked ? 'oklch(0.24 0.008 115)' : C.sidebar,
-                  border: `1px solid ${isDefault ? 'oklch(0.91 0.19 115 / 0.55)' : checked ? 'oklch(1 0 0 / 0.14)' : HAIR}`
+                  border: `1px solid ${isDefault ? 'rgba(207, 184, 255, 0.55)' : checked ? 'oklch(1 0 0 / 0.14)' : HAIR}`
                 }}
               >
                 <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10, paddingTop: 6, textAlign: 'center' }}>
@@ -599,7 +600,7 @@ function Agents({
                           fontWeight: 600,
                           padding: '1px 6px',
                           borderRadius: 4,
-                          background: 'oklch(0.91 0.19 115 / 0.14)',
+                          background: 'rgba(207, 184, 255, 0.14)',
                           color: C.accent
                         }}
                       >

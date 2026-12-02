@@ -6,13 +6,21 @@ import { openCodeModel } from './openrouter'
 import {
   APPROVE_TOOL,
   claudeMcpConfig,
-  DELEGATE_TOOL,
+  DELEGATE_TOOLS,
   GIT_MCP_TOOLS,
   PIPELINE_MCP_TOOLS,
   type McpServerEntry
 } from './mcp-config'
 
-export const AI_PROVIDERS = ['claude', 'codex', 'cursor', 'opencode', 'omp', 'openrouter'] as const
+export const AI_PROVIDERS = [
+  'claude',
+  'codex',
+  'cursor',
+  'opencode',
+  'omp',
+  'antigravity',
+  'openrouter'
+] as const
 export type AiProvider = (typeof AI_PROVIDERS)[number]
 export type AgentMode = 'plan' | 'build'
 /**
@@ -41,6 +49,7 @@ export const AI_LABELS: Record<AiProvider, string> = {
   cursor: 'Cursor',
   opencode: 'OpenCode',
   omp: 'OMP',
+  antigravity: 'Antigravity',
   openrouter: 'OpenRouter'
 }
 
@@ -101,6 +110,32 @@ export const AI_MODELS: Record<AiProvider, readonly AiModel[]> = {
     { id: 'gemini-3.7-flash', label: 'Gemini 3.7 Flash' },
     { id: 'composer-2.5', label: 'Composer 2.5' },
     { id: 'grok-4.6', label: 'Grok 4.6' }
+  ],
+  /** `agy models` gives the live list; `--model` rejects an unknown slug. */
+  antigravity: [
+    { id: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)' },
+    { id: 'gemini-4-neon-xhigh', label: 'Gemini 4 Neon (XHigh)' },
+    { id: 'gemini-4-neon-medium', label: 'Gemini 4 Neon (Medium)' },
+    { id: 'gemini-4-neon-low', label: 'Gemini 4 Neon (Low)' },
+    { id: 'gemini-4-argon-medium', label: 'Gemini 4 Argon (Medium)' },
+    { id: 'gemini-4-argon-high', label: 'Gemini 4 Argon (High)' },
+    { id: 'gemini-4-argon-low', label: 'Gemini 4 Argon (Low)' },
+    { id: 'gemini-4-hydrogen-high', label: 'Gemini 4 Hydrogen (High)' },
+    { id: 'gemini-4-hydrogen-xhigh', label: 'Gemini 4 Hydrogen (XHigh)' },
+    { id: 'gemini-4-hydrogen-medium', label: 'Gemini 4 Hydrogen (Medium)' },
+    { id: 'gemini-4-hydrogen-low', label: 'Gemini 4 Hydrogen (Low)' },
+    { id: 'gemini-pro-orchestrator-neon', label: 'Orchestrator (Neon)' },
+    { id: 'gemini-pro-orchestrator-g1-pro', label: 'Orchestrator (Argon)' },
+    { id: 'gemini-3.8-flash-high', label: 'Gemini 3.8 Flash (High)' },
+    { id: 'gemini-3.8-flash-medium', label: 'Gemini 3.8 Flash (Medium)' },
+    { id: 'gemini-3.8-flash-low', label: 'Gemini 3.8 Flash (Low)' },
+    { id: 'claude-opus-5-5-low', label: 'Claude Opus 5.5 (Low)' },
+    { id: 'claude-opus-5-5-medium', label: 'Claude Opus 5.5 (Medium)' },
+    { id: 'claude-opus-5-5-high', label: 'Claude Opus 5.5 (High)' },
+    { id: 'claude-sonnet-5-5-low', label: 'Claude Sonnet 5.5 (Low)' },
+    { id: 'claude-sonnet-5-5-medium', label: 'Claude Sonnet 5.5 (Medium)' },
+    { id: 'claude-sonnet-5-5-high', label: 'Claude Sonnet 5.5 (High)' },
+    { id: 'gpt-oss-120b-medium', label: 'GPT-OSS 120B (Medium)' }
   ],
   /** Filled from the user's OpenRouter pins (or its whole catalog, unpinned). */
   openrouter: []
@@ -247,11 +282,11 @@ export function normalizeEffort(value: unknown): AgentEffort | undefined {
 
 /**
  * Flags checked with `claude --help` (`--effort`), `codex exec -c` (`model_reasoning_effort`)
- * and `omp --help` (`--thinking`). The other CLIs have no flag Farol can rely on.
+ * `omp --help` (`--thinking`) and the Antigravity headless docs (`--effort`). The other CLIs have no flag Farol can rely on.
  */
 export function effortSupported(provider: AiProvider, via?: OpenRouterAgent): boolean {
   const cli = cliFor(provider, via)
-  return cli === 'claude' || cli === 'codex' || cli === 'omp'
+  return cli === 'claude' || cli === 'codex' || cli === 'omp' || cli === 'antigravity'
 }
 
 /** argv fragment that sets the effort, or empty when there is none or the CLI has no such flag. */
@@ -265,6 +300,8 @@ export function effortArgv(cli: AiCli, effort: AgentEffort | undefined): string[
       return ['-c', `model_reasoning_effort="${effort === 'max' ? 'xhigh' : effort}"`]
     case 'omp':
       return ['--thinking', effort]
+    case 'antigravity':
+      return ['--effort', effort]
     default:
       return []
   }
@@ -304,6 +341,15 @@ const OMP_READONLY_TOOLS = 'read,glob,grep,lsp'
 /** Pi has no sandbox or approval prompts either; its gate is the same kind of allowlist. */
 const PI_READONLY_TOOLS = 'read,grep,find,ls'
 const PI_HINT = 'Install pi (npm i -g @mariozechner/pi-coding-agent) to run OpenRouter through Pi.'
+const ANTIGRAVITY_HINT = 'Install the Antigravity CLI (https://antigravity.google/docs/cli) and sign in once with `agy` to run Antigravity.'
+/** Some `agy -p` builds print nothing without a TTY; a limit makes such a run end. */
+const ANTIGRAVITY_TIMEOUT = '30m'
+
+/** `agy -p` takes the prompt as its value, so `-p <prompt>` goes last, after every other flag. */
+function antigravityArgv(flags: string[], prompt: string, model: string | undefined): string[] {
+  const id = normalizeModel(model)
+  return [...flags, ...(id ? ['--model', id] : []), '-p', prompt]
+}
 
 /**
  * Non-interactive argv for each CLI. Cursor runs in ask mode with plain
@@ -352,6 +398,17 @@ export function aiCommand(
         args: withModel(['-p', '--auto-approve', '--tools', OMP_READONLY_TOOLS, prompt], passed),
         hint: 'Install oh-my-pi (npm i -g @oh-my-pi/pi-coding-agent) to run OMP steps.'
       }
+    case 'antigravity':
+      return {
+        bins: ['agy'],
+        // Plan mode is read-only; the timeout stops a headless run that prints nothing.
+        args: antigravityArgv(
+          ['--mode', 'plan', '--output-format', 'text', '--print-timeout', ANTIGRAVITY_TIMEOUT],
+          prompt,
+          passed
+        ),
+        hint: ANTIGRAVITY_HINT
+      }
     case 'pi':
       return {
         bins: ['pi'],
@@ -399,14 +456,15 @@ function managedClaudeCommand(
         '--mcp-config',
         mcp ? claudeMcpConfig(mcp) : JSON.stringify({ mcpServers: {} }),
         '--disallowedTools',
-        [...PIPELINE_MCP_TOOLS, ...GIT_MCP_TOOLS].join(','),
+        [...PIPELINE_MCP_TOOLS, ...GIT_MCP_TOOLS, ...PROTECTED_WRITE_DENY].join(','),
         '--allowedTools',
-        ask ? DELEGATE_TOOL : `${tools},${DELEGATE_TOOL}`,
+        ask ? DELEGATE_TOOLS.join(',') : `${tools},${DELEGATE_TOOLS.join(',')}`,
         ...(ask ? ['--permission-prompt-tool', APPROVE_TOOL] : []),
-        '--permission-mode',
-        plan ? 'plan' : ask ? 'default' : 'dontAsk',
+        // `--tools` takes a list: a single-valued flag must follow it, or it would swallow the prompt.
         '--tools',
         tools,
+        '--permission-mode',
+        plan ? 'plan' : ask ? 'default' : 'dontAsk',
         ...resumeArgv('--resume', resume),
         prompt
       ],
@@ -435,7 +493,18 @@ export function managedClaudeTools(allowed: readonly ('edit' | 'web')[]): string
   return [...MANAGED_CLAUDE_TOOLS.inspect, ...allowed.flatMap((family) => MANAGED_CLAUDE_TOOLS[family])]
 }
 
-/** A permission answer cannot restore execution or permit direct Git metadata writes. */
+/** Farol runs what `.farol/` holds (pipeline steps, hooks), so a write there is a way to run commands. */
+export const FAROL_FILES_REFUSAL = 'Writes to the .farol folder are disabled: Farol runs what it holds. Ask the developer to change pipelines.'
+
+/**
+ * Deny rules for the CLI itself, so a run that approves tools without asking (no permission prompt
+ * reaches Farol) still cannot write Git metadata or the files Farol executes.
+ */
+export const PROTECTED_WRITE_DENY = ['Edit', 'Write', 'NotebookEdit'].flatMap((tool) =>
+  ['.git', '.farol'].map((dir) => `${tool}(**/${dir}/**)`)
+)
+
+/** A permission answer cannot restore execution or permit direct Git metadata or Farol file writes. */
 export function managedToolRefusal(name: string, input: unknown, mode?: AgentMode): string | undefined {
   const edit = MANAGED_CLAUDE_TOOLS.edit.includes(name)
   if (!managedClaudeTools(mode === 'plan' ? ['web'] : ['edit', 'web']).includes(name)) {
@@ -447,27 +516,25 @@ export function managedToolRefusal(name: string, input: unknown, mode?: AgentMod
     if (typeof file !== 'string' || /(^|[\\/])\.git([\\/]|$)/i.test(file)) {
       return 'Direct Git metadata writes are disabled. Use Farol Git actions.'
     }
+    if (/(^|[\\/])\.farol([\\/]|$)/i.test(file)) return FAROL_FILES_REFUSAL
   }
   return undefined
 }
 
-/** Every launch, including resume and delegates, applies the same execution barrier. */
-export function managedAiCommand(
-  provider: AiProvider,
-  prompt: string,
-  model?: string,
-  opts?: {
-    mode?: AgentMode
-    tools?: string[]
-    resume?: string
-    /** Farol's only MCP server for this run. */
-    mcp?: McpServerEntry
-    /** Ask the developer before tool calls instead of approving them all (Claude, Build, with `mcp`). */
-    askApproval?: boolean
-    /** Thinking level for the supported managed CLI. */
-    effort?: AgentEffort
-  }
-): AiCommand {
+export interface ManagedAiOptions {
+  mode?: AgentMode
+  tools?: string[]
+  resume?: string
+  /** Farol's only MCP server for this run. */
+  mcp?: McpServerEntry
+  /** Ask the developer before tool calls instead of approving them all (Claude, Build, with `mcp`). */
+  askApproval?: boolean
+  /** Thinking level for the supported managed CLI. */
+  effort?: AgentEffort
+}
+
+/** Every launch of the chat's own agent, including resume and fallbacks, applies the same execution barrier. */
+export function managedAiCommand(provider: AiProvider, prompt: string, model?: string, opts?: ManagedAiOptions): AiCommand {
   const refusal = managedGitRefusal(provider)
   if (refusal) throw new Error(refusal)
   const { resume: resumeId, mode, tools: requested, mcp, askApproval, effort } = opts ?? {}
@@ -475,6 +542,159 @@ export function managedAiCommand(
   const ceiling = managedClaudeTools(plan ? ['web'] : ['edit', 'web'])
   const tools = requested === undefined ? ceiling : ceiling.filter((tool) => requested.includes(tool))
   return managedClaudeCommand(prompt, model, plan, tools.join(','), resumeId?.trim() || undefined, mcp, askApproval, effort)
+}
+
+/** OMP and Pi take a tool list, so a subagent gets files and search but no shell, code or browser. */
+const OMP_SUBAGENT_TOOLS = `${OMP_READONLY_TOOLS},edit,write,notebook`
+const PI_SUBAGENT_TOOLS = `${PI_READONLY_TOOLS},edit,write`
+
+/**
+ * What a Build subagent's `workspace-write` sandbox may not widen. A developer's own Codex config can add
+ * `writable_roots` (the live checkout, say) or network access; clearing them keeps the run in its private copy.
+ */
+const CODEX_SUBAGENT_WRITE_LIMITS = [
+  'sandbox_workspace_write.exclude_slash_tmp=true',
+  'sandbox_workspace_write.exclude_tmpdir_env_var=true',
+  'sandbox_workspace_write.writable_roots=[]',
+  'sandbox_workspace_write.network_access=false'
+]
+
+function subagentCodex(prompt: string, model: string | undefined, plan: boolean): AiCommand {
+  return {
+    bins: ['codex'],
+    // `workspace-write` confines a shell command to the subagent's folder, with no network; Plan's `read-only`
+    // writes nowhere. Both temp folders are left out of what it may write, because the private copies of the
+    // other subagents are in one (checked with a live Codex: without this, it can write into a sibling copy).
+    // `approval_policy=never` keeps a headless run from waiting.
+    args: withModel(
+      [
+        'exec',
+        '--json',
+        '-c',
+        'approval_policy=never',
+        ...(plan ? [] : CODEX_SUBAGENT_WRITE_LIMITS.flatMap((setting) => ['-c', setting])),
+        '--sandbox',
+        plan ? 'read-only' : 'workspace-write',
+        prompt
+      ],
+      model
+    ),
+    hint: 'Install the Codex CLI (npm i -g @openai/codex) to run Codex subagents.',
+    stream: 'ndjson'
+  }
+}
+
+function subagentCursor(prompt: string, model: string | undefined, plan: boolean): AiCommand {
+  return {
+    bins: ['agent', 'cursor-agent'],
+    // `--force` approves every call. Build runs under Farol's confinement, so Cursor's own sandbox is turned
+    // off: one sandbox cannot start inside another. `plan` is Cursor's own read-only mode.
+    args: withModel(
+      ['-p', '--force', ...(plan ? ['--mode=plan'] : ['--sandbox', 'disabled']), '--output-format', 'stream-json', prompt],
+      model
+    ),
+    hint: 'Install the Cursor CLI (https://cursor.com/docs/cli) to run Cursor subagents.',
+    stream: 'ndjson'
+  }
+}
+
+function subagentOpencode(prompt: string, model: string | undefined, plan: boolean): AiCommand {
+  return {
+    bins: ['opencode'],
+    args: withModel(
+      ['run', '--format', 'json', '--auto', ...(plan ? ['--agent', 'plan'] : []), prompt],
+      model
+    ),
+    hint: 'Install OpenCode (https://opencode.ai) to run OpenCode subagents.',
+    stream: 'ndjson',
+    // `--auto` approves whatever is not explicitly denied, so the run denies the shell, and in Plan (which
+    // runs in the live checkout, unconfined) every tool but reading, so no configured MCP tool can write.
+    opencodeConfig: opencodeRunConfig(plan ? 'plan' : 'build', false, false, true, plan)
+  }
+}
+
+function subagentOmp(prompt: string, model: string | undefined, plan: boolean): AiCommand {
+  return {
+    bins: ['omp'],
+    args: withModel(
+      ['--mode', 'json', '--auto-approve', '--tools', plan ? OMP_READONLY_TOOLS : OMP_SUBAGENT_TOOLS, prompt],
+      model
+    ),
+    hint: 'Install oh-my-pi (npm i -g @oh-my-pi/pi-coding-agent) to run OMP subagents.',
+    stream: 'ndjson'
+  }
+}
+
+function subagentPi(prompt: string, model: string | undefined, plan: boolean): AiCommand {
+  return {
+    bins: ['pi'],
+    args: withModel(['--mode', 'json', '--tools', plan ? PI_READONLY_TOOLS : PI_SUBAGENT_TOOLS, prompt], model),
+    hint: PI_HINT,
+    stream: 'ndjson'
+  }
+}
+
+function subagentAntigravity(prompt: string, model: string | undefined, plan: boolean): AiCommand {
+  const id = normalizeModel(model)
+  return {
+    bins: ['agy'],
+    // stdin is ignored, so Build approves every call, under Farol's confinement; Plan is read-only.
+    args: [
+      '--output-format',
+      'stream-json',
+      '--print-timeout',
+      ANTIGRAVITY_TIMEOUT,
+      ...(plan ? ['--mode', 'plan'] : ['--dangerously-skip-permissions']),
+      ...(id ? ['--model', id] : []),
+      '-p',
+      prompt
+    ],
+    hint: ANTIGRAVITY_HINT,
+    stream: 'ndjson'
+  }
+}
+
+/**
+ * Whether a subagent that writes on this CLI runs under Farol's own confinement (`subagent-sandbox.ts`).
+ * Claude has its restricted mode and Codex its own sandbox; every other CLI has neither, or none Farol can
+ * check, so its writes are limited by Farol, whatever tools it offers.
+ */
+export function needsFarolSandbox(provider: AiProvider, via?: OpenRouterAgent): boolean {
+  const cli = cliFor(provider, via)
+  return cli !== 'claude' && cli !== 'codex'
+}
+
+/**
+ * Argv for a subagent, on any CLI. Claude keeps managed Chat's restricted mode and Codex runs in its own
+ * sandbox. Every other CLI is confined by Farol (see `needsFarolSandbox`), and also loses what it can: OMP and
+ * Pi get a tool list with no shell, OpenCode a rule denying the shell. All of them work in a private copy of
+ * the project (the controller sees to that). Plan is each CLI's own read-only mode. A subagent never resumes
+ * a session, asks for approval, or loads Farol's tools.
+ */
+export function subagentCommand(
+  provider: AiProvider,
+  prompt: string,
+  model: string | undefined,
+  opts: ManagedAiOptions & { via?: OpenRouterAgent } = {}
+): AiCommand {
+  const cli = cliFor(provider, opts.via)
+  if (cli === 'claude') return managedAiCommand(provider, prompt, model, opts)
+  const plan = opts.mode === 'plan'
+  const passed = provider === 'openrouter' ? openCodeModel(model) : model
+  switch (cli) {
+    case 'codex':
+      return subagentCodex(prompt, passed, plan)
+    case 'cursor':
+      return subagentCursor(prompt, passed, plan)
+    case 'opencode':
+      return subagentOpencode(prompt, passed, plan)
+    case 'omp':
+      return subagentOmp(prompt, passed, plan)
+    case 'pi':
+      return subagentPi(prompt, passed, plan)
+    case 'antigravity':
+      return subagentAntigravity(prompt, passed, plan)
+  }
 }
 
 /** Prompt that points the UI chat (or a CLI) at the report a failed run left. */
@@ -507,6 +727,8 @@ export function aiFixCommand(
       return `opencode run "${ask}"`
     case 'omp':
       return `omp "${ask}"`
+    case 'antigravity':
+      return `agy "${ask}"`
     case 'pi':
       return `pi "${ask}"`
     case 'claude':
@@ -525,6 +747,8 @@ export function interactiveAiCommand(provider: AiProvider, via?: OpenRouterAgent
       return 'opencode'
     case 'omp':
       return 'omp'
+    case 'antigravity':
+      return 'agy'
     case 'pi':
       return 'pi'
     case 'claude':

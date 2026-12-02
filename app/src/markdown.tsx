@@ -35,7 +35,7 @@ function inline(text: string, keyPrefix: string, depth = 0): ReactNode[] {
       )
     } else if (bold) {
       nodes.push(
-        <strong key={key} style={{ fontWeight: 600, color: C.text }}>
+        <strong key={key} style={{ fontWeight: 500, color: C.text }}>
           {inline(bold.slice(2, -2), key, depth + 1)}
         </strong>
       )
@@ -121,8 +121,8 @@ function listItem(text: string, ordered: boolean, index: number, key: string): R
           minWidth: ordered ? 18 : 10,
           color: C.textMuted,
           fontFamily: ordered ? MONO : 'inherit',
-          fontSize: ordered ? 12 : 13.5,
-          lineHeight: 1.6
+          fontSize: ordered ? 13 : 15,
+          lineHeight: '24px'
         }}
       >
         {ordered ? `${index}.` : '•'}
@@ -455,13 +455,14 @@ export function MarkdownBody({ text }: { text: string }) {
     <div
       className="bf-md"
       style={{
-        fontSize: 13.5,
-        lineHeight: 1.65,
-        color: 'oklch(0.9 0.006 95)',
+        fontSize: 15,
+        lineHeight: '24px',
+        fontWeight: 300,
+        color: C.text,
         textWrap: 'pretty',
         display: 'flex',
         flexDirection: 'column',
-        gap: 10,
+        gap: 12,
         userSelect: 'text'
       }}
     >

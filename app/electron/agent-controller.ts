@@ -14,27 +14,47 @@ import type {
   TurnInfo
 } from '../shared/types'
 import {
+  AI_PROVIDERS,
   aiSelectionLabel,
   canAskApproval,
   cliFor,
   isAiProvider,
   managedAiCommand,
   managedGitRefusal,
+  needsFarolSandbox,
+  FAROL_FILES_REFUSAL,
   managedToolRefusal,
   normalizeAi,
   normalizeMode,
   normalizeEffort,
   normalizeModel,
+  subagentCommand,
   type AgentEffort
 } from '../shared/ai'
+import { applyOpencodeConfig } from '../shared/opencode-config'
 import {
   isDelegateToolName,
   MANAGED_TOOL_TIMEOUT_SEC,
   managedToolsFor,
+  MAX_PARALLEL_SUBAGENTS,
   type ManagedTool,
   type McpServerEntry
 } from '../shared/mcp-config'
-import { captureLimited, captureTree, changedPaths, pinTree, releaseTrees, restoreTree, treeDiffStat, undoChange, type Capture } from './delegate-snapshot'
+import {
+  applyChange,
+  captureLimited,
+  captureTree,
+  changedPaths,
+  pinTree,
+  releaseTrees,
+  restoreTree,
+  treeDiff,
+  treeDiffStat,
+  undoChange,
+  type Capture
+} from './delegate-snapshot'
+import { canConfine, confined, confinementFor, protectedFolders } from './subagent-sandbox'
+import { addSubagentWorktree, intactWorktree, removeSubagentWorktree, type SubagentWorktree } from './subagent-worktree'
 import {
   CHECKPOINT_MAX_FILE_BYTES,
   listTurns,
@@ -43,6 +63,7 @@ import {
   revertToTurn,
   startTurn,
   turnPreview,
+  undoTurn,
   type TurnRecord
 } from './checkpoints'
 import { AgentStreamParser } from '../shared/agent-stream'
@@ -70,7 +91,7 @@ import {
   type ControlLineState
 } from '../shared/control-line'
 import { formatGitResult, gitActionsFrom, isGitReadAction, GIT_ACTION_NAMES, type GitAction, type GitActionResult } from '../shared/git-action'
-import { repoRoot, type GitScope } from './git'
+import { alone, repoRoot, type GitScope } from './git'
 import { isInside, realPath } from './confine'
 import { execCli } from './exec-cli'
 import {
@@ -205,6 +226,14 @@ interface TurnContext {
   readonly checkout: string
   readonly repository: string
   readonly mode: 'plan' | 'build'
+  readonly head?: string
+}
+
+/** A subagent at work: who runs it, where it works, and its process. */
+interface Subagent {
+  provider: AiProvider
+  cwd: string
+  proc: ChildProcess | null
 }
 
 interface Task {
@@ -213,18 +242,22 @@ interface Task {
   pendingRequest?: AgentTaskRequest
   turn?: TurnContext
   process: ChildProcess | null
-  /** The subagent a `delegate` call is running; at most one, while the agent waits on it. */
-  child: ChildProcess | null
+  /** The subagents of the `delegate` call in flight, by run id; the agent waits on them. */
+  subagents: Map<string, Subagent>
   delegating: boolean
   delegateSeq: number
-  /** The agent's latest `delegate` tool call, so its subagent's card can sit under it. */
-  delegateToolId?: string
+  /** The agent's open `delegate` and `delegate_many` tool calls, oldest first, so each call's cards can sit under its own. */
+  delegateToolIds: string[]
   /** The attempt in flight, so a subagent's file writes count as this turn's. */
   activeScan?: CycleScan
   /** Subagent runs that changed files, kept so Undo can reverse exactly them. */
   delegateRuns: Map<string, DelegateRun>
   /** The tree at the start of the turn, handed to its first attempt so it is not captured twice. */
   turnBefore?: string
+  /** The previous turn's end snapshot, still being taken; the next turn waits for it so its edits are not in it. */
+  turnEnded?: Promise<void>
+  /** The running turn's checkpoint number, once saved: pipeline runs name it so their cards can undo the turn. */
+  turnNumber?: number
   /** Paths the agent changed in this turn, across its attempts: what an agent commit contains. */
   turnFiles: Set<string>
   /** The working copy when the turn's last attempt ended, which validation saw: what an agent commit must match. */
@@ -238,8 +271,6 @@ interface Task {
   gitSeq: number
   /** What the agent should hear first on the next turn (e.g. an Undo). */
   notes: string[]
-  /** The subagent running now, so its approval requests name it. */
-  activeDelegate?: { id: string; provider: AiProvider }
   /** Approval requests waiting on the developer, by request id. */
   approvals: Map<string, PendingApproval>
   approvalSeq: number
@@ -363,6 +394,9 @@ const DEFAULT_MAX_ATTEMPTS = 5
 const SAME_MODEL_RETRIES = 3
 /** How much trailing output the marker and failure scans keep in memory. */
 const SCAN_WINDOW = 16_384
+
+/** The longest one delegate call may run its subagents before Farol kills their process groups. */
+const SUBAGENT_DEADLINE_MS = 2 * 60 * 60 * 1000
 /** Cap pipeline activity retained for prompt context. */
 const MAX_PIPELINE_RUNS = 40
 
@@ -382,6 +416,8 @@ function blockedMarker(assistant: string): string | null {
 }
 
 import { providerFailure } from '../shared/provider-failure'
+import { CHECKOUT_LOCKED, checkoutLocked, insideCheckout, repositoryOf, trackWork } from './checkout-lock'
+import { waitUntil } from './wait-until'
 
 function failureContext(pipeline: Pipeline, result: PipelineRunResult): string {
   const failed = result.steps.filter((step) => !step.ok && !step.skipped)
@@ -543,12 +579,12 @@ function streamConsumer(
 }
 
 /** Why a subagent run did not succeed, or undefined when it did. */
-function delegateFailure(
-  label: string,
-  run: { stopped: boolean; failed: boolean; code: number; diagnostics: string }
-): string | undefined {
-  if (run.stopped) return 'Stopped before it finished.'
-  if (!run.failed) return undefined
+function delegateFailure(label: string, run: SubagentRun, stopped: boolean): string | undefined {
+  if (stopped) return 'Stopped before it finished.'
+  // Its own words say why it could not go on; the summary drops that control line.
+  const blocked = blockedMarker(run.said)
+  if (blocked) return `${label} stopped: ${blocked}`
+  if (run.code === 0) return undefined
   const tail = run.diagnostics.trim().slice(-2000)
   return `${label} exited with code ${run.code}.${tail ? `\n${tail}` : ''}`
 }
@@ -556,10 +592,12 @@ function delegateFailure(
 /** Files changed since `before`, as a diffstat; empty when the tree could not be read. */
 async function treeChanges(
   cwd: string,
-  before: string | undefined
+  before: string | undefined,
+  untrusted = false,
+  signal?: AbortSignal
 ): Promise<{ after?: string; diffStat: string }> {
-  const after = before ? await captureTree(cwd).catch(() => undefined) : undefined
-  const diffStat = before && after ? await treeDiffStat(cwd, before, after).catch(() => '') : ''
+  const after = before ? await captureTree(cwd, untrusted, signal).catch(() => undefined) : undefined
+  const diffStat = before && after ? await treeDiffStat(cwd, before, after, signal).catch(() => '') : ''
   return { ...(after ? { after } : {}), diffStat }
 }
 
@@ -601,25 +639,132 @@ interface DelegateRun {
   undone?: 'undo' | 'restore'
 }
 
-function delegateCard(task: Task, delegateId: string, provider: AiProvider, model: string | undefined, work: string) {
+/** One task of a `delegate` call, trimmed, with its title filled in. */
+interface SubagentTask {
+  title: string
+  /** The CLI that runs it, as the agent wrote it: checked against the providers before anything starts. */
+  provider: string
+  task: string
+  model: string | undefined
+  context: string | undefined
+}
+
+/** One subagent of a `delegate` call: what it was asked, where it works and, once it has ended, how it went. */
+interface SubagentRun {
+  id: string
+  item: SubagentTask
+  provider: AiProvider
+  model: string | undefined
+  card: DelegateRun['card']
+  /** Where it works: the chat's folder, or the matching folder of a private copy of the project. */
+  cwd: string
+  /** The private copy, when it works in one. */
+  copy?: SubagentWorktree
+  /** The Seatbelt profile it is launched under, when its CLI needs Farol's confinement. */
+  sandbox?: string
+  said: string
+  lastTurn: string
+  diagnostics: string
+  code: number
+  /** The tree of its folder when it ended, and how that differs from the start. */
+  after?: string
+  diffStat: string
+  /** Its changes are in the checkout: it worked there, or Farol applied them. */
+  applied: boolean
+  /** Why it failed or its changes were left out; absent when it succeeded. */
+  message?: string
+  /** What it changed, when Farol did not apply it. */
+  held?: string
+}
+
+const MAX_TITLE = 60
+
+/** The tasks of a `delegate` call; undefined unless it names at least one and each says what to do. */
+function delegateTasks(raw: unknown): SubagentTask[] | undefined {
+  if (!Array.isArray(raw) || !raw.length) return undefined
+  const text = (value: unknown): string => (typeof value === 'string' ? value.trim() : '')
+  const tasks = raw.map((item: Record<string, unknown> | null) => {
+    const task = text(item?.task)
+    return {
+      title: (text(item?.title) || task.split('\n')[0]).slice(0, MAX_TITLE),
+      provider: text(item?.provider) || 'claude',
+      task,
+      model: normalizeModel(item?.model),
+      context: text(item?.context) || undefined
+    }
+  })
+  return tasks.every((item) => item.task) ? tasks : undefined
+}
+
+/** Several writers each need a copy of their own, and so does one on a CLI that can run commands; read-only runs share the checkout. */
+function needsCopies(mode: AgentTaskRequest['mode'], tasks: SubagentTask[]): boolean {
+  return mode !== 'plan' && (tasks.length > 1 || tasks.some((item) => item.provider !== 'claude'))
+}
+
+function delegateCard(
+  task: Task,
+  run: { id: string; item: SubagentTask; provider: AiProvider; model: string | undefined },
+  link: { parentToolId: string | undefined; batchId: string | undefined }
+) {
   return {
     kind: 'delegate' as const,
     taskId: task.request.id,
-    delegateId,
-    ...(task.delegateToolId ? { parentToolId: task.delegateToolId } : {}),
-    provider,
-    ...(model ? { model } : {}),
-    task: work
+    delegateId: run.id,
+    ...(link.parentToolId ? { parentToolId: link.parentToolId } : {}),
+    ...(link.batchId ? { batchId: link.batchId } : {}),
+    title: run.item.title,
+    provider: run.provider,
+    ...(run.model ? { model: run.model } : {}),
+    task: run.item.task
   }
 }
 
-/** What the asking agent reads back when its subagent is done. */
-function delegateReport(headline: string, summary: string, diffStat: string): string {
+/** What the asking agent reads back about one subagent. */
+function runReport(run: SubagentRun): string {
+  const summary = stripControlMarkerLines(run.lastTurn || plainText(run.said)).trim()
+  const changes = run.diffStat ? `Files it changed:\n${run.diffStat}` : 'It changed no files.'
   return [
-    headline,
+    run.message ?? `${aiSelectionLabel(run.provider, run.model)} finished.`,
     summary ? `Summary:\n${summary}` : 'It gave no summary.',
-    diffStat ? `Files it changed:\n${diffStat}` : 'It changed no files.'
-  ].join('\n\n')
+    run.applied ? changes : run.held ? `Its changes, which Farol did not apply to the checkout:\n${run.held}` : ''
+  ]
+    .filter(Boolean)
+    .join('\n\n')
+}
+
+/** What the asking agent reads back when its subagents are done: one report, or a numbered one for each of several. */
+function delegateResult(runs: SubagentRun[]): { text: string; failed: boolean } {
+  const reports = runs.map((run, i) =>
+    runs.length === 1 ? runReport(run) : `Subagent ${i + 1} of ${runs.length}: ${run.item.title}\n${runReport(run)}`
+  )
+  return { text: reports.join('\n\n---\n\n'), failed: runs.some((run) => run.message !== undefined) }
+}
+
+/** What the agent is told when the developer undid a run, or restored the checkout to before it. */
+function undoNote(run: DelegateRun, restore: boolean): string {
+  const label = aiSelectionLabel(run.card.provider, run.card.model)
+  return restore
+    ? `Note from Farol: the developer restored the checkout to how it was before the ${label} subagent ran (task: ${run.card.task}). Every change since then, including later ones, is gone.`
+    : `Note from Farol: the developer undid the ${label} subagent's changes (task: ${run.card.task}). These are reverted:\n${run.diffStat}`
+}
+
+/** Reverse one run's changes, or restore the whole checkout to before it; the failure to return, or undefined once done. */
+async function reverseRun(
+  cwd: string,
+  run: DelegateRun,
+  restore: boolean
+): Promise<{ ok: false; message: string; restoreFiles?: number } | undefined> {
+  try {
+    if (restore) {
+      await restoreTree(cwd, run.before)
+      return undefined
+    }
+    const outcome = await undoChange(cwd, run.before, run.after)
+    if (outcome.ok) return undefined
+    return { ok: false, message: 'Later changes overlap with this subagent’s, so nothing was undone.', restoreFiles: outcome.restoreFiles }
+  } catch (error) {
+    return { ok: false, message: errorMessage(error) }
+  }
 }
 
 /** Record a file the agent wrote on the turn's scan. */
@@ -629,10 +774,48 @@ function noteWrite(scan: { filesChanged: boolean; changedTargets: string[] }, de
   if (target && !scan.changedTargets.includes(target)) scan.changedTargets.push(target)
 }
 
+/** The real path of a target that may not exist yet: its nearest existing parent, resolved, plus the rest. */
+async function resolveThroughParents(target: string): Promise<string | undefined> {
+  for (let ancestor = target; ; ancestor = path.dirname(ancestor)) {
+    const real = await realPath(ancestor)
+    if (real) return path.resolve(real, path.relative(ancestor, target))
+    if (path.dirname(ancestor) === ancestor) return undefined
+  }
+}
+
+/** A branch ref, or the exact detached commit; undefined when Git cannot identify HEAD. */
+async function headIdentity(cwd: string): Promise<string | undefined> {
+  const options = ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null']
+  const ref = await execCli('git', cwd, [...options, 'symbolic-ref', '--quiet', 'HEAD'], 10_000)
+  if (ref.code === 0) return ref.out.trim() || undefined
+  const commit = await execCli('git', cwd, [...options, 'rev-parse', '--verify', 'HEAD'], 10_000)
+  return commit.code === 0 ? commit.out.trim() || undefined : undefined
+}
+
+/** A subagent patch may only change files under the Chat folder, excluding Farol's executable files. */
+async function subagentChangeRefusal(cwd: string, before: string, after: string): Promise<string | undefined> {
+  const changed = await changedPaths(cwd, before, after)
+  if (changed.some((file) => /(^|[\\/])\.farol([\\/]|$)/i.test(file))) return FAROL_FILES_REFUSAL
+  const root = await repoRoot(cwd)
+  const home = await realPath(cwd)
+  if (!root || !home) return 'Cannot verify the project folder. Nothing was applied.'
+  for (const name of changed) {
+    const file = await resolveThroughParents(path.resolve(root, name))
+    if (!file || !isInside(home, file)) return 'Not applied: the changes include files outside this Chat folder.'
+  }
+  return undefined
+}
+
+/** A request from the renderer must name where it works, as text, before any path is resolved. */
+function hasProjectFolders(request: AgentTaskRequest): boolean {
+  return [request.cwd, request.checkout].every((dir) => typeof dir === 'string' && dir !== '')
+}
+
 export class AgentController {
   private tasks = new Map<string, Task>()
   /** Chats whose files a revert is restoring; the agent must not start meanwhile. */
-  private reverting = new Set<string>()
+  /** Checkout folders where a revert or undo runs: nothing else starts in them until it ends. */
+  private restoring = new Set<string>()
 
   constructor(
     private runner: ValidationRunner,
@@ -649,28 +832,33 @@ export class AgentController {
     private gitActions?: GitActions
   ) {}
 
+  /** A new message in a chat that already has a task: it follows up unless the chat is busy. */
+  private continueTask(existing: Task, request: AgentTaskRequest, mode: ReturnType<typeof normalizeMode>, clean: string): { ok: boolean; message?: string } {
+    if (existing.running) return { ok: false, message: 'An agent task with this id is already running.' }
+    existing.request = {
+      ...(existing.pendingRequest ?? existing.request),
+      ...request,
+      prompt: existing.request.prompt,
+      mode,
+      pipelines: request.pipelines.filter((pipeline) => pipeline.nodes.length)
+    }
+    existing.pendingRequest = undefined
+    existing.fallbacks = [...(request.fallbacks ?? [])]
+    existing.sameModelAttempts = 0
+    this.emit({ kind: 'user', taskId: request.id, text: clean })
+    this.followUp(existing, clean)
+    return { ok: true }
+  }
+
   start(request: AgentTaskRequest): { ok: boolean; message?: string } {
     const clean = request.prompt.trim()
     const mode = normalizeMode(request.mode)
     if (!clean) return { ok: false, message: 'Enter a task for the agent.' }
+    if (!hasProjectFolders(request)) return { ok: false, message: 'The agent needs a project folder.' }
+    if (checkoutLocked(request.cwd)) return { ok: false, message: CHECKOUT_LOCKED }
+    if (this.restoringIn(request.cwd)) return { ok: false, message: 'Wait for the revert to finish.' }
     const existing = this.tasks.get(request.id)
-    if (existing) {
-      if (this.reverting.has(request.id)) return { ok: false, message: 'Wait for the revert to finish.' }
-      if (existing.running) return { ok: false, message: 'An agent task with this id is already running.' }
-      existing.request = {
-        ...(existing.pendingRequest ?? existing.request),
-        ...request,
-        prompt: existing.request.prompt,
-        mode,
-        pipelines: request.pipelines.filter((pipeline) => pipeline.nodes.length)
-      }
-      existing.pendingRequest = undefined
-      existing.fallbacks = [...(request.fallbacks ?? [])]
-      existing.sameModelAttempts = 0
-      this.emit({ kind: 'user', taskId: request.id, text: clean })
-      this.followUp(existing, clean)
-      return { ok: true }
-    }
+    if (existing) return this.continueTask(existing, request, mode, clean)
     if (mode !== 'plan' && !request.pipelines.some((pipeline) => pipeline.nodes.length)) {
       return { ok: false, message: 'Create a non-empty validation pipeline first.' }
     }
@@ -682,9 +870,10 @@ export class AgentController {
         pipelines: request.pipelines.filter((pipeline) => pipeline.nodes.length)
       },
       process: null,
-      child: null,
+      subagents: new Map(),
       delegating: false,
       delegateSeq: 0,
+      delegateToolIds: [],
       delegateRuns: new Map(),
       notes: [],
       turnFiles: new Set(),
@@ -745,7 +934,8 @@ export class AgentController {
     const clean = text.trim()
     if (!task) return { ok: false, message: 'This agent task is no longer available.' }
     if (!clean) return { ok: false, message: 'Enter a message.' }
-    if (this.reverting.has(taskId)) return { ok: false, message: 'Wait for the revert to finish.' }
+    if (this.restoringIn(cwd ?? task.request.cwd)) return { ok: false, message: 'Wait for the revert to finish.' }
+    if (checkoutLocked(cwd ?? task.request.cwd)) return { ok: false, message: CHECKOUT_LOCKED }
     const next = { ...(task.pendingRequest ?? task.request) }
     this.applyMessageOverrides(next, provider, model, mode, pipelines, fallbacks)
     next.effort = effort
@@ -831,67 +1021,252 @@ export class AgentController {
     task.pendingQuestions = undefined
     task.abort.abort()
     if (task.process?.pid) killPidTree(task.process.pid)
-    if (task.child?.pid) killPidTree(task.child.pid)
+    this.killSubagents(task)
     this.expireApprovals(task)
     this.status(task, 'cancelled', 0, 'Cancelled by user')
   }
 
+  private killSubagents(task: Task): void {
+    for (const { proc } of task.subagents.values()) if (proc?.pid) killPidTree(proc.pid)
+  }
+
   /**
-   * Run a subagent for the agent's `delegate` call and resolve with what it
-   * did. The agent is blocked on the call meanwhile, so the subagent has the
-   * checkout to itself. `signal` aborts when the asking agent goes away.
+   * Run the subagents of the agent's `delegate` or `delegate_many` call and resolve with what they
+   * did. The agent is blocked on the call meanwhile. A lone subagent has the checkout to itself;
+   * several, in Build mode, each work in a private copy of it, and Farol applies their changes to
+   * the checkout once all have ended. `signal` aborts when the asking agent goes away.
    */
   async delegate(
     taskId: string,
-    ask: { provider: string; model?: string; task: string; context?: string },
+    ask: { tasks: unknown },
     signal?: AbortSignal
   ): Promise<{ ok: true; text: string; failed: boolean } | { ok: false; message: string }> {
     const task = this.tasks.get(taskId)
-    const work = ask.task.trim()
-    const refusal = this.delegateRefusal(task, ask.provider, work)
-    if (refusal || !task || !isAiProvider(ask.provider)) return { ok: false, message: refusal ?? 'Unavailable.' }
+    const parentToolId = task?.delegateToolIds.shift()
+    const tasks = delegateTasks(ask.tasks)
+    const refusal = this.delegateRefusal(task, tasks)
+    if (refusal || !task || !tasks) return { ok: false, message: refusal ?? 'Unavailable.' }
 
-    const provider = ask.provider
-    const model = normalizeModel(ask.model)
     task.delegating = true
-    task.activeDelegate = undefined
-    task.delegateSeq += 1
-    const delegateId = `${taskId}:d${task.delegateSeq}`
-    const card = delegateCard(task, delegateId, provider, model, work)
-    this.emit({ ...card, state: 'running' })
-    const cwd = task.request.cwd
-    const before = await captureTree(cwd).catch(() => undefined)
-
-    task.activeDelegate = { id: delegateId, provider }
-    const { sink, run } = this.delegateSink(task, delegateId, this.autoApproves(task, provider))
-    const onAbort = (): void => {
-      if (task.child?.pid) killPidTree(task.child.pid)
-    }
-    signal?.addEventListener('abort', onAbort)
-
-    let code = 1
     try {
-      const prompt = this.delegatePrompt(task, work, ask.context)
-      code = this.executor
-        ? await this.executor({ ...task.request, provider, model }, prompt, sink.text, sink.tool)
-        : await this.runAgent(task, prompt, sink, { child: { provider, model, delegateId } })
+      const stop = signal ? AbortSignal.any([task.abort.signal, signal]) : task.abort.signal
+      return await this.runSubagents(task, tasks, parentToolId, stop)
+    } finally {
+      task.delegating = false
+    }
+  }
+
+  private async runSubagents(
+    task: Task,
+    tasks: SubagentTask[],
+    parentToolId: string | undefined,
+    signal: AbortSignal
+  ): Promise<{ ok: true; text: string; failed: boolean } | { ok: false; message: string }> {
+    const cwd = task.request.cwd
+    const before = await captureTree(cwd, false, signal).catch(() => undefined)
+    if (signal.aborted) return { ok: false, message: 'Stopped before the subagents began.' }
+    const copies = needsCopies(task.request.mode, tasks)
+    if (copies && !before) {
+      return {
+        ok: false,
+        message:
+          'Subagents that run at the same time, or on a provider other than Claude, need a Git checkout. Call delegate for one Claude task at a time.'
+      }
+    }
+    const copyFrom = copies ? before : undefined
+    const isolate = copyFrom !== undefined
+    const runs = this.newRuns(task, tasks, parentToolId, isolate)
+    try {
+      if (copyFrom) {
+        const failure = await this.copyForRuns(cwd, copyFrom, runs, signal)
+        if (failure) return { ok: false, message: failure }
+      }
+      for (const run of runs) this.emit({ ...run.card, state: 'running' })
+      await this.runAll(task, runs, isolate, signal)
+      await this.endRuns(task, runs, before, isolate, signal)
+      return { ok: true, ...delegateResult(runs) }
+    } finally {
+      await Promise.all(runs.flatMap((run) => (run.copy ? [removeSubagentWorktree(cwd, run.copy.root)] : [])))
+    }
+  }
+
+  /** One run for each task, in the chat's folder until it is given a private copy. */
+  private newRuns(task: Task, tasks: SubagentTask[], parentToolId: string | undefined, isolate: boolean): SubagentRun[] {
+    const ids = tasks.map(() => `${task.request.id}:d${++task.delegateSeq}`)
+    const batchId = ids.length > 1 ? ids[0] : undefined
+    return tasks.map((item, i) => {
+      const who = { id: ids[i], item, provider: item.provider as AiProvider, model: item.model }
+      return {
+        ...who,
+        card: delegateCard(task, who, { parentToolId, batchId }),
+        cwd: task.request.cwd,
+        said: '',
+        lastTurn: '',
+        diagnostics: '',
+        code: 1,
+        diffStat: '',
+        applied: !isolate
+      }
+    })
+  }
+
+  /** Run every subagent at the same time. Stop, the asking agent going away, or the deadline ends them all. */
+  private async runAll(task: Task, runs: SubagentRun[], isolate: boolean, signal: AbortSignal | undefined): Promise<void> {
+    const stop = (): void => this.killSubagents(task)
+    const deadline = setTimeout(() => {
+      for (const run of runs) run.diagnostics = `${run.diagnostics}\nStopped: the subagents ran longer than ${SUBAGENT_DEADLINE_MS / 60000} minutes.`
+      stop()
+    }, SUBAGENT_DEADLINE_MS)
+    signal?.addEventListener('abort', stop)
+    try {
+      await Promise.all(runs.map((run) => this.runSubagent(task, run, isolate, signal)))
+    } finally {
+      clearTimeout(deadline)
+      signal?.removeEventListener('abort', stop)
+    }
+  }
+
+  /** Give each run a private copy of the project as it stands now. Returns why that failed; the caller removes the copies. */
+  private async copyForRuns(cwd: string, before: string, runs: SubagentRun[], signal: AbortSignal): Promise<string | undefined> {
+    try {
+      const confine = (run: SubagentRun): boolean => needsFarolSandbox(run.provider, openRouterAgent())
+      const protect = runs.some(confine) ? await protectedFolders(cwd, signal) : []
+      for (const run of runs) {
+        const copy = await addSubagentWorktree(cwd, before, run.id, signal)
+        run.copy = copy
+        run.cwd = copy.cwd
+        if (run.provider === 'codex' && copy.cwd !== copy.root) {
+          return 'Codex cannot be confined to a project subfolder. Open the repository root or use another provider.'
+        }
+        if (confine(run)) run.sandbox = await confinementFor(protect, copy.cwd)
+        signal.throwIfAborted()
+      }
+    } catch (error) {
+      if (signal.aborted) return 'Stopped before the subagents began.'
+      return `Could not make a private copy of the project for the subagents: ${errorMessage(error)}`
+    }
+    return undefined
+  }
+
+  /** Run one subagent to its end. Its words and tool calls go to its card. */
+  private async runSubagent(task: Task, run: SubagentRun, isolated: boolean, signal: AbortSignal | undefined): Promise<void> {
+    if (task.cancelled || signal?.aborted) return
+    const { id, provider, model, cwd } = run
+    task.subagents.set(id, { provider, cwd, proc: null })
+    const sink = this.delegateSink(task, run, this.autoApproves(task, provider), !isolated)
+    try {
+      const prompt = this.delegatePrompt(task, run, isolated)
+      run.code = this.executor
+        ? await this.executor({ ...task.request, provider, model, cwd }, prompt, sink.text, sink.tool)
+        : await this.runAgent(task, prompt, sink, { child: { provider, model, delegateId: id, cwd, sandbox: run.sandbox } })
     } catch (error) {
       run.diagnostics = `${run.diagnostics}\n${errorMessage(error)}`
     } finally {
-      signal?.removeEventListener('abort', onAbort)
-      task.child = null
-      task.delegating = false
-      task.activeDelegate = undefined
+      task.subagents.delete(id)
     }
+  }
 
-    const { after, diffStat } = await treeChanges(cwd, before)
-    const stopped = task.cancelled || signal?.aborted === true
-    const failed = stopped || code !== 0
-    const label = aiSelectionLabel(provider, model)
-    const message = delegateFailure(label, { stopped, failed, code, diagnostics: run.diagnostics })
-    await this.reportDelegate(task, delegateId, card, { state: failed ? 'error' : 'done', diffStat, message, before, after })
-    const summary = stripControlMarkerLines(run.lastTurn || plainText(run.said)).trim()
-    return { ok: true, text: delegateReport(message ?? `${label} finished.`, summary, diffStat), failed }
+  /**
+   * Read how each run ended, apply what the isolated ones changed to the checkout, and show every outcome on
+   * its card. `stopped` is asked when its answer is used, because a Stop can land while the snapshots are taken.
+   */
+  private async endRuns(
+    task: Task,
+    runs: SubagentRun[],
+    before: string | undefined,
+    isolate: boolean,
+    signal: AbortSignal
+  ): Promise<void> {
+    const stopped = (): boolean => signal.aborted
+    for (const run of runs) await this.readRunChanges(run, before, signal)
+    for (const run of runs) run.message ??= delegateFailure(aiSelectionLabel(run.provider, run.model), run, stopped())
+    if (isolate && before) await this.applyOnTurn(task, before, runs, stopped)
+    for (const run of runs) {
+      if (stopped() && !run.message) run.message = 'Stopped before reporting its result.'
+      await this.reportRun(task, run, before)
+    }
+  }
+
+  private async readRunChanges(run: SubagentRun, before: string | undefined, signal: AbortSignal): Promise<void> {
+    if (signal.aborted) {
+      run.message = 'Stopped before it finished.'
+      return
+    }
+    if (run.copy && !(await intactWorktree(run.copy))) {
+      run.message = 'The private copy Git file changed. Its changes were not read or applied.'
+      return
+    }
+    const { after, diffStat } = await treeChanges(run.copy?.root ?? run.cwd, before, !!run.copy, signal)
+    run.after = after
+    run.diffStat = diffStat
+    if (signal.aborted) {
+      run.message = 'Stopped before it finished.'
+      return
+    }
+    if (run.copy && before && (!after || (before !== after && !diffStat))) {
+      run.message = 'Could not read the private copy changes. Nothing was applied.'
+    }
+  }
+
+  private reportRun(task: Task, run: SubagentRun, before: string | undefined): Promise<void> {
+    return this.reportDelegate(task, run.id, run.card, {
+      state: run.message ? 'error' : 'done',
+      diffStat: run.applied ? run.diffStat : '',
+      message: run.message,
+      before,
+      after: run.applied ? run.after : undefined
+    })
+  }
+
+  private async applyOnTurn(task: Task, before: string, runs: SubagentRun[], stopped: () => boolean): Promise<void> {
+    const cwd = task.request.cwd
+    await trackWork(cwd, alone(cwd, async () => {
+      const head = await headIdentity(cwd)
+      if (!task.turn?.head || head !== task.turn.head || checkoutLocked(cwd)) {
+        for (const run of runs) run.message ??= 'The checkout changed or its branch could not be verified. Nothing was applied.'
+        return
+      }
+      await this.applyRuns(cwd, before, runs, stopped)
+    }))
+  }
+
+  /**
+   * Apply what each isolated run changed to the checkout, in task order. A run that failed is left out, and
+   * so is one whose changes do not apply cleanly, or that Stop came before: whole, so that none is half done.
+   */
+  private async applyRuns(cwd: string, before: string, runs: SubagentRun[], stopped: () => boolean): Promise<void> {
+    for (const run of runs) {
+      const { after } = run
+      if (stopped()) run.message = run.message ?? 'Stopped before its changes were applied.'
+      else if (run.message) run.message += '\nNothing it changed was applied to the checkout.'
+      else if (!after || !run.diffStat) run.applied = true
+      else await this.applyRun(cwd, before, run, after, stopped)
+    }
+  }
+
+  /** Apply one run's changes, all or nothing; changes that do not fit are held back, and their diff kept for the agent. */
+  private async applyRun(cwd: string, before: string, run: SubagentRun, after: string, stopped: () => boolean): Promise<void> {
+    try {
+      const refusal = await subagentChangeRefusal(cwd, before, after)
+      if (refusal) {
+        run.message = refusal
+        return
+      }
+      await applyChange(cwd, before, after, true)
+      if (stopped()) {
+        run.message = 'Stopped before its changes were applied.'
+        return
+      }
+      await applyChange(cwd, before, after, false, stopped)
+      run.applied = true
+    } catch (error) {
+      if (stopped()) {
+        run.message = 'Stopped before its changes were applied.'
+        return
+      }
+      run.message = `Not applied: its changes overlap with edits already in the checkout (${errorMessage(error).split('\n')[0]}).`
+      run.held = await treeDiff(cwd, before, after).catch(() => '')
+    }
   }
 
   /** Show how a subagent run ended; a run that changed files can be undone, failed or not, since a crash halfway still left edits. */
@@ -937,37 +1312,33 @@ export class AgentController {
     if (!task || !run) return { ok: false, message: 'This subagent run can no longer be undone.' }
     if (task.running) return { ok: false, message: 'Wait for the agent to finish, then undo.' }
     if (run.undone) return { ok: false, message: 'Already undone.' }
-    const cwd = task.request.cwd
+    const claim = this.claimRestore(taskId, task.request.cwd, 'undoing')
+    if ('refused' in claim) return claim.refused
     try {
-      if (restore) await restoreTree(cwd, run.before)
-      else {
-        const outcome = await undoChange(cwd, run.before, run.after)
-        if (!outcome.ok) {
-          return {
-            ok: false,
-            message: 'Later changes overlap with this subagent’s, so nothing was undone.',
-            restoreFiles: outcome.restoreFiles
-          }
-        }
-      }
-    } catch (error) {
-      return { ok: false, message: errorMessage(error) }
+      await this.settleTurnEnds(claim.dir)
+      const failure = await alone(claim.dir, () => trackWork(claim.dir, reverseRun(claim.dir, run, restore)))
+      if (failure) return failure
+      this.afterUndo(task, run, restore)
+      return { ok: true }
+    } finally {
+      this.restoring.delete(claim.dir)
     }
-    run.undone = restore ? 'restore' : 'undo'
-    const label = aiSelectionLabel(run.card.provider, run.card.model)
-    task.notes.push(
-      restore
-        ? `Note from Farol: the developer restored the checkout to how it was before the ${label} subagent ran (task: ${run.card.task}). Every change since then, including later ones, is gone.`
-        : `Note from Farol: the developer undid the ${label} subagent's changes (task: ${run.card.task}). These are reverted:\n${run.diffStat}`
-    )
-    this.emit({
-      ...run.card,
-      state: run.state,
-      diffStat: run.diffStat,
-      ...(run.message ? { message: run.message } : {}),
-      undone: run.undone
-    })
-    return { ok: true }
+  }
+
+  /** Tell the agent what the developer undid, and mark the runs that are gone: after a restore, the other runs of its call too. */
+  private afterUndo(task: Task, run: DelegateRun, restore: boolean): void {
+    task.notes.push(undoNote(run, restore))
+    const gone = restore ? [...task.delegateRuns.values()].filter((other) => other.before === run.before && !other.undone) : [run]
+    for (const other of gone) {
+      other.undone = restore ? 'restore' : 'undo'
+      this.emit({
+        ...other.card,
+        state: other.state,
+        diffStat: other.diffStat,
+        ...(other.message ? { message: other.message } : {}),
+        undone: other.undone
+      })
+    }
   }
 
   /**
@@ -1001,8 +1372,9 @@ export class AgentController {
     if (!task?.running || task.cancelled) return { allow: false, message: 'This Chat turn is no longer running.' }
     const refusal = managedToolRefusal(ask.toolName, ask.input, task.request.mode)
     if (refusal) return { allow: false, message: refusal }
+    const subagent = ask.delegateId ? task.subagents.get(ask.delegateId) : undefined
     if (isWriteToolName(ask.toolName)) {
-      const reason = await this.writeApprovalRefusal(task, ask.input)
+      const reason = await this.writeApprovalRefusal(task, ask.input, subagent?.cwd ?? task.request.cwd)
       if (reason) return { allow: false, message: reason }
     }
     if (!task.running || task.cancelled || signal?.aborted) return { allow: false, message: 'This tool call is no longer active.' }
@@ -1011,14 +1383,13 @@ export class AgentController {
     }
     task.approvalSeq += 1
     const requestId = `${taskId}:a${task.approvalSeq}`
-    const delegate = ask.delegateId && task.activeDelegate?.id === ask.delegateId ? task.activeDelegate : undefined
     const detail = approvalDetail(ask.input)
     const event: PendingApproval['event'] = {
       kind: 'approval',
       taskId,
       requestId,
-      provider: delegate?.provider ?? task.request.provider,
-      ...(delegate ? { delegateId: delegate.id } : {}),
+      provider: subagent?.provider ?? task.request.provider,
+      ...(subagent ? { delegateId: ask.delegateId } : {}),
       toolName: ask.toolName,
       ...(detail ? { detail } : {})
     }
@@ -1034,23 +1405,12 @@ export class AgentController {
     })
   }
 
-  /** Resolve missing targets through their nearest existing parent before checking Git metadata. */
-  private async writeApprovalRefusal(task: Task, input: unknown): Promise<string | undefined> {
+  /** A write may only land inside the folder `cwd` the agent works in, and never in Git metadata or the files Farol runs. */
+  private async writeApprovalRefusal(task: Task, input: unknown, cwd: string): Promise<string | undefined> {
     const fields = input as Record<string, string>
-    const target = path.resolve(task.request.cwd, fields.file_path ?? fields.notebook_path)
-    let ancestor = target
-    let resolved: string | undefined
-    while (!resolved) {
-      const real = await realPath(ancestor)
-      if (real) resolved = path.resolve(real, path.relative(ancestor, target))
-      else {
-        const parent = path.dirname(ancestor)
-        if (parent === ancestor) return 'Cannot verify the file path.'
-        ancestor = parent
-      }
-    }
-    const file = resolved
-    const root = await realPath(task.request.cwd)
+    const file = await resolveThroughParents(path.resolve(cwd, fields.file_path ?? fields.notebook_path))
+    if (!file) return 'Cannot verify the file path.'
+    const root = await realPath(cwd)
     if (!root || !isInside(root, file)) return 'The file path is outside this Chat folder.'
     const metadata = await execCli('git', root, ['rev-parse', '--path-format=absolute', '--git-dir', '--git-common-dir'], 10_000)
     if (metadata.code !== 0) return 'Cannot verify the Git metadata paths.'
@@ -1058,7 +1418,8 @@ export class AgentController {
     if (dirs.length !== 2 || dirs.some((dir) => !dir || isInside(dir, file))) {
       return 'Direct Git metadata writes are disabled. Use Farol Git actions.'
     }
-    return undefined
+    const farol = [root, (await realPath(task.request.checkout)) ?? root].map((dir) => path.join(dir, '.farol'))
+    return farol.some((dir) => isInside(dir, file)) ? FAROL_FILES_REFUSAL : undefined
   }
 
   /** The developer's answer to an approval request. */
@@ -1093,20 +1454,27 @@ export class AgentController {
   }
 
   /** Why a `delegate` call cannot start, or undefined when it can. */
-  private delegateRefusal(task: Task | undefined, provider: string, work: string): string | undefined {
+  private delegateRefusal(task: Task | undefined, tasks: SubagentTask[] | undefined): string | undefined {
     if (!task?.running || task.cancelled) return 'No Chat turn is running for this task.'
-    if (!isAiProvider(provider)) return `Unknown provider: ${provider}`
-    if (!work) return 'Describe the task for the subagent.'
-    if (task.delegating) return 'A subagent is already running. Wait for it to finish.'
+    if (!tasks) return 'Describe each task for the subagents.'
+    const unknown = tasks.find((item) => !isAiProvider(item.provider))
+    if (unknown) return `Unknown provider: ${unknown.provider}. Use one of ${AI_PROVIDERS.join(', ')}.`
+    const loose = task.request.mode !== 'plan' && !canConfine() && tasks.find((item) => needsFarolSandbox(item.provider as AiProvider, openRouterAgent()))
+    if (loose) return `Farol can confine a ${loose.provider} subagent that writes only on macOS. Use Claude or Codex, or Plan mode.`
+    if (tasks.length > MAX_PARALLEL_SUBAGENTS) {
+      return `At most ${MAX_PARALLEL_SUBAGENTS} subagents run at the same time. Send the rest in a later call.`
+    }
+    if (task.delegating) return 'Subagents are already running. Wait for them to finish.'
     return undefined
   }
 
   /** Routes a subagent's output to its card and records what it wrote and said. */
-  private delegateSink(task: Task, delegateId: string, autoApproves: boolean) {
+  private delegateSink(task: Task, run: SubagentRun, autoApproves: boolean, shared: boolean): AgentSink {
     const taskId = task.request.id
-    const scan = task.activeScan
-    const run = { said: '', lastTurn: '', diagnostics: '' }
-    const sink: AgentSink = {
+    const delegateId = run.id
+    // A private copy's write targets are paths in the copy; the turn's own scan reads the checkout afterwards.
+    const scan = shared ? task.activeScan : undefined
+    return {
       text: (chunk) => {
         run.said = (run.said + chunk).slice(-SCAN_WINDOW)
         this.emit({ kind: 'output', taskId, chunk, delegateId })
@@ -1129,25 +1497,29 @@ export class AgentController {
         run.diagnostics = (run.diagnostics + chunk).slice(-SCAN_WINDOW)
       }
     }
-    return { sink, run }
   }
 
-  private delegatePrompt(task: Task, work: string, context?: string): string {
+  private delegatePrompt(task: Task, run: SubagentRun, isolated: boolean): string {
     const plan = task.request.mode === 'plan'
     const handoff = task.context.handoff?.trim()
+    const { context, task: work } = run.item
     return [
       `You are a subagent. Another coding agent, working in Farol, handed you the task below and is waiting for your result.`,
-      `Work only in ${task.request.cwd}. Nobody else edits these files while you run.`,
+      `Work only in ${run.cwd}. ${
+        isolated
+          ? `This is a private copy of the project; nothing outside it is yours to change. Farol applies your changes to the project when you finish, together with those of any other subagent working at the same time in a copy of its own, so change only what your task needs.`
+          : `Nobody else edits these files while you run.`
+      }`,
       plan
         ? `This is read-only: inspect and report, but do not change project files or modify external systems.`
         : `You may change files as the task needs.`,
       `Never run Git or GitHub commands, directly or through scripts, code, external tools, or other agents. Do not edit Git metadata. Ask the calling agent for Farol Git actions.`,
-      `Shell and code execution are disabled. Report any required command to the calling agent.`,
+      `Do not run tests, builds, installs or other commands to check your work: Farol validates after you finish. Report any command that must run to the calling agent.`,
       `You cannot ask the user anything. If something is unclear, make the most reasonable choice and say so, or stop and report what you need.`,
       `Do not run Farol pipelines and do not print Farol control lines (lines starting with FAROL_). The agent that called you decides on validation.`,
       `Finish with a short summary: what you did, what you found, and anything left open.`,
       handoff ? `\nWhere the chat stands (the calling agent's handoff note):\n${handoff}` : '',
-      context?.trim() ? `\nContext from the calling agent:\n${context.trim()}` : '',
+      context ? `\nContext from the calling agent:\n${context}` : '',
       `\nTask:\n${work}`
     ]
       .filter(Boolean)
@@ -1294,31 +1666,77 @@ export class AgentController {
     return dir ? previewRevert(dir, taskId, turn).catch((error) => ({ message: errorMessage(error) })) : Promise.resolve({ message: 'This chat has no checkout.' })
   }
 
+  /** True while a revert or undo runs in the repository that holds `cwd`, from whichever of its folders it was asked. */
+  private restoringIn(cwd: string): boolean {
+    const repository = repositoryOf(cwd)
+    return [...this.restoring].some((dir) => repositoryOf(dir) === repository)
+  }
+
+  /**
+   * What a revert and an undo need first: a checkout that is not being deleted, no agent working in
+   * it (any chat's, not only this one), and no other restore. Taking it keeps new work out until
+   * `restoring` is cleared.
+   */
+  private claimRestore(taskId: string, cwd: string | undefined, verb: string): { dir: string } | { refused: { ok: false; message: string } } {
+    const refuse = (message: string) => ({ refused: { ok: false as const, message } })
+    const dir = this.checkpointCwd(taskId, cwd)
+    if (!dir) return refuse('This chat has no checkout.')
+    if (checkoutLocked(dir)) return refuse(CHECKOUT_LOCKED)
+    // The restore rewrites the whole repository, so a chat in a sibling folder of it is in the way too.
+    const repository = repositoryOf(dir)
+    const working = [...this.tasks.values()].some((task) => task.running && repositoryOf(task.request.cwd) === repository)
+    if (working) return refuse(`Stop the agent, or wait for it to finish, before ${verb}.`)
+    if (this.restoringIn(dir)) return refuse('A revert is already running.')
+    this.restoring.add(dir)
+    return { dir }
+  }
+
+  /** A finished turn snapshots its files in the background. A restore waits for those, in any chat of the repository, so it is not recorded as the agent's change. */
+  private async settleTurnEnds(dir: string): Promise<void> {
+    const repository = repositoryOf(dir)
+    const ending = [...this.tasks.values()].filter((task) => task.turnEnded && repositoryOf(task.request.cwd) === repository)
+    await Promise.all(ending.map((task) => task.turnEnded))
+  }
+
   /**
    * Put the files back to before a turn. Files only: the agent's own memory
    * still holds the later turns, so its next turn is told what changed.
-   * Refused while it works, since it would write over the restored files.
+   * Refused while any agent works in the checkout, since it would write over the restored files.
    */
   async revertTurn(taskId: string, turn: number, cwd?: string): Promise<RevertOutcome> {
+    return this.runTurnRestore(taskId, turn, cwd, true)
+  }
+
+  /**
+   * Undo one turn: reverse exactly its file changes, keeping every later edit.
+   * Refused, with nothing changed, when later edits overlap or any agent works in the checkout.
+   * It waits behind Git actions in the same checkout, so none runs in the middle of it.
+   */
+  async undoTurn(taskId: string, turn: number, cwd?: string): Promise<RevertOutcome> {
+    return this.runTurnRestore(taskId, turn, cwd, false)
+  }
+
+  private async runTurnRestore(taskId: string, turn: number, cwd: string | undefined, restore: boolean): Promise<RevertOutcome> {
+    const claim = this.claimRestore(taskId, cwd, restore ? 'reverting' : 'undoing')
+    if ('refused' in claim) return claim.refused
+    const { dir } = claim
     const task = this.tasks.get(taskId)
-    const dir = this.checkpointCwd(taskId, cwd)
-    if (!dir) return { ok: false, message: 'This chat has no checkout.' }
-    if (task?.running) return { ok: false, message: 'Stop the agent, or wait for it to finish, before reverting.' }
-    if (this.reverting.has(taskId)) return { ok: false, message: 'A revert is already running.' }
-    this.reverting.add(taskId)
     try {
-      const outcome = await revertToTurn(dir, taskId, turn, task?.request.checkpointLimit)
+      const work = restore ? revertToTurn : undoTurn
+      await this.settleTurnEnds(dir)
+      const outcome = await alone(dir, () => trackWork(dir, work(dir, taskId, turn, task?.request.checkpointLimit)))
       if (outcome.ok) {
-        task?.notes.push(
-          `Note from Farol: the developer reverted the files to how they were before turn ${turn}. ${outcome.fileCount} file(s) changed back. Your memory of the later turns is still there, but their file changes are gone: read files again before you edit them.`
-        )
+        const note = restore
+          ? `the developer reverted the files to how they were before turn ${turn}. ${outcome.fileCount} file(s) changed back. Your memory of the later turns is still there, but their file changes are gone`
+          : `the developer undid the file changes of turn ${turn}. ${outcome.fileCount} file(s) changed back. Your memory of that turn is still there, but its file changes are gone`
+        task?.notes.push(`Note from Farol: ${note}: read files again before you edit them.`)
       }
-      this.emit({ kind: 'turns', taskId })
+      this.emit({ kind: 'turns', taskId, ...(outcome.ok ? { undone: { turn, ...(restore ? { later: true } : {}) } } : {}) })
       return outcome
     } catch (error) {
       return { ok: false, message: errorMessage(error) }
     } finally {
-      this.reverting.delete(taskId)
+      this.restoring.delete(dir)
     }
   }
 
@@ -1333,11 +1751,18 @@ export class AgentController {
     task.guidance.length = 0
     if (task.delegateRuns.size) {
       task.delegateRuns.clear()
-      void releaseTrees(task.request.cwd, taskId).catch(() => undefined)
+      void trackWork(task.request.cwd, releaseTrees(task.request.cwd, taskId)).catch(() => undefined)
     }
-    void releaseCheckpoints(task.request.cwd, taskId)
+    void trackWork(task.request.cwd, releaseCheckpoints(task.request.cwd, taskId))
     this.cancel(taskId)
     if (!task.running) this.tasks.delete(taskId)
+  }
+
+  /** Dispose every chat working inside `dir`. Resolves false when one has not let go within `timeoutMs`. */
+  disposeIn(dir: string, timeoutMs = 5000): Promise<boolean> {
+    const ids = [...this.tasks.values()].filter((t) => insideCheckout(dir, t.request.cwd)).map((t) => t.request.id)
+    ids.forEach((id) => this.dispose(id))
+    return waitUntil(() => !ids.some((id) => this.tasks.has(id)), timeoutMs)
   }
 
   /** Chats the main process still holds, whatever their state. */
@@ -1358,7 +1783,8 @@ export class AgentController {
   }
 
   private pipelineStatus(task: Task, activity: PipelineActivity): void {
-    this.emit({ kind: 'pipeline', taskId: task.request.id, ...activity })
+    const turn = task.turnNumber
+    this.emit({ kind: 'pipeline', taskId: task.request.id, ...activity, ...(turn === undefined ? {} : { turn }) })
   }
 
   /** Park the cycle until the user answers — no validation on this turn. */
@@ -1464,7 +1890,7 @@ export class AgentController {
         check()
       },
       tool: (event) => {
-        if (event.state === 'running' && isDelegateToolName(event.name)) task.delegateToolId = event.toolId
+        if (event.state === 'running' && isDelegateToolName(event.name)) task.delegateToolIds.push(event.toolId)
         const auto = task.runAutoApproves && needsApproval(event.name)
         this.emit({ kind: 'tool', taskId: task.request.id, ...event, ...(auto ? { auto } : {}) })
         scan.toolNames.push(event.name)
@@ -2201,6 +2627,7 @@ export class AgentController {
     const effective = clause ? `${prompt}\n\n${clause}` : prompt
     const sink = this.cycleSink(task, scan)
     task.activeScan = scan
+    task.delegateToolIds = []
     const epoch = task.askEpoch
     const before = task.turnBefore ?? (await this.turnCapture(task))?.tree
     task.turnBefore = undefined
@@ -2254,7 +2681,7 @@ export class AgentController {
     }
     task.running = false
     if (task.process?.pid) killPidTree(task.process.pid)
-    if (task.child?.pid) killPidTree(task.child.pid)
+    this.killSubagents(task)
     this.expireApprovals(task)
     this.status(
       task,
@@ -2279,31 +2706,49 @@ export class AgentController {
     }
   }
 
-  /** One user message: checkpoint the files before it runs and after it ends, around the attempts. */
+  /** One user message, with a setup failure ending the task as a failed run instead of escaping unhandled. */
   private async cycle(task: Task, first: Opening): Promise<void> {
+    try {
+      await this.runCycle(task, first)
+    } catch (error) {
+      this.handleCycleError(task, 0, error)
+    }
+  }
+
+  /** Checkpoint the files before the message runs and after it ends, around the attempts. */
+  private async runCycle(task: Task, first: Opening): Promise<void> {
     const request = task.request
     const cwd = (await realPath(request.cwd)) ?? path.resolve(request.cwd)
     const turn: TurnContext = Object.freeze({
       cwd,
       checkout: (await realPath(request.checkout)) ?? path.resolve(request.checkout),
       repository: (await repoRoot(cwd).catch(() => undefined)) ?? cwd,
-      mode: normalizeMode(request.mode)
+      mode: normalizeMode(request.mode),
+      head: await headIdentity(cwd)
     })
     task.turn = turn
     task.request = { ...request, cwd: turn.cwd, checkout: turn.checkout }
     task.turnFiles.clear()
     task.validatedTree = undefined
+    await task.turnEnded
     task.turnBranch = await this.gitActions?.branch(turn.cwd).catch(() => undefined)
     this.markSharedCheckout(task, turn)
     const before = await this.turnCapture(task)
     task.turnBefore = before?.tree
+    task.turnNumber = undefined
     const record = before ? startTurn(turn.cwd, task.request.id, before, turnPreview(first.text)) : undefined
-    void record?.started.then(() => this.emit({ kind: 'turns', taskId: task.request.id }))
+    void record?.started.then((number) => {
+      if (task.turn === turn) task.turnNumber = number
+      this.emit({ kind: 'turns', taskId: task.request.id })
+    })
     try {
       await this.runAttempts(task, first)
     } finally {
-      if (task.turn === turn) task.turnBefore = undefined
-      if (record) void this.endTurn(task, record, turn)
+      if (task.turn === turn) {
+        task.turnBefore = undefined
+        task.turnNumber = undefined
+      }
+      if (record) task.turnEnded = this.endTurn(task, record, turn).catch(() => undefined)
     }
   }
 
@@ -2312,8 +2757,12 @@ export class AgentController {
     const after = await this.turnCapture(task, turn)
     // A cleared chat has released its checkpoints; writing now would bring them back.
     if (task.disposeWhenIdle) return
-    await record.finish(after, task.request.checkpointLimit)
-    this.emit({ kind: 'turns', taskId: task.request.id })
+    const done = await record.finish(after, task.request.checkpointLimit)
+    this.emit({
+      kind: 'turns',
+      taskId: task.request.id,
+      ...(done ? { finished: { turn: done.turn, fileCount: done.fileCount } } : {})
+    })
   }
 
   private async runAttempts(task: Task, first: Opening): Promise<void> {
@@ -2391,6 +2840,9 @@ export class AgentController {
         ? `Do not run validation pipelines in Plan mode.`
         : `Never run the catalog's shell commands yourself (lint, typecheck, tests, build, git push, or any other step cmd listed below). Always select pipelines via ${PIPELINES_MARKER} and let Farol execute them — including after a repair turn.`,
       `Never call the Farol MCP pipeline tools (list_pipelines, run_pipeline) in this managed Chat session; select pipelines with ${PIPELINES_MARKER} and the harness runs them. Other MCP tools available to you may be used.`,
+      this.managed
+        ? `Subagents: hand work to subagents with the farol-chat tools. They run on Claude, or on Codex, Cursor, OpenCode, OMP, Antigravity or OpenRouter when a task names that provider. Use delegate for one task. When the user asks for several agents, call delegate_many one time, with one different and complete task for each (at most ${MAX_PARALLEL_SUBAGENTS}, each with the provider the user asked for); they run at the same time, and in Build mode each works in a private copy of the project that Farol merges when all have finished. A subagent on a provider other than Claude cannot run commands freely, so do not ask it to. Never call delegate again for a task that has finished.`
+        : '',
       `When you propose or complete a change, include a Mermaid diagram in a \`\`\`mermaid fenced block so Chat can render it. Prefer flowchart TD or sequenceDiagram with 4–12 well-defined steps — detailed but not crowded. In Plan mode, diagram the intended approach. After changing files in Build mode, diagram what changed and why. Keep node labels short; put extra detail in the surrounding prose. Skip a diagram for questions-only or status-only replies.`,
       plan
         ? `End every response with exactly one final line: ${QUESTIONS_MARKER} [...] when you need a decision, ${FINISHED_PLAN} when the plan is complete, or ${PIPELINES_MARKER} [] for an ordinary response.`
@@ -2444,9 +2896,11 @@ export class AgentController {
     return `Farol pipeline activity for this chat:\n${lines.join('\n')}`
   }
 
-  private setProcess(task: Task, child: boolean, proc: ChildProcess | null): void {
-    const prev = child ? task.child : task.process
-    if (child) task.child = proc
+  /** Record the process of the chat's own agent, or of the subagent `delegateId` names. */
+  private setProcess(task: Task, delegateId: string | undefined, proc: ChildProcess | null): void {
+    const subagent = delegateId ? task.subagents.get(delegateId) : undefined
+    const prev = subagent ? subagent.proc : task.process
+    if (subagent) subagent.proc = proc
     else task.process = proc
     if (proc?.pid) this.procs?.register(`${task.request.id}:${proc.pid}`, task.request.checkout, proc.pid)
     else if (prev?.pid) this.procs?.finish(`${task.request.id}:${prev.pid}`)
@@ -2465,18 +2919,33 @@ export class AgentController {
     const tools = managedToolsFor({ subagent: !!child, claudeAsks: askApproval && provider === 'claude' })
     // A server with no tools shows up as broken, so a run with nothing to offer gets none.
     const mcp = this.managed && tools.length ? this.managed.mcp(task.request.id, child?.delegateId, tools) : undefined
-    const spec = managedAiCommand(provider, prompt, model, {
+    const options = {
       mode: task.request.mode,
       ...(child ? {} : { effort: normalizeEffort(task.request.effort) }),
       tools: opts?.tools,
       resume: opts?.session?.resume,
       mcp,
       askApproval
-    })
-    const env = aiEnv(provider)
+    }
+    // Only a subagent may run on a provider other than Claude, and then under that CLI's own limits.
+    const spec = child
+      ? subagentCommand(provider, prompt, model, { ...options, via: openRouterAgent() })
+      : managedAiCommand(provider, prompt, model, options)
+    const env = aiEnv(provider, openRouterAgent())
+    applyOpencodeConfig(env, spec.opencodeConfig)
     // Claude's limit on one MCP call; a `delegate` waits as long as its subagent runs.
     if (mcp) env.MCP_TOOL_TIMEOUT = String(MANAGED_TOOL_TIMEOUT_SEC * 1000)
     return { spec, env }
+  }
+
+  /**
+   * Why a run must not start, or undefined. The chat's own agent runs on Claude only, and a subagent that
+   * writes never starts without the confinement its CLI needs: this holds whoever asks, as a last check.
+   */
+  private launchRefusal(task: Task, provider: AiProvider, subagent: { sandbox?: string } | undefined): string | undefined {
+    if (!subagent) return managedGitRefusal(provider)
+    const unconfined = task.request.mode !== 'plan' && needsFarolSandbox(provider, openRouterAgent()) && !subagent.sandbox
+    return unconfined ? `${provider} would run without Farol's confinement, so it was not started.` : undefined
   }
 
   private runAgent(
@@ -2486,20 +2955,19 @@ export class AgentController {
     opts?: {
       tools?: string[]
       session?: AgentSessionIo
-      /** Run a subagent with this provider/model instead of the task's own agent. */
-      child?: { provider: AiProvider; model?: string; delegateId: string }
+      /** Run a subagent with this provider/model, in `cwd` under the Seatbelt profile `sandbox`, instead of the task's own agent. */
+      child?: { provider: AiProvider; model?: string; delegateId: string; cwd: string; sandbox?: string }
     }
   ): Promise<number> {
     if (task.cancelled) return Promise.resolve(1)
-    const child = opts?.child
-    const provider = child?.provider ?? task.request.provider
-    const model = child ? child.model : task.request.model
-    const refusal = managedGitRefusal(provider)
+    const subagent = opts?.child
+    const provider = subagent?.provider ?? task.request.provider
+    const model = subagent ? subagent.model : task.request.model
+    const refusal = this.launchRefusal(task, provider, subagent)
     if (refusal) {
       sink.text(`${BLOCK_MARKER} ${refusal}\n`)
       return Promise.resolve(1)
     }
-    const isChild = !!child
     const { spec, env } = this.agentCommand(task, prompt, opts, { provider, model })
     const bin = resolveBinFrom(spec.bins)
     if (!bin) {
@@ -2522,7 +2990,7 @@ export class AgentController {
       const done = (exit: number): void => {
         if (settled) return
         settled = true
-        this.setProcess(task, isChild, null)
+        this.setProcess(task, subagent?.delegateId, null)
         let code = exit
         if (parser) {
           consume(parser.flush())
@@ -2535,8 +3003,9 @@ export class AgentController {
       }
       let child: ChildProcess
       try {
-        child = spawn(bin, spec.args, {
-          cwd: task.request.cwd,
+        const launch = subagent?.sandbox ? confined(bin, spec.args, subagent.sandbox) : { bin, args: spec.args }
+        child = spawn(launch.bin, launch.args, {
+          cwd: subagent?.cwd ?? task.request.cwd,
           env,
           windowsHide: true,
           // Its own process group, so Stop and Kill leftovers reach every child.
@@ -2548,7 +3017,7 @@ export class AgentController {
         done(127)
         return
       }
-      this.setProcess(task, isChild, child)
+      this.setProcess(task, subagent?.delegateId, child)
       child.stdout?.on('data', (chunk: Buffer) => {
         // JSON carries its own escaping, and plainText's per-line trimming
         // would eat a space that straddles two chunks. Parse the bytes as-is.

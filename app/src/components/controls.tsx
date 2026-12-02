@@ -25,24 +25,24 @@ import { CaretLeft, CheckIcon, ChevronDown, ChevronRight } from './icons'
  */
 
 /** Heights: `sm` for toolbar chrome, `md` for primary actions (DESIGN.md button-primary). */
-export type BtnSize = 'sm' | 'md'
+export type BtnSize = 'sm' | 'md' | 'settings'
 export type BtnVariant = 'primary' | 'secondary' | 'ghost' | 'danger'
 
-const HEIGHT: Record<BtnSize, number> = { sm: 24, md: 28 }
+const HEIGHT: Record<BtnSize, number> = { sm: 26, md: 32, settings: 32 }
 
 function variantStyle(v: BtnVariant, disabled?: boolean): React.CSSProperties {
   if (v === 'primary') {
     return {
       border: 'none',
-      background: disabled ? 'rgba(214, 242, 58, 0.28)' : C.accent,
+      background: disabled ? 'rgba(207, 184, 255, 0.28)' : C.accent,
       color: C.accentInk,
-      fontWeight: 600
+      fontWeight: 500
     }
   }
   if (v === 'secondary') {
     return {
-      border: '1px solid #3E3E3A',
-      background: 'rgba(255,255,255,0.05)',
+      border: `1px solid ${C.hair}`,
+      background: C.sidebar,
       color: C.textSoft
     }
   }
@@ -50,6 +50,16 @@ function variantStyle(v: BtnVariant, disabled?: boolean): React.CSSProperties {
     return { border: 'none', background: 'transparent', color: C.red }
   }
   return { border: 'none', background: 'transparent', color: C.textSoft }
+}
+
+function settingsButtonStyle(variant: BtnVariant): React.CSSProperties {
+  const textAction = variant === 'ghost' || variant === 'danger'
+  return {
+    padding: textAction ? 0 : '0 14px', borderRadius: 16,
+    ...(variant === 'primary' ? {} : { background: 'transparent' }),
+    color: variant === 'danger' ? C.red : variant === 'primary' ? C.accentInk : textAction ? C.textMuted : C.text,
+    lineHeight: '20px', fontWeight: textAction ? 400 : 500
+  }
 }
 
 export function Button({
@@ -72,8 +82,8 @@ export function Button({
       style={{
         height: HEIGHT[size],
         padding: size === 'sm' ? '0 11px' : '0 16px',
-        borderRadius: size === 'sm' ? 8 : 12,
-        fontSize: 12,
+        borderRadius: size === 'sm' ? 8 : 999,
+        fontSize: 13,
         cursor: rest.disabled ? 'default' : 'pointer',
         display: 'inline-flex',
         alignItems: 'center',
@@ -81,6 +91,7 @@ export function Button({
         gap: 6,
         whiteSpace: 'nowrap',
         ...variantStyle(variant, rest.disabled),
+        ...(size === 'settings' ? settingsButtonStyle(variant) : {}),
         ...style
       }}
     >
@@ -175,11 +186,20 @@ export function ConfirmButton({
  * a radio group should — the previous native <select> in the sidebar and the
  * div-based segments on the canvas disagreed about both looks and keyboard.
  */
+function settingsSegmentStyle(compact: boolean, on: boolean): React.CSSProperties {
+  return {
+    minWidth: compact ? 56 : 84, height: compact ? 24 : 28, padding: compact ? 0 : '0 12px', borderRadius: 8,
+    fontSize: compact ? 12 : 13, lineHeight: compact ? '16px' : '20px', fontWeight: 400, letterSpacing: 'normal',
+    background: on ? '#F0F0EC24' : 'transparent', color: on ? C.text : C.textMuted
+  }
+}
+
 export function SegmentedControl<T extends string>({
   options,
   value,
   onChange,
   tone = 'neutral',
+  size = 'default',
   label,
   style
 }: {
@@ -187,6 +207,7 @@ export function SegmentedControl<T extends string>({
   value: T
   onChange: (v: T) => void
   tone?: 'neutral' | 'ai'
+  size?: 'default' | 'settings' | 'settings-compact'
   label?: string
   style?: React.CSSProperties
 }) {
@@ -211,6 +232,7 @@ export function SegmentedControl<T extends string>({
         border: '1px solid #3E3E3A',
         borderRadius: 6,
         overflow: 'hidden',
+        ...(size !== 'default' ? { padding: 2, border: 'none', borderRadius: 10, background: C.hair, ...(size === 'settings-compact' ? { width: 'auto' } : {}) } : {}),
         ...style
       }}
     >
@@ -250,7 +272,8 @@ export function SegmentedControl<T extends string>({
               letterSpacing: '0.4px',
               cursor: 'pointer',
               background: on ? activeBg : 'transparent',
-              color: on ? activeFg : C.textMuted
+              color: on ? activeFg : C.textMuted,
+              ...(size !== 'default' ? settingsSegmentStyle(size === 'settings-compact', on) : {})
             }}
           >
             {o.label}
@@ -341,6 +364,7 @@ function MenuTrigger({
   label,
   disabled,
   style,
+  chevron,
   children
 }: {
   anchor: ReturnType<typeof useMenuAnchor>
@@ -348,6 +372,7 @@ function MenuTrigger({
   label?: string
   disabled?: boolean
   style?: React.CSSProperties
+  chevron?: React.ReactNode
   children: React.ReactNode
 }) {
   return (
@@ -380,7 +405,7 @@ function MenuTrigger({
       }}
     >
       <span style={{ minWidth: 0, ...ELLIPSIS }}>{children}</span>
-      <ChevronDown size={10} color={C.textMuted} style={{ flex: 'none' }} />
+      {chevron ?? <ChevronDown size={10} color={C.textMuted} style={{ flex: 'none' }} />}
     </button>
   )
 }
@@ -435,10 +460,10 @@ function MenuShell({
           flexDirection: 'column',
           overflow: 'hidden',
           background: C.panel,
-          border: `1px solid ${C.border}`,
           borderRadius: 8,
-          boxShadow: '0 12px 32px rgba(0,0,0,0.5)',
-          padding: 4
+          boxShadow: '0 8px 24px #00000059',
+          gap: 2,
+          padding: 6
         }}
       >
         {children}
@@ -507,7 +532,7 @@ function MenuItem({
       style={{ ...menuItem, color: selected ? C.text : C.textMuted }}
     >
       <span style={{ ...ELLIPSIS }}>{label}</span>
-      {selected && <CheckIcon size={12} />}
+      {selected && <CheckIcon size={14} color={C.accent} strokeWidth={1.25} />}
     </button>
   )
 }
@@ -581,9 +606,49 @@ function ModelList({
 }
 
 /**
+ * One scrollable list of every provider's models as "Provider · Model" rows,
+ * for the chat composer. The model rows themselves select a provider and its
+ * default state is shown in the trigger instead of a "Provider · Default" row.
+ */
+function FlatModelList({
+  providers,
+  current,
+  selectedModel,
+  query,
+  settings,
+  onPick
+}: {
+  providers: readonly AiProvider[]
+  current: AiProvider
+  selectedModel?: string
+  query: string
+  settings?: AppSettings
+  onPick: (provider: AiProvider, model: string | undefined) => void
+}) {
+  const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
+  const rows = providers.flatMap((p) => {
+    const listed = providerModels(p, p === current ? selectedModel : undefined, settings)
+    const selectedId = p === 'cursor' ? (selectedModel ?? 'auto') : selectedModel
+    const matches = (text: string) => terms.every((t) => `${AI_LABELS[p]} ${text}`.toLowerCase().includes(t))
+    return listed
+      .filter((m) => matches(`${m.label} ${m.id}`))
+      .map((m) => ({ key: `${p}:${m.id}`, label: `${AI_LABELS[p]} · ${m.label}`, selected: p === current && selectedId === m.id, model: m.id as string | undefined, provider: p }))
+  })
+  return (
+    <div style={{ flex: 1, minHeight: 0, overflowY: 'auto' }}>
+      {rows.length === 0 && <div style={{ padding: '8px 10px', fontSize: 12, color: C.faint }}>No matching models</div>}
+      {rows.map((row) => (
+        <MenuItem key={row.key} label={row.label} selected={row.selected} onPick={() => onPick(row.provider, row.model)} />
+      ))}
+    </div>
+  )
+}
+
+/**
  * Two-step picker: choose a provider, then one of its supported model ids.
  * `Default` leaves model selection to that provider; Cursor's default is Auto.
  * `locked` skips the provider page — Settings default-model rows stay on one CLI.
+ * `flat` lists every provider's models in one filterable list instead (chat composer).
  */
 export function CliModelMenu({
   provider,
@@ -591,6 +656,7 @@ export function CliModelMenu({
   pos,
   settings,
   locked,
+  flat,
   footer,
   onPick,
   onClose
@@ -600,6 +666,7 @@ export function CliModelMenu({
   pos: MenuPos
   settings?: AppSettings
   locked?: boolean
+  flat?: boolean
   footer?: React.ReactNode
   onPick: (provider: AiProvider, model: string | undefined) => void
   onClose: () => void
@@ -611,7 +678,16 @@ export function CliModelMenu({
   const providers = pickerProviders(settings?.openrouter)
 
   const listed =
-    page === 'cli' ? [] : providerModels(page, page === current ? selectedModel : undefined, settings)
+    page === 'cli' || flat ? [] : providerModels(page, page === current ? selectedModel : undefined, settings)
+
+  if (flat) {
+    return (
+      <MenuShell pos={pos} label="Agent" onClose={onClose} footer={footer}>
+        <MenuFilter value={query} onChange={setQuery} label="Filter models" />
+        <FlatModelList providers={providers} current={current} selectedModel={selectedModel} query={query} settings={settings} onPick={onPick} />
+      </MenuShell>
+    )
+  }
 
   return (
     <MenuShell pos={pos} label={page === 'cli' ? 'Provider' : `${AI_LABELS[page]} model`} onClose={onClose} footer={footer}>
@@ -680,7 +756,8 @@ export function CliModelDropdown({
   settings,
   locked,
   onChange,
-  label
+  label,
+  size = 'default'
 }: {
   provider: AiProvider
   model?: string
@@ -688,6 +765,7 @@ export function CliModelDropdown({
   locked?: boolean
   onChange: (provider: AiProvider, model: string | undefined) => void
   label?: string
+  size?: 'default' | 'settings'
 }) {
   const anchor = useMenuAnchor()
   const listed = providerModels(provider, model, settings)
@@ -697,7 +775,7 @@ export function CliModelDropdown({
 
   return (
     <>
-      <MenuTrigger anchor={anchor} label={label}>
+      <MenuTrigger anchor={anchor} label={label} style={size === 'settings' ? { height: 32, padding: '0 12px', border: 'none', borderRadius: 10, background: C.hair, fontSize: 13, lineHeight: '20px' } : undefined}>
         {trigger}
       </MenuTrigger>
       {anchor.pos && (
@@ -776,7 +854,8 @@ export function BranchDropdown({
   groups,
   disabled,
   onChange,
-  style
+  style,
+  chevron
 }: {
   id?: string
   value: string
@@ -784,11 +863,12 @@ export function BranchDropdown({
   disabled?: boolean
   onChange: (branch: string) => void
   style?: React.CSSProperties
+  chevron?: React.ReactNode
 }) {
   const anchor = useMenuAnchor()
   return (
     <>
-      <MenuTrigger anchor={anchor} id={id} disabled={disabled} style={style}>
+      <MenuTrigger anchor={anchor} id={id} disabled={disabled} style={style} chevron={chevron}>
         {value}
       </MenuTrigger>
       {anchor.pos && (
@@ -808,7 +888,7 @@ export function BranchDropdown({
 }
 
 /** On/off toggle; `label` is its accessible name. */
-export function Switch({ checked, onChange, label }: { checked: boolean; onChange: (v: boolean) => void; label: string }) {
+export function Switch({ checked, onChange, label, size = 'default' }: { checked: boolean; onChange: (v: boolean) => void; label: string; size?: 'default' | 'settings' }) {
   return (
     <button
       type="button"
@@ -819,24 +899,24 @@ export function Switch({ checked, onChange, label }: { checked: boolean; onChang
       onClick={() => onChange(!checked)}
       style={{
         width: 32,
-        height: 19,
+        height: size === 'settings' ? 18 : 19,
         padding: 2,
         border: 'none',
-        borderRadius: 10,
+        borderRadius: size === 'settings' ? 9 : 10,
         flex: 'none',
         cursor: 'pointer',
         transition: 'background .15s',
-        background: checked ? C.accent : C.border
+        background: checked ? C.accent : size === 'settings' ? '#F0F0EC24' : C.border
       }}
     >
       <div
         style={{
-          width: 15,
-          height: 15,
+          width: size === 'settings' ? 14 : 15,
+          height: size === 'settings' ? 14 : 15,
           borderRadius: '50%',
-          background: checked ? C.accentInk : C.textRow,
+          background: checked ? C.accentInk : size === 'settings' ? C.textMuted : C.textRow,
           transition: 'transform .15s',
-          transform: `translateX(${checked ? 13 : 0}px)`
+          transform: `translateX(${checked ? (size === 'settings' ? 14 : 13) : 0}px)`
         }}
       />
     </button>

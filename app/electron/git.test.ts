@@ -25,9 +25,10 @@ vi.mock('./exec-cli', async (importOriginal) => {
   return { execCli }
 })
 
-import { bringPrConflicts, checkout, commitAll, draftCommit, draftPullRequest, githubStatus, hooksInfo, mergeBaseConflicts, mergeForConflicts, parseCommitLog, parsePrDraftResponse, pull, push, sanitizeCommitMessage, sanitizePrDescription, sanitizePrTitle, status, syncManagedHooks } from './git'
+import { info, bringPrConflicts, checkout, commitAll, draftCommit, draftPullRequest, githubStatus, hooksInfo, mergeBaseConflicts, mergeForConflicts, parseCommitLog, parsePrDraftResponse, pull, push, removeWorktree, sanitizeCommitMessage, sanitizePrDescription, sanitizePrTitle, status, syncManagedHooks } from './git'
 import type { Pipeline } from '../shared/types'
 import { captureTree } from './delegate-snapshot'
+import { lockCheckout, unlockCheckout } from './checkout-lock'
 
 const dirs: string[] = []
 
@@ -312,13 +313,12 @@ describe('commitAll', () => {
     expect(fs.readFileSync(path.join(cwd, '*.txt'), 'utf8')).toBe('working copy\n')
   })
 
-  it('refuses an extra staged path and restores the saved index before any commit', async () => {
+  it('refuses an extra staged path and restores the selected files before any commit', async () => {
     const cwd = tmpRepo()
     for (const file of ['app.ts', 'user.ts']) fs.writeFileSync(path.join(cwd, file), 'one\n')
     git(cwd, ['add', '.'])
     git(cwd, ['commit', '-m', 'init'])
     for (const file of ['app.ts', 'user.ts']) fs.writeFileSync(path.join(cwd, file), 'two\n')
-    const saved = git(cwd, ['write-tree']).trim()
     const scope = { branch: git(cwd, ['branch', '--show-current']).trim(), tree: await captureTree(cwd) }
     execCli.mockImplementation(async (...args: Parameters<typeof realExec.run>) => {
       const result = await realExec.run(...args)
@@ -329,7 +329,8 @@ describe('commitAll', () => {
     const result = await commitAll(cwd, 'selected file', ['app.ts'], scope)
 
     expect(result).toMatchObject({ ok: false, error: 'The staged files include paths outside the commit selection.' })
-    expect(git(cwd, ['write-tree']).trim()).toBe(saved)
+    // The selected file is back as saved; staging another process added in the meantime stays.
+    expect(git(cwd, ['diff', '--cached', '--name-only']).trim()).toBe('user.ts')
     expect(execCli.mock.calls.some(([, , args]) => args[0] === 'commit')).toBe(false)
     expect(git(cwd, ['log', '-1', '--format=%s']).trim()).toBe('init')
   })
@@ -352,8 +353,23 @@ describe('commitAll', () => {
       const tree = await captureTree(cwd)
       const result = await commitAll(cwd, 'selected file', ['app.ts'], { ...scope, tree })
       expect(result.error).toContain('The staged files include paths outside the commit selection.')
-      expect(git(cwd, ['log', '-1', '--format=%s']).trim()).toBe('selected file')
+      // The out-of-scope commit is undone; the hook's staging stays for the user to inspect.
+      expect(git(cwd, ['log', '-1', '--format=%s']).trim()).toBe('init')
       expect(git(cwd, ['write-tree']).trim()).not.toBe(saved)
+      expect(git(cwd, ['diff', '--cached', '--name-only']).trim().split('\n')).toContain('user.ts')
+    })
+
+    it('undoes an out-of-scope commit on the branch it began on, even when a hook switched branches after it', async () => {
+      const { cwd, scope } = repoWithHook('git add user.ts')
+      const post = path.join(cwd, '.git', 'hooks', 'post-commit')
+      fs.writeFileSync(post, '#!/bin/sh\ngit branch -f other HEAD\ngit checkout -q other\n')
+      fs.chmodSync(post, 0o755)
+      const tree = await captureTree(cwd)
+      const result = await commitAll(cwd, 'selected file', ['app.ts'], { ...scope, tree })
+      expect(result.ok).toBe(false)
+      expect(git(cwd, ['rev-parse', '--abbrev-ref', 'HEAD']).trim()).toBe('other')
+      expect(git(cwd, ['log', '-1', '--format=%s', scope.branch]).trim()).toBe('init')
+      expect(git(cwd, ['log', '-1', '--format=%s', 'other']).trim()).toBe('selected file')
     })
 
     it('reports an agent commit whose selected file the hook rewrote', async () => {
@@ -362,7 +378,20 @@ describe('commitAll', () => {
       const result = await commitAll(cwd, 'selected file', ['app.ts'], { ...scope, tree })
       expect(result.ok).toBe(false)
       expect(result.error).toMatch(/app\.ts/)
-      expect(git(cwd, ['log', '-1', '--format=%s']).trim()).toBe('selected file')
+      expect(git(cwd, ['log', '-1', '--format=%s']).trim()).toBe('init')
+    })
+
+    it('keeps staging another process added while the commit ran', async () => {
+      const { cwd, scope } = repoWithHook('exit 1')
+      const tree = await captureTree(cwd)
+      execCli.mockImplementation(async (...args: Parameters<typeof realExec.run>) => {
+        const result = await realExec.run(...args)
+        if (args[2][0] === 'commit') git(cwd, ['add', 'user.ts'])
+        return result
+      })
+      const result = await commitAll(cwd, 'selected file', ['app.ts'], { ...scope, tree })
+      expect(result.ok).toBe(false)
+      expect(git(cwd, ['diff', '--cached', '--name-only']).trim()).toBe('user.ts')
     })
 
     it('does not move a branch or restore the index after another commit', async () => {
@@ -779,6 +808,63 @@ describe('syncManagedHooks', () => {
   })
 })
 
+describe('removeWorktree', () => {
+  function repoWithWorktree(): { cwd: string; worktree: string } {
+    const cwd = tmpRepo()
+    fs.writeFileSync(path.join(cwd, 'file.txt'), 'a\n')
+    git(cwd, ['add', 'file.txt'])
+    git(cwd, ['commit', '-m', 'init'])
+    const worktree = fs.mkdtempSync(path.join(os.tmpdir(), 'bf-git-wt-'))
+    fs.rmdirSync(worktree)
+    dirs.push(worktree)
+    git(cwd, ['worktree', 'add', '-b', 'feat', worktree])
+    return { cwd, worktree }
+  }
+
+  it('deletes a linked worktree folder and keeps its branch', async () => {
+    const { cwd, worktree } = repoWithWorktree()
+
+    expect(await removeWorktree(worktree)).toEqual({ ok: true, message: '' })
+
+    expect(fs.existsSync(worktree)).toBe(false)
+    expect(git(cwd, ['branch', '--list', 'feat'])).toContain('feat')
+  })
+
+  it('refuses the main checkout', async () => {
+    const { cwd } = repoWithWorktree()
+
+    const res = await removeWorktree(cwd, true)
+
+    expect(res.ok).toBe(false)
+    expect(fs.existsSync(cwd)).toBe(true)
+  })
+
+  it('reports uncommitted changes, then deletes them when forced', async () => {
+    const { worktree } = repoWithWorktree()
+    fs.writeFileSync(path.join(worktree, 'file.txt'), 'changed\n')
+
+    const refused = await removeWorktree(worktree)
+    expect(refused).toMatchObject({ ok: false, dirty: true })
+    expect(fs.existsSync(worktree)).toBe(true)
+
+    expect((await removeWorktree(worktree, true)).ok).toBe(true)
+    expect(fs.existsSync(worktree)).toBe(false)
+  })
+})
+
+describe('git while a checkout is being deleted', () => {
+  it('refuses git work in the locked folder', async () => {
+    const cwd = tmpRepo()
+    const key = lockCheckout(cwd)!
+    try {
+      expect(await info(cwd)).toMatchObject({ isRepo: false })
+    } finally {
+      unlockCheckout(key)
+    }
+    expect(await info(cwd)).toMatchObject({ isRepo: true })
+  })
+})
+
 describe('push blocked by a hook', () => {
   it('reports the pre-push hook and its output', async () => {
     const origin = tmpRepo()
@@ -803,6 +889,19 @@ describe('push blocked by a hook', () => {
     expect(res.ok).toBe(false)
     expect(res.hookRun?.hooks).toEqual(['pre-push'])
     expect(res.hookRun?.output).toContain('no pushing today')
+  })
+})
+
+describe('push remote names', () => {
+  it('never hands git a remote name that reads as an option', async () => {
+    const cwd = tmpRepo()
+    fs.writeFileSync(path.join(cwd, 'file.txt'), 'base\n')
+    git(cwd, ['add', 'file.txt'])
+    git(cwd, ['commit', '-m', 'init'])
+    git(cwd, ['config', 'remote.--bad.url', '/does/not/exist'])
+
+    await expect(push(cwd)).resolves.toEqual({ ok: false, message: 'The remote name is not valid.' })
+    expect(execCli.mock.calls.filter(([, , args]) => args[0] === 'push')).toHaveLength(0)
   })
 })
 
@@ -933,6 +1032,29 @@ describe('status and push without upstream', () => {
     })
     await expect(push(cwd)).resolves.toMatchObject({ ok: true })
     await expect(status(cwd)).resolves.toMatchObject({ upstream: true, ahead: 0 })
+  })
+
+  it('pushes only the tracked branch, whatever push.default and the other branches say', async () => {
+    const cwd = cloneRepo()
+    const origin = git(cwd, ['remote', 'get-url', 'origin']).trim()
+    git(origin, ['config', 'receive.denyCurrentBranch', 'ignore'])
+    git(cwd, ['config', 'push.default', 'matching'])
+    git(cwd, ['branch', 'other', 'main'])
+    git(cwd, ['push', 'origin', 'other'])
+    git(cwd, ['checkout', 'other'])
+    fs.writeFileSync(path.join(cwd, 'o.txt'), 'o\n')
+    git(cwd, ['add', 'o.txt'])
+    git(cwd, ['commit', '-m', 'on other'])
+    git(cwd, ['branch', '--set-upstream-to=origin/other', 'other'])
+    git(cwd, ['checkout', 'main'])
+    fs.writeFileSync(path.join(cwd, 'm.txt'), 'm\n')
+    git(cwd, ['add', 'm.txt'])
+    git(cwd, ['commit', '-m', 'on main'])
+    const otherBefore = git(origin, ['rev-parse', 'other']).trim()
+
+    await expect(push(cwd)).resolves.toMatchObject({ ok: true })
+    expect(git(origin, ['log', '-1', '--format=%s', 'main']).trim()).toBe('on main')
+    expect(git(origin, ['rev-parse', 'other']).trim()).toBe(otherBefore)
   })
 
   it('holds a branch switch until the push is done, so the push publishes the branch it began on', async () => {

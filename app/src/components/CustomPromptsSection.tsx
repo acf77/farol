@@ -8,7 +8,7 @@ import {
   type CustomPromptSet
 } from '@shared/custom-prompts'
 import { errorMessage } from '@shared/jev'
-import { C } from '../theme'
+import { C, ELLIPSIS } from '../theme'
 import { Button, Switch } from './controls'
 
 /** Past this, the block is a noticeable cost on every turn. */
@@ -25,30 +25,43 @@ interface Draft {
 }
 
 const field: React.CSSProperties = {
-  padding: '0 10px',
-  borderRadius: 7,
-  border: `1px solid ${C.border}`,
-  background: C.app,
+  width: '100%',
+  boxSizing: 'border-box',
+  padding: '8px 12px',
+  borderRadius: 10,
+  border: 'none',
+  background: C.hair,
   color: C.text,
-  fontSize: 12
+  fontSize: 13,
+  lineHeight: '20px'
 }
 
 const EYEBROW: React.CSSProperties = {
   fontSize: 11,
-  fontWeight: 600,
-  letterSpacing: '.06em',
+  fontWeight: 400,
+  lineHeight: '16px',
+  letterSpacing: '0.08em',
   textTransform: 'uppercase',
   color: C.faint
 }
 
-const card: React.CSSProperties = {
-  border: `1px solid ${C.hair}`,
-  borderRadius: 12,
-  background: C.sidebar,
-  minWidth: 0
+const ROW: React.CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: 24,
+  minHeight: 56
 }
 
-const ROW: React.CSSProperties = { display: 'flex', alignItems: 'center', gap: 12, padding: '12px 16px' }
+const textAction: React.CSSProperties = {
+  border: 'none',
+  background: 'transparent',
+  padding: 0,
+  fontFamily: 'inherit',
+  fontSize: 13,
+  lineHeight: '20px',
+  fontWeight: 400
+}
 
 function firstLine(body: string): string {
   return body.split('\n', 1)[0]
@@ -69,7 +82,7 @@ function PromptEditor({
 }) {
   return (
     <form
-      style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: '12px 16px' }}
+      style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: '12px 0' }}
       onSubmit={(e) => {
         e.preventDefault()
         onSave()
@@ -82,26 +95,44 @@ function PromptEditor({
         maxLength={MAX_PROMPT_NAME}
         value={draft.name}
         onChange={(e) => onChange({ ...draft, name: e.target.value })}
-        style={{ ...field, height: 30 }}
+        style={{ ...field, height: 32 }}
       />
       <textarea
         className="bf-input bf-focus"
         aria-label="Prompt text"
         placeholder="Instructions the agent should follow on every turn"
         maxLength={MAX_PROMPT_BODY}
-        rows={6}
+        rows={4}
         value={draft.body}
         onChange={(e) => onChange({ ...draft, body: e.target.value })}
-        style={{ ...field, padding: 10, resize: 'vertical', lineHeight: 1.45, fontFamily: 'inherit' }}
+        style={{ ...field, minHeight: 96, resize: 'vertical', fontFamily: 'inherit' }}
       />
-      <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-        <Button type="submit" variant="primary" disabled={busy || !draft.body.trim()}>
+      <div style={{ display: 'flex', gap: 16, alignItems: 'center' }}>
+        <Button
+          type="submit"
+          variant="primary"
+          disabled={busy || !draft.body.trim()}
+          style={{
+            height: 32,
+            borderRadius: 16,
+            padding: '0 14px',
+            fontSize: 13,
+            lineHeight: '20px',
+            fontWeight: 500,
+            color: C.accentInk
+          }}
+        >
           Save
         </Button>
-        <Button type="button" variant="ghost" onClick={onCancel}>
+        <button
+          type="button"
+          className="bf-focus bf-link-btn"
+          onClick={onCancel}
+          style={{ ...textAction, color: C.textMuted, cursor: 'pointer' }}
+        >
           Cancel
-        </Button>
-        <span style={{ marginLeft: 'auto', fontSize: 11, color: C.faint }}>
+        </button>
+        <span style={{ marginLeft: 'auto', fontSize: 11, lineHeight: '16px', color: C.faint }}>
           {draft.body.length} / {MAX_PROMPT_BODY}
         </span>
       </div>
@@ -127,44 +158,92 @@ function PromptRow({
   const [confirming, setConfirming] = useState(false)
   return (
     <div style={ROW}>
-      <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 3 }} title={prompt.body}>
-        <span style={{ fontSize: 13 }}>{prompt.name}</span>
+      <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }} title={prompt.body}>
+        <span style={{ fontSize: 13, lineHeight: '20px', color: C.text }}>{prompt.name}</span>
         <span
-          style={{ fontSize: 12, color: C.faint, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+          style={{
+            fontSize: 13,
+            lineHeight: '20px',
+            fontWeight: 300,
+            color: C.textMuted,
+            ...ELLIPSIS
+          }}
         >
           {firstLine(prompt.body)}
         </span>
       </div>
-      {confirming ? (
-        <>
-          <Button variant="danger" disabled={busy} onClick={onDelete}>
-            Delete
-          </Button>
-          <Button variant="ghost" onClick={() => setConfirming(false)}>
-            Keep
-          </Button>
-        </>
-      ) : (
-        <>
-          <Button variant="ghost" disabled={busy} onClick={onEdit}>
-            Edit
-          </Button>
-          <Button variant="ghost" disabled={busy} onClick={() => setConfirming(true)} aria-label={`Delete ${prompt.name}`}>
-            Delete
-          </Button>
-        </>
-      )}
-      <Switch label={prompt.name} checked={active} onChange={(on) => !busy && onToggle(on)} />
+      <div style={{ display: 'flex', alignItems: 'center', gap: 16, flex: 'none' }}>
+        {confirming ? (
+          <>
+            <button
+              type="button"
+              className="bf-focus bf-brighten"
+              disabled={busy}
+              onClick={onDelete}
+              style={{
+                ...textAction,
+                fontWeight: 500,
+                color: C.red,
+                cursor: busy ? 'default' : 'pointer',
+                opacity: busy ? 0.45 : 1
+              }}
+            >
+              Delete
+            </button>
+            <button
+              type="button"
+              className="bf-focus bf-link-btn"
+              onClick={() => setConfirming(false)}
+              style={{ ...textAction, color: C.textMuted, cursor: 'pointer' }}
+            >
+              Keep
+            </button>
+          </>
+        ) : (
+          <>
+            <button
+              type="button"
+              className="bf-focus bf-link-btn"
+              disabled={busy}
+              onClick={onEdit}
+              style={{
+                ...textAction,
+                color: C.textMuted,
+                cursor: busy ? 'default' : 'pointer',
+                opacity: busy ? 0.45 : 1
+              }}
+            >
+              Edit
+            </button>
+            <button
+              type="button"
+              className="bf-focus bf-brighten"
+              disabled={busy}
+              onClick={() => setConfirming(true)}
+              aria-label={`Delete ${prompt.name}`}
+              style={{
+                ...textAction,
+                color: C.red,
+                cursor: busy ? 'default' : 'pointer',
+                opacity: busy ? 0.45 : 1
+              }}
+            >
+              Remove
+            </button>
+          </>
+        )}
+        <Switch size="settings" label={prompt.name} checked={active} onChange={(on) => !busy && onToggle(on)} />
+      </div>
     </div>
   )
 }
 
-/** Card whose rows are separated by hairlines. */
+/** Flat rows separated by hairlines. */
 function Rows({ children }: { children: React.ReactNode[] }) {
   return (
-    <div style={card}>
+    <div style={{ minWidth: 0 }}>
       {children.map((child, i) => (
-        <div key={i} style={i ? { borderTop: `1px solid ${C.hair}` } : undefined}>
+        <div key={i} style={i < children.length - 1 ? { borderBottom: `1px solid ${C.hair}` } : undefined}>
           {child}
         </div>
       ))}
@@ -226,7 +305,7 @@ export function CustomPromptsSection({
   }
 
   if (!set) {
-    return <div style={{ fontSize: 12, color: error ? C.red : C.textMuted }}>{error ?? 'Loading…'}</div>
+    return <div style={{ fontSize: 13, lineHeight: '20px', color: error ? C.red : C.textMuted }}>{error ?? 'Loading…'}</div>
   }
 
   const activeIds = new Set(set.activeProjectIds)
@@ -310,24 +389,34 @@ export function CustomPromptsSection({
     }
     if (!rows.length) {
       rows.push(
-        <div key="empty" style={{ ...ROW, fontSize: 12, color: C.faint }}>
+        <div key="empty" style={{ ...ROW, fontSize: 13, lineHeight: '20px', fontWeight: 300, color: C.faint }}>
           {disabled ? 'Open a project to add its prompts.' : 'No prompts yet.'}
         </div>
       )
     }
+    const newDisabled = busy || disabled || !!draft
     return (
-      <section style={{ display: 'flex', flexDirection: 'column', gap: 10, minWidth: 0 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 24 }}>
+      <section style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
+        <div style={{ display: 'flex', alignItems: 'center', minHeight: 24, paddingBottom: 8 }}>
           <span style={EYEBROW}>{title}</span>
-          {hint && <span style={{ fontSize: 11, color: C.fainter }}>{hint}</span>}
+          <span style={{ fontSize: 11, lineHeight: '16px', color: C.faint, marginLeft: 6 }}>{list.length}</span>
+          {hint && <span style={{ fontSize: 11, lineHeight: '16px', color: C.fainter, marginLeft: 8 }}>{hint}</span>}
           <span style={{ flex: 1 }} />
-          <Button
-            variant="secondary"
-            disabled={busy || disabled || !!draft}
+          <button
+            type="button"
+            className="bf-focus bf-brighten"
+            disabled={newDisabled}
             onClick={() => setDraft({ scope, name: '', body: '' })}
+            style={{
+              ...textAction,
+              fontWeight: 500,
+              color: C.accent,
+              cursor: newDisabled ? 'default' : 'pointer',
+              opacity: newDisabled ? 0.45 : 1
+            }}
           >
             New prompt
-          </Button>
+          </button>
         </div>
         <Rows>{rows}</Rows>
       </section>
@@ -337,7 +426,7 @@ export function CustomPromptsSection({
   const over = block.length > ACTIVE_CHARS_WARNING
   return (
     <>
-      <div style={{ fontSize: 12, lineHeight: 1.55, color: C.faint, textWrap: 'pretty' }}>
+      <div style={{ fontSize: 13, lineHeight: '20px', fontWeight: 300, color: C.textMuted, textWrap: 'pretty' }}>
         Standing instructions added to every chat turn while switched on. Project prompts can be committed; whether
         they are on is saved only on this machine.
       </div>
@@ -348,14 +437,14 @@ export function CustomPromptsSection({
         set.project,
         set.projectRoot ? `${projectName ?? ''} · .farol/prompts.json`.replace(/^ · /, '') : undefined
       )}
-      <div style={{ fontSize: 12, color: over ? C.yellow : C.faint }}>
+      <div style={{ fontSize: 13, lineHeight: '20px', fontWeight: 300, color: over ? C.yellow : C.faint }}>
         {activeCount
           ? `${activeCount} on · ${block.length.toLocaleString()} characters sent with every turn${
               over ? ' — consider trimming' : ''
             }`
           : 'None on. Switched-on prompts are sent with every chat turn.'}
       </div>
-      {error && <div style={{ fontSize: 12, color: C.red }}>{error}</div>}
+      {error && <div style={{ fontSize: 13, lineHeight: '20px', color: C.red }}>{error}</div>}
     </>
   )
 }

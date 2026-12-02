@@ -4,7 +4,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { DelegateCard } from './cards'
-import type { AgentDelegateCard } from '../../types'
+import { Turn } from './Turn'
+import type { AgentDelegateCard, AgentMessage } from '../../types'
 
 afterEach(cleanup)
 
@@ -53,5 +54,43 @@ describe('DelegateCard undo', () => {
     render(<DelegateCard card={{ ...card, undoable: false, undone: 'undo' }} busy={false} onUndo={vi.fn()} />)
     expect(screen.getByText('Undone')).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull()
+  })
+
+  it('names the task a run is for', () => {
+    render(<DelegateCard card={{ ...card, title: 'Fix the footer' }} busy={false} />)
+    expect(screen.getByText('Fix the footer')).toBeTruthy()
+  })
+})
+
+describe('delegate batches', () => {
+  const run = (n: number): AgentMessage => ({
+    role: 'system',
+    text: '',
+    delegate: { ...card, delegateId: `t:d${n}`, batchId: 't:d1', title: `Task ${n}`, state: 'running', undoable: false }
+  })
+
+  it('shows the runs of one call together under one label', () => {
+    const messages = [run(1), run(2), run(3)]
+    render(
+      <>
+        {messages.map((m, i) => (
+          <Turn
+            key={i}
+            m={m}
+            i={i}
+            messages={messages}
+            isBusy
+            provider="claude"
+            onOpenPipeline={vi.fn()}
+            onNewChat={vi.fn()}
+            onAnswer={vi.fn()}
+            canExecutePlan={false}
+            onExecutePlan={vi.fn()}
+          />
+        ))}
+      </>
+    )
+    expect(screen.getAllByText('3 subagents at the same time')).toHaveLength(1)
+    for (const n of [1, 2, 3]) expect(screen.getByText(`Task ${n}`)).toBeTruthy()
   })
 })

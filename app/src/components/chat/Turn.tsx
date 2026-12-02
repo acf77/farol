@@ -12,12 +12,6 @@ import { ApprovalCard, AssistantFooter, DelegateCard, PipelineMsgCard, QuestionC
 const quiet = (x: AgentMessage): boolean =>
   x.role === 'assistant' && !x.pipeline && !x.plan && !stripControlMarkers(x.text).trim()
 
-function fmtClock(epoch: number): string {
-  const d = new Date(epoch)
-  const h = d.getHours() % 12 || 12
-  return `${h}:${String(d.getMinutes()).padStart(2, '0')} ${d.getHours() < 12 ? 'AM' : 'PM'}`
-}
-
 export function Turn({
   m,
   i,
@@ -26,6 +20,8 @@ export function Turn({
   provider,
   model,
   onOpenPipeline,
+  onViewDiff,
+  onUndoPipeline,
   onNewChat,
   onAnswer,
   canExecutePlan,
@@ -40,6 +36,9 @@ export function Turn({
   provider: AiProvider
   model?: string
   onOpenPipeline: (tabId: string) => void
+  onViewDiff?: (() => void) | undefined
+  /** Undo the file changes of a turn, from the card of a pipeline run that validated it. */
+  onUndoPipeline?: ((turn: number) => Promise<UndoResult>) | undefined
   onNewChat: () => void
   onAnswer: (requestId: string, answers: string[][] | null) => void
   canExecutePlan: boolean
@@ -49,15 +48,16 @@ export function Turn({
 }) {
   if (m.role === 'user') {
     return (
-      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 6 }}>
+      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 8 }}>
         <div
           style={{
-            maxWidth: 440,
-            padding: '10px 14px',
-            background: 'oklch(0.26 0.005 95)',
-            borderRadius: '14px 14px 4px 14px',
-            fontSize: 13.5,
-            lineHeight: 1.5,
+            maxWidth: 480,
+            padding: '12px 18px',
+            background: C.sidebar,
+            borderRadius: 14,
+            fontSize: 15,
+            lineHeight: '24px',
+            color: C.text,
             whiteSpace: 'pre-wrap',
             overflowWrap: 'anywhere',
             userSelect: 'text'
@@ -65,9 +65,6 @@ export function Turn({
         >
           {m.text}
         </div>
-        {m.at && (
-          <span style={{ fontSize: 11, color: C.fainter }}>{fmtClock(m.at)}</span>
-        )}
       </div>
     )
   }
@@ -78,16 +75,7 @@ export function Turn({
     return <ApprovalCard card={m.approval} {...(onApprove ? { onDecide: (d) => onApprove(requestId, d) } : {})} />
   }
   if (m.tool) return <ToolCard tool={m.tool} tight={!!messages[i - 1]?.tool} />
-  if (m.delegate) {
-    const { delegateId } = m.delegate
-    return (
-      <DelegateCard
-        card={m.delegate}
-        busy={isBusy}
-        {...(onUndoDelegate ? { onUndo: (restore: boolean) => onUndoDelegate(delegateId, restore) } : {})}
-      />
-    )
-  }
+  if (m.delegate) return <DelegateTurn card={m.delegate} i={i} messages={messages} busy={isBusy} onUndo={onUndoDelegate} />
 
   const pc = m.pipeline
   if (quiet(m)) return null
@@ -99,14 +87,15 @@ export function Turn({
   return (
     <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
       {pc ? (
-        <PipelineMsgCard pc={pc} text={m.text} onOpenPipeline={onOpenPipeline} />
+        <PipelineTurn pc={pc} text={m.text} busy={isBusy} onOpenPipeline={onOpenPipeline} onViewDiff={onViewDiff} onUndoPipeline={onUndoPipeline} />
       ) : m.role === 'assistant' ? (
         <MarkdownBody text={m.text} />
       ) : (
         <div
           style={{
-            fontSize: 13,
-            lineHeight: 1.6,
+            fontSize: 15,
+            lineHeight: '24px',
+            fontWeight: 300,
             color: C.textMuted,
             textWrap: 'pretty',
             whiteSpace: 'pre-wrap',
@@ -121,6 +110,64 @@ export function Turn({
       {canExecutePlan && <ExecutePlanButton onExecute={() => onExecutePlan(i)} />}
       {showFooter && <AssistantFooter text={m.text} provider={provider} model={model} onNewChat={onNewChat} />}
     </div>
+  )
+}
+
+/** A subagent's card. The runs of one `delegate_many` call sit together under one label. */
+function DelegateTurn({
+  card,
+  i,
+  messages,
+  busy,
+  onUndo
+}: {
+  card: NonNullable<AgentMessage['delegate']>
+  i: number
+  messages: AgentMessage[]
+  busy: boolean
+  onUndo?: ((delegateId: string, restore: boolean) => Promise<UndoResult>) | undefined
+}) {
+  const { delegateId, batchId } = card
+  const row = (
+    <DelegateCard card={card} busy={busy} {...(onUndo ? { onUndo: (restore: boolean) => onUndo(delegateId, restore) } : {})} />
+  )
+  if (batchId === undefined) return row
+  const first = messages[i - 1]?.delegate?.batchId !== batchId
+  const count = messages.filter((x) => x.delegate?.batchId === batchId).length
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: first ? 0 : -16 }}>
+      {first && <span style={{ fontSize: 12, color: C.faint }}>{count} subagents at the same time</span>}
+      {row}
+    </div>
+  )
+}
+
+/** A pipeline run's card; Undo is wired only when the card names the turn checkpoint to reverse. */
+function PipelineTurn({
+  pc,
+  text,
+  busy,
+  onOpenPipeline,
+  onViewDiff,
+  onUndoPipeline
+}: {
+  pc: NonNullable<AgentMessage['pipeline']>
+  text: string
+  busy: boolean
+  onOpenPipeline: (tabId: string) => void
+  onViewDiff?: (() => void) | undefined
+  onUndoPipeline?: ((turn: number) => Promise<UndoResult>) | undefined
+}) {
+  const turn = pc.turn
+  return (
+    <PipelineMsgCard
+      pc={pc}
+      text={text}
+      busy={busy}
+      onOpenPipeline={onOpenPipeline}
+      {...(onViewDiff ? { onViewDiff } : {})}
+      {...(onUndoPipeline && turn !== undefined ? { onUndo: () => onUndoPipeline(turn) } : {})}
+    />
   )
 }
 

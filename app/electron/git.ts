@@ -1,4 +1,5 @@
 import { execCli } from './exec-cli'
+import { CHECKOUT_LOCKED, checkoutLocked, trackWork } from './checkout-lock'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
@@ -52,12 +53,73 @@ import {
  * data for the UI, not something the user watches scroll by.
  */
 
+/** Run git. Refused while the checkout is being deleted. Tracked so a delete can wait for it. */
 function git(
   cwd: string,
   args: string[],
   timeout = 10_000
 ): Promise<{ code: number; out: string; err: string }> {
-  return execCli('git', cwd, args, timeout)
+  if (checkoutLocked(cwd)) return Promise.resolve({ code: 1, out: '', err: CHECKOUT_LOCKED })
+  return trackWork(cwd, execCli('git', cwd, args, timeout))
+}
+
+/** What git prints when a remote refuses the credentials it was given. */
+const AUTH_FAILURE =
+  /authentication failed|invalid (username|credentials)|could not read (username|password)|permission to .+ denied|returned error: 40[13]/i
+
+/** The remote a push or fetch uses when the caller names none: the upstream of the current branch. */
+async function upstreamRemote(cwd: string): Promise<string | undefined> {
+  const head = await git(cwd, ['symbolic-ref', '-q', 'HEAD'])
+  if (head.code !== 0) return undefined
+  const res = await git(cwd, ['for-each-ref', '--format=%(upstream:remotename)', head.out.trim()])
+  return res.out.trim() || undefined
+}
+
+/** The remote and full ref the current branch tracks, read from its config; undefined when either is missing. */
+async function upstreamTarget(cwd: string): Promise<{ remote: string; ref: string } | undefined> {
+  const head = await git(cwd, ['symbolic-ref', '-q', 'HEAD'])
+  const branch = head.out.trim().replace(/^refs\/heads\//, '')
+  if (head.code !== 0 || !branch) return undefined
+  const [remote, ref] = await Promise.all(
+    ['remote', 'merge'].map(async (key) => (await git(cwd, ['config', '--get', `branch.${branch}.${key}`])).out.trim())
+  )
+  return remote && !remote.startsWith('-') && ref.startsWith('refs/heads/') ? { remote, ref } : undefined
+}
+
+/** Only an https://github.com remote spends the one-use token grant; a hook can redeem a grant git never asked for. */
+async function isGithubHttps(cwd: string, remote: string, push: boolean): Promise<boolean> {
+  const res = await git(cwd, ['remote', 'get-url', ...(push ? ['--push'] : []), '--', remote])
+  return res.code === 0 && /^https:\/\/([^@/]*@)?github\.com\//i.test(res.out.trim())
+}
+
+/**
+ * Remote git with Farol's GitHub token, only for an https://github.com remote. On auth refuse (128) retry
+ * once with machine creds. A push keeps its hooks, run without the grant; a fetch runs with hooks off.
+ */
+async function gitRemote(
+  cwd: string,
+  args: string[],
+  timeout: number,
+  remote?: string
+): Promise<{ code: number; out: string; err: string }> {
+  const push = args[0] === 'push'
+  const named = remote ?? (await upstreamRemote(cwd))
+  const env = named && (await isGithubHttps(cwd, named, push)) ? await githubGitEnv() : undefined
+  if (!env) return git(cwd, push ? args : ['-c', `core.hooksPath=${os.devNull}`, ...args], timeout)
+  // A fetch runs no hook. A push runs its hooks through shims that drop the grant, which git may never spend.
+  const shield = push ? shieldHooks(await hooksInfo(cwd)) : undefined
+  const run = shield ? [...shield.args, ...args] : ['-c', `core.hooksPath=${os.devNull}`, ...args]
+  try {
+    // Tracked like `git()`: a delete must wait for a push or fetch that is still running here.
+    const res = checkoutLocked(cwd)
+      ? { code: 1, out: '', err: CHECKOUT_LOCKED }
+      : await trackWork(cwd, execCli('git', cwd, run, timeout, env))
+    if (res.code !== 128 || !AUTH_FAILURE.test(res.err)) return res
+    return git(cwd, push ? args : run, timeout)
+  } finally {
+    shield?.cleanup()
+    releaseCredential(env[CREDENTIAL_NONCE_ENV])
+  }
 }
 
 /** What git prints when a remote refuses the credentials it was given. */
@@ -419,6 +481,40 @@ export async function addWorktree(cwd: string, req: WorktreeRequest): Promise<Wo
     return { ok: false, message }
   }
   return { ok: true, path: destOrReuse.dest, branch: name, message: '' }
+}
+
+function realPath(p: string): string {
+  try {
+    return fs.realpathSync(p)
+  } catch {
+    return path.resolve(p)
+  }
+}
+
+/**
+ * Delete the linked worktree folder at `cwd`. The branch stays. The primary
+ * checkout is never removed. Without `force`, git refuses a folder with
+ * uncommitted changes and `dirty` is set so the UI can offer a forced delete.
+ */
+export async function removeWorktree(
+  cwd: string,
+  force = false
+): Promise<{ ok: boolean; message: string; dirty?: boolean }> {
+  const listed = await execCli('git', cwd, ['worktree', 'list', '--porcelain'], 10_000)
+  const trees = parseWorktreeList(listed.out)
+  const primary = trees[0]?.path
+  if (listed.code !== 0 || !primary) return { ok: false, message: 'Not a git worktree' }
+  const target = realPath(cwd)
+  if (realPath(primary) === target) {
+    return { ok: false, message: 'The main checkout cannot be deleted' }
+  }
+  const entry = trees.find((t) => realPath(t.path) === target)
+  if (!entry) return { ok: false, message: 'Not a linked worktree of this repository' }
+
+  const res = await execCli('git', primary, ['worktree', 'remove', ...(force ? ['--force'] : []), entry.path], 120_000)
+  if (res.code === 0) return { ok: true, message: '' }
+  const message = cliLastLine(res) || 'could not remove worktree'
+  return { ok: false, message, dirty: !force && /--force/.test(message) }
 }
 
 async function mergeTree(
@@ -805,6 +901,17 @@ async function restoreStagedFiles(
   return removed.length ? stageFiles(cwd, removed) : unstaged
 }
 
+/** Put `files` back to their state in the saved index tree; every other index entry stays as it is. */
+async function restoreSavedIndex(
+  cwd: string,
+  saved: string,
+  files: string[]
+): Promise<{ ok: boolean; message: string }> {
+  if (!files.length) return { ok: true, message: '' }
+  const res = await git(cwd, ['--literal-pathspecs', 'restore', '--staged', `--source=${saved}`, '--', ...files])
+  return { ok: res.code === 0, message: cliFirstLine(res) }
+}
+
 /** Keep only `files` that `requested` names, or all of them when nothing is requested. */
 function filterSelected(files: string[], requested?: string[]): string[] {
   if (!requested) return files
@@ -832,11 +939,13 @@ async function failedCommit(
   failure: string,
   fallback: string,
   hookRun?: GitHookRun,
-  saved?: string
+  saved?: string,
+  touched: string[] = []
 ): Promise<{ ok: false; error: string; hookRun?: GitHookRun }> {
-  // An agent commit saved the whole index before staging: put it back exactly, partial staging included.
+  // An agent commit saved the whole index before staging: put its files back exactly, partial staging
+  // included. Only the files Farol touched are restored, so staging another process added stays.
   const restored = saved
-    ? await git(cwd, ['read-tree', saved]).then((res) => ({ ok: res.code === 0, message: res.err.trim() }))
+    ? await restoreSavedIndex(cwd, saved, touched)
     : await restoreStagedFiles(cwd, added, removed)
   const message = failure || fallback
   return {
@@ -867,7 +976,12 @@ async function pushNow(
   const st = await status(cwd)
   const blocked = pushBlockReason(st)
   if (blocked) return { ok: false, message: blocked }
-  const args = !st.upstream && st.remote ? ['push', '-u', st.remote, 'HEAD'] : ['push']
+  // Always name the remote and ref: a bare `git push` follows push.default or remote.<name>.push and can publish other branches.
+  const target = st.upstream ? await upstreamTarget(cwd) : undefined
+  if (st.upstream && !target) return { ok: false, message: 'Could not read the upstream branch to push to.' }
+  // A remote name comes from repository config: one that looks like an option is never handed to git.
+  if (st.remote?.startsWith('-')) return { ok: false, message: 'The remote name is not valid.' }
+  const args = target ? ['push', '--', target.remote, `HEAD:${target.ref}`] : st.remote ? ['push', '-u', st.remote, 'HEAD'] : ['push']
   const res = await gitRemote(cwd, args, HOOK_RUN_TIMEOUT_MS, !st.upstream ? st.remote : undefined)
   const line = cliFirstLine(res)
   if (res.code === 0) return { ok: true, message: line || 'Pushed' }
@@ -1147,16 +1261,22 @@ async function commitChecked(cwd: string, text: string, scope: GitScope | undefi
   if (!scope) return commit(cwd, text)
   const done = await commit(cwd, text)
   if (!done.ok) return done
-  // HEAD can change independently as soon as commit returns. Do not move a ref or
-  // restore the index after a successful commit: either may now belong to another process.
+  // HEAD can change independently as soon as commit returns, so only a compare-and-swap may move it.
   const head = done.commitId ? (await git(cwd, ['rev-parse', '--verify', `${done.commitId}^{commit}`])).out.trim() : ''
+  // Move the exact ref the turn began on, never the symbolic HEAD: a hook may have switched branches since.
+  // A turn that began detached has no branch, so only a HEAD that is still detached may be moved.
+  const branchRef = scope.branch ? `refs/heads/${scope.branch}` : (await git(cwd, ['symbolic-ref', '-q', 'HEAD'])).code === 0 ? '' : 'HEAD'
   if (!head) return { ok: false, message: 'Could not identify the commit; inspect the repository.', committed: true }
   const listed = await git(cwd, ['diff-tree', '--root', '--no-commit-id', '--name-only', '--no-renames', '-r', '-z', head])
   const bad = listed.code === 0
     ? await scopeError(cwd, scope, selected, listed.out.split('\0').filter(Boolean), ['diff-tree', '-r'], [head])
     : 'Could not read the committed files.'
   if (!bad) return done
-  return { ok: false, message: `${bad} Inspect the commit before continuing.`, committed: true }
+  // Undo the commit only while HEAD is still it: the old-value check makes update-ref fail instead of
+  // moving a branch another process advanced. The index keeps what the hook staged.
+  const parent = (await git(cwd, ['rev-parse', '--verify', '-q', `${head}^`])).out.trim()
+  const undone = parent && branchRef && (await git(cwd, ['update-ref', '-m', 'farol: undo out-of-scope commit', branchRef, parent, head])).code === 0
+  return undone ? { ok: false, message: bad } : { ok: false, message: `${bad} Inspect the commit before continuing.`, committed: true }
 }
 
 /** The index as a tree, so a failed agent commit can put it back exactly, partial staging included. Undefined with no scope; null when git cannot write it. */
@@ -1228,11 +1348,11 @@ async function commitAllNow(
   const { added, removed } = indexChanges(st, selected)
 
   const stageFailure = await stageSelection(cwd, st, selected, removed, scope)
-  if (stageFailure) return failedCommit(cwd, added, removed, stageFailure.message, stageFailure.fallback, undefined, saved)
+  if (stageFailure) return failedCommit(cwd, added, removed, stageFailure.message, stageFailure.fallback, undefined, saved, [...selected, ...removed])
   const done = await commitChecked(cwd, text, scope, selected)
   if (!done.ok) {
     if ('committed' in done && done.committed) return { ok: false, error: done.message }
-    return failedCommit(cwd, added, removed, done.message, 'Commit failed', done.hookRun, saved)
+    return failedCommit(cwd, added, removed, done.message, 'Commit failed', done.hookRun, saved, [...selected, ...removed])
   }
   await keepStaged(cwd, saved, removed)
   return { ok: true, message: text }
@@ -1284,6 +1404,13 @@ export class HeadWatcher {
     } catch {
       /* not watchable (network FS, permissions) — the UI still refreshes on demand */
     }
+  }
+
+  unwatch(cwd: string): void {
+    clearTimeout(this.timers.get(cwd))
+    this.timers.delete(cwd)
+    this.watchers.get(cwd)?.close()
+    this.watchers.delete(cwd)
   }
 
   stop(): void {

@@ -13,18 +13,12 @@ vi.mock('./jev', () => ({
 vi.mock('./backoff', () => ({ backoffDelayMs: () => 0, backoffWait: () => Promise.resolve() }))
 
 import { AgentController, type AgentExecutor, type GitActions } from './agent-controller'
+import { makeTempGitRepo } from './agent-controller-test-helpers'
 
 let repo: string
 
 beforeEach(() => {
-  repo = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'farol-git-actions-')))
-  const git = (...args: string[]) => execFileSync('git', args, { cwd: repo })
-  git('init', '-q')
-  git('config', 'user.email', 't@example.com')
-  git('config', 'user.name', 'T')
-  fs.writeFileSync(path.join(repo, 'app.ts'), 'export const name = "Widget"\n')
-  git('add', '.')
-  git('commit', '-qm', 'init')
+  repo = makeTempGitRepo('farol-git-actions-', { 'app.ts': 'export const name = "Widget"\n' })
 })
 
 afterEach(() => fs.rmSync(repo, { recursive: true, force: true }))

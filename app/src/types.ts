@@ -34,6 +34,15 @@ export interface RunPane extends BasePane {
   term: TermState
 }
 
+/** One step of a pipeline run, shown as a row of the step table under the run card. */
+export interface AgentPipelineStep {
+  name: string
+  status: 'passed' | 'failed' | 'skipped' | 'running' | 'pending'
+  /** Extra result text after the status word, e.g. `exit 1`. */
+  detail?: string
+  durationMs?: number
+}
+
 /** A pipeline-run system message renders as a tool card instead of plain text. */
 export interface AgentPipelineCard {
   runId?: string
@@ -45,8 +54,16 @@ export interface AgentPipelineCard {
   durationMs?: number
   /** Tab id of the run this card reports on — jumped to via "Open in terminal". */
   tabId: string
+  /** Per-step results, when the run reported them. Absent on older cards and Git actions. */
+  steps?: AgentPipelineStep[]
   /** Set for a Git action the agent requested: it has no run tab, and `detail` is its result. */
   git?: { detail: string }
+  /** The chat's turn checkpoint the agent ran this in: what Undo reverses. Absent on older cards, runs started by hand and Git actions. */
+  turn?: number
+  /** Files that turn changed, known once it ends. */
+  filesChanged?: number
+  /** The turn's file changes were put back, from a card or the turn panel. */
+  undone?: boolean
 }
 
 /** Questions the agent asked; stays interactive until the user answers. */
@@ -79,9 +96,12 @@ export interface AgentApprovalCard {
   decision?: ApprovalDecision
 }
 
-/** A subagent run from the agent's `delegate` call, with what it is doing folded in. */
+/** A subagent run from the agent's `delegate` or `delegate_many` call, with what it is doing folded in. */
 export interface AgentDelegateCard {
   delegateId: string
+  /** Shared by the runs of one `delegate_many` call, which are shown together. */
+  batchId?: string
+  title?: string
   provider: AiProvider
   model?: string
   task: string
@@ -173,8 +193,11 @@ export interface RunState {
 /** Runs are tracked per pipeline, then per branch. */
 export type RunsByBranch = Record<string, Record<string, RunState>>
 
-/** The toolbar's layout presets. `split` is chat beside terminal — not a split within a terminal tab. */
-export type View = 'chat' | 'code' | 'terminal' | 'split'
+/**
+ * The toolbar's layout presets. `chat-browser` is chat beside the browser and `split` is
+ * chat beside terminal — not a split within a terminal tab.
+ */
+export type View = 'chat' | 'code' | 'terminal' | 'browser' | 'chat-browser' | 'split'
 
 /** One line in the pipelines rail's live log block. */
 export interface DetailLog {

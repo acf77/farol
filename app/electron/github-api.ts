@@ -34,6 +34,7 @@ export interface CheckRollup {
 /** A pull request as `gh pr view --json` prints it: GitHub's own GraphQL names and enums. */
 export interface PullRequestView {
   number: number
+  title?: string
   state?: string
   mergeable?: string
   baseRefName?: string
@@ -78,8 +79,28 @@ export async function repoRef(cwd: string): Promise<RepoRef> {
   const upstream = urls.get('upstream')
   const target = upstream === undefined ? origin : parseGitHubRemote(upstream)
   if (!origin || !target) throw new GitHubUnavailable('This repository has no github.com remote.')
-  const branch = head.code === 0 ? head.out.trim() : ''
-  return { owner: target.owner, repo: target.repo, headOwner: origin.owner, branch: branch === 'HEAD' ? '' : branch }
+  const local = head.code === 0 && head.out.trim() !== 'HEAD' ? head.out.trim() : ''
+  const published = await trackedBranch(cwd, local, urls)
+  return {
+    owner: target.owner,
+    repo: target.repo,
+    headOwner: published?.owner ?? origin.owner,
+    branch: published?.branch ?? local
+  }
+}
+
+/** Where a push of `local` goes: the owner of its tracked remote and the branch name there. */
+async function trackedBranch(
+  cwd: string,
+  local: string,
+  urls: Map<string, string>
+): Promise<{ owner: string; branch: string } | null> {
+  if (!local) return null
+  const read = async (key: string): Promise<string> =>
+    (await execCli('git', cwd, ['config', '--get', `branch.${local}.${key}`], GIT_TIMEOUT)).out.trim()
+  const [remote, ref] = await Promise.all([read('remote'), read('merge')])
+  const owner = ref.startsWith('refs/heads/') ? parseGitHubRemote(urls.get(remote) ?? '')?.owner : undefined
+  return owner ? { owner, branch: ref.slice('refs/heads/'.length) } : null
 }
 
 interface ApiBody {
@@ -146,7 +167,7 @@ export async function findPullRequestNumber(ref: RepoRef): Promise<number | unde
   return undefined
 }
 
-const VIEW_PULL_REQUEST = `query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$number){number state mergeable baseRefName url isDraft commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){nodes{__typename ... on CheckRun{name status conclusion detailsUrl isRequired(pullRequestNumber:$number)} ... on StatusContext{context state targetUrl isRequired(pullRequestNumber:$number)}}}}}}}}}}`
+const VIEW_PULL_REQUEST = `query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$number){number title state mergeable baseRefName url isDraft commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){nodes{__typename ... on CheckRun{name status conclusion detailsUrl isRequired(pullRequestNumber:$number)} ... on StatusContext{context state targetUrl isRequired(pullRequestNumber:$number)}}}}}}}}}}`
 
 type CheckNode = CheckRollup & { isRequired?: boolean }
 

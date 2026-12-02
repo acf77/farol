@@ -19,16 +19,16 @@ import {
 import { C, MONO, ELLIPSIS } from '../../theme'
 import { CLI_MODEL_MENU_WIDTH, CliModelMenu } from '../controls'
 import UsageBar from '../UsageBar'
-import { ProviderMark } from './ProviderMark'
 import TodoList from '../TodoList'
 import { PendingMessages } from './PendingMessages'
 import type { PendingMessage } from '../../types'
 import {
-  AttachmentIcon,
-  ChevronsUpDown,
   ClipIcon,
   SendIcon
 } from '../icons'
+
+/** Matches the limit the main process enforces when it saves a chat attachment. */
+const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024
 
 interface PendingAttachment {
   name: string
@@ -36,7 +36,7 @@ interface PendingAttachment {
   type: string
 }
 
-const RING_RADIUS = 6
+const RING_RADIUS = 5.5
 const RING_LENGTH = 2 * Math.PI * RING_RADIUS
 
 /** How full the agent's context is, as a ring. The reading is in the tooltip and the agent menu. */
@@ -51,17 +51,17 @@ function ContextRing({ usage }: { usage?: ContextUsage }) {
       role="status"
       aria-label={`Context ${contextShortLabel(usage)}`}
       title={`Context: ${contextLongLabel(usage)} at the agent's latest step${high ? ' — consider a fresh start' : ''}`}
-      style={{ flex: 'none', width: 28, height: 28, display: 'grid', placeItems: 'center' }}
+      style={{ flex: 'none', width: 16, height: 16, display: 'grid', placeItems: 'center' }}
     >
       <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden>
-        <circle cx="8" cy="8" r={RING_RADIUS} stroke="oklch(1 0 0 / 0.12)" strokeWidth="2" />
+        <circle cx="8" cy="8" r={RING_RADIUS} stroke="#F0F0EC26" strokeWidth="1.5" />
         {filled > 0 && (
           <circle
             cx="8"
             cy="8"
             r={RING_RADIUS}
             stroke={tone}
-            strokeWidth="2"
+            strokeWidth="1.5"
             strokeLinecap="round"
             strokeDasharray={`${filled} ${RING_LENGTH}`}
             transform="rotate(-90 8 8)"
@@ -77,34 +77,72 @@ function AgentMenuFooter({
   usage,
   provider,
   contextUsage,
-  onRefreshUsage
+  onRefreshUsage,
+  effort,
+  via,
+  onEffortChange
 }: {
   usage: ProviderUsage[]
   provider: AiProvider
   contextUsage?: ContextUsage
   onRefreshUsage: () => void
+  effort?: AgentEffort
+  via?: OpenRouterAgent
+  onEffortChange?: (effort: AgentEffort | undefined) => void
 }) {
+  const row: React.CSSProperties = {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+    minHeight: 36,
+    padding: '0 10px',
+    borderTop: `1px solid ${C.hair}`,
+    fontSize: 13,
+    lineHeight: '20px'
+  }
   return (
-    <div
-      style={{
-        flex: 'none',
-        margin: '4px -4px -4px',
-        padding: '10px 14px 12px',
-        borderTop: `1px solid ${C.hair}`,
-        display: 'flex',
-        flexDirection: 'column',
-        gap: 8
-      }}
-    >
-      <span style={{ fontSize: 11, fontWeight: 600, letterSpacing: '0.06em', color: C.faint }}>USAGE</span>
-      <UsageBar usage={usage} provider={provider} onRefresh={onRefreshUsage} />
-      {contextUsage && (
-        <span style={{ fontSize: 11, color: contextIsHigh(contextUsage) ? C.yellow : C.textMuted }}>
-          Context {contextShortLabel(contextUsage)} · {contextLongLabel(contextUsage)}
-        </span>
+    <div style={{ flex: 'none', margin: '4px -6px -6px', display: 'flex', flexDirection: 'column' }}>
+      {onEffortChange && effortSupported(provider, via) && (
+        <div style={row}>
+          <span style={{ color: C.textMuted }}>Effort</span>
+          <span style={{ display: 'flex', gap: 10 }}>
+            {AGENT_EFFORTS.map((value) => (
+              <button
+                key={value}
+                type="button"
+                className="bf-focus bf-chat-text-btn"
+                aria-pressed={effort === value}
+                onClick={() => onEffortChange(value)}
+                style={{ padding: 0, border: 'none', background: 'transparent', fontFamily: 'inherit', fontSize: 13, lineHeight: '20px', cursor: 'pointer', color: effort === value ? C.text : C.faint }}
+              >
+                {AGENT_EFFORT_LABELS[value]}
+              </button>
+            ))}
+          </span>
+        </div>
       )}
+      <div style={row}>
+        <span style={{ color: C.textMuted }}>Usage</span>
+        <span style={{ minWidth: 0, display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 4 }}>
+          <UsageBar usage={usage} provider={provider} onRefresh={onRefreshUsage} />
+          {contextUsage && (
+            <span style={{ fontFamily: MONO, fontSize: 11, lineHeight: '16px', color: contextIsHigh(contextUsage) ? C.yellow : C.faint }}>
+              {contextShortLabel(contextUsage)} context · {contextLongLabel(contextUsage)}
+            </span>
+          )}
+        </span>
+      </div>
     </div>
   )
+}
+
+/** The composer offers the Fresh start link only with a high reading and a handler. */
+export function showComposerFreshStartLink(
+  usage: ContextUsage | undefined,
+  onFreshStart?: () => void
+): boolean {
+  return !!onFreshStart && !!usage && contextIsHigh(usage)
 }
 
 function attachmentKind({ name, type }: PendingAttachment): string {
@@ -125,7 +163,7 @@ function AttachmentStrip({
   onRemove: (path: string) => void
 }) {
   return (
-    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
+    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
       {attachments.map((attachment) => {
         const kind = attachmentKind(attachment)
         return (
@@ -136,57 +174,52 @@ function AttachmentStrip({
               display: 'flex',
               alignItems: 'center',
               gap: 10,
-              width: 220,
+              height: 32,
               maxWidth: '100%',
               minWidth: 0,
               boxSizing: 'border-box',
-              padding: '10px',
+              padding: kind === 'Image' ? '0 8px 0 6px' : '0 8px 0 10px',
               borderRadius: 8,
-              border: `1px solid ${C.border}`,
-              background: C.app,
-              color: C.textMuted
+              background: '#F0F0EC0F'
             }}
           >
-            <AttachmentIcon kind={kind} size={24} />
-            <div style={{ flex: 1, minWidth: 0 }}>
-              <div
-                style={{
-                  ...ELLIPSIS,
-                  fontSize: 12,
-                  fontWeight: 600,
-                  color: C.textSoft
-                }}
-              >
-                {attachment.name}
-              </div>
-              <div style={{ fontSize: 11, marginTop: 3 }}>{kind}</div>
-            </div>
+            {kind === 'Image' ? (
+              <span aria-hidden style={{ width: 20, height: 20, flex: 'none', borderRadius: 4, background: '#F0F0EC26' }} />
+            ) : (
+              <span style={{ flex: 'none', fontFamily: MONO, fontSize: 11, lineHeight: '16px', color: C.faint }}>{kind.slice(0, 4).toUpperCase()}</span>
+            )}
+            <span style={{ ...ELLIPSIS, minWidth: 0, fontSize: 13, lineHeight: '20px', color: C.text }}>{attachment.name}</span>
             <button
               type="button"
-              className="bf-focus bf-composer-btn"
+              className="bf-focus bf-chat-text-btn"
               onClick={() => onRemove(attachment.path)}
               title={`Remove ${attachment.name}`}
               aria-label={`Remove ${attachment.name}`}
-              style={{
-                flex: 'none',
-                width: 26,
-                height: 26,
-                borderRadius: 6,
-                border: 'none',
-                background: 'transparent',
-                color: C.textMuted,
-                fontSize: 16,
-                lineHeight: 1,
-                cursor: 'pointer',
-                display: 'grid',
-                placeItems: 'center'
-              }}
+              style={{ flex: 'none', width: 14, height: 14, padding: 0, border: 'none', background: 'transparent', color: C.faint, cursor: 'pointer', display: 'grid', placeItems: 'center' }}
             >
-              ×
+              <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden>
+                <path d="M4 4l6 6M10 4l-6 6" fill="none" stroke="currentColor" strokeWidth="1.1" strokeLinecap="round" />
+              </svg>
             </button>
           </div>
         )
       })}
+    </div>
+  )
+}
+
+/** A failed attachment in words: what happened in text colour, why in muted light. */
+function AttachmentError({ message }: { message: string }) {
+  const [what, ...why] = message.split(' · ')
+  return (
+    <div role="alert" style={{ display: 'flex', alignItems: 'center', gap: 10, overflowWrap: 'anywhere' }}>
+      <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden style={{ flex: 'none' }}>
+        <path d="M4.5 4.5l7 7M11.5 4.5l-7 7" fill="none" stroke={C.red} strokeWidth="1.25" strokeLinecap="round" />
+      </svg>
+      <span style={{ flex: 1, minWidth: 0, fontSize: 13, lineHeight: '20px', color: C.text }}>
+        {what}
+        {why.length > 0 && <span style={{ fontWeight: 300, color: C.textMuted }}> · {why.join(' · ')}</span>}
+      </span>
     </div>
   )
 }
@@ -216,19 +249,22 @@ function ComposerPickerMenu({
         position: 'fixed',
         left: menuPos.left,
         bottom: menuPos.bottom,
-        width: menuPos.width,
+        width: Math.min(menuPos.width, label === 'Files' ? 360 : 280),
         zIndex: 70,
         maxHeight: 220,
         overflow: 'auto',
-        background: C.sidebar,
-        border: `1px solid ${C.border}`,
+        boxSizing: 'border-box',
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 2,
+        background: C.panel,
         borderRadius: 8,
-        boxShadow: '0 12px 32px rgba(0,0,0,0.5)',
-        padding: 4
+        boxShadow: '0 8px 24px #00000059',
+        padding: 6
       }}
     >
       {!items.length ? (
-        <div style={{ padding: '10px 12px', fontSize: 12, color: C.textMuted }}>{empty}</div>
+        <div style={{ padding: '6px 10px', fontSize: 13, lineHeight: '20px', color: C.textMuted }}>{empty}</div>
       ) : (
         items.map((item, i) => (
           <button
@@ -236,19 +272,25 @@ function ComposerPickerMenu({
             type="button"
             role="option"
             aria-selected={i === index}
-            className="bf-focus bf-menu-item"
+            className="bf-focus"
             onMouseEnter={() => onHover(i)}
             onClick={() => onPick(i)}
             style={{
-              display: 'block',
+              display: 'flex',
+              alignItems: 'center',
+              flex: 'none',
+              height: 32,
               width: '100%',
+              padding: '0 10px',
               textAlign: 'left',
               border: 'none',
-              background: i === index ? C.panel : 'transparent',
-              color: C.textSoft,
-              fontFamily: MONO,
-              fontSize: 12,
-              cursor: 'pointer'
+              borderRadius: 6,
+              background: i === index ? C.hair : 'transparent',
+              color: i === index ? C.text : C.textMuted,
+              fontFamily: label === 'Files' ? MONO : 'inherit',
+              fontSize: label === 'Files' ? 12 : 13,
+              cursor: 'pointer',
+              ...ELLIPSIS
             }}
           >
             {item.label}
@@ -389,16 +431,17 @@ async function saveAttachments(
       failed.push(file.name)
     }
   }
-  return { attachments, error: failed.length ? `Could not attach: ${failed.join(', ')}.` : null }
+  const tooBig = Array.from(files).some((file) => failed.includes(file.name) && file.size > MAX_ATTACHMENT_BYTES)
+  const reason = tooBig ? ` · files over ${MAX_ATTACHMENT_BYTES / 1024 / 1024} MB aren't supported` : ''
+  return { attachments, error: failed.length ? `Couldn't attach ${failed.join(', ')}${reason}` : null }
 }
 
 function composerSurfaceStyle(dragOver: boolean): React.CSSProperties {
   return {
-    background: dragOver ? C.panel : 'oklch(0.21 0.005 95)',
-    border: dragOver ? `1px solid ${C.accent}` : '1px solid oklch(1 0 0 / 0.08)',
-    borderRadius: 14,
-    position: 'relative',
-    boxShadow: dragOver ? '0 0 0 1px rgba(214, 242, 58,.2)' : 'none'
+    background: C.sidebar,
+    boxShadow: dragOver ? `inset 0 0 0 1px ${C.accent}` : 'none',
+    borderRadius: 12,
+    position: 'relative'
   }
 }
 
@@ -449,6 +492,19 @@ function handleComposerKeyDown(
   }
 }
 
+/** Text this long goes in as a file chip, like a dropped image, instead of flooding the box. */
+const BIG_PASTE_CHARS = 2000
+const BIG_PASTE_LINES = 30
+
+function isBigPaste(text: string): boolean {
+  return text.length > BIG_PASTE_CHARS || text.split('\n').length > BIG_PASTE_LINES
+}
+
+function pastedTextFile(text: string): File {
+  const lines = text.split('\n').length
+  return new File([text], `pasted-text-${lines}-lines.txt`, { type: 'text/plain' })
+}
+
 function buildMessage(body: string, paths: string[]): string {
   const clean = body.trim()
   if (!paths.length) return clean
@@ -465,12 +521,13 @@ const COMPOSER_TEXTAREA_STYLE: React.CSSProperties = {
   background: 'transparent',
   color: C.text,
   fontFamily: 'inherit',
-  fontSize: 13.5,
-  lineHeight: 1.5,
-  minHeight: 54,
+  fontSize: 15,
+  lineHeight: '24px',
+  fontWeight: 300,
+  minHeight: 42,
   maxHeight: 200,
   overflowY: 'auto',
-  padding: '14px 16px 6px',
+  padding: '18px 14px 0 20px',
   display: 'block',
   boxSizing: 'border-box',
   userSelect: 'text',
@@ -490,20 +547,20 @@ export function ChatModeSwitch({
   const option = (value: AgentMode, label: string, title: string) => (
     <button
       type="button"
-      className="bf-focus"
+      className="bf-focus bf-chat-text-btn"
       disabled={locked}
       onClick={() => onChange(value)}
       title={title}
       aria-pressed={mode === value}
       style={{
         border: 'none',
-        borderRadius: 5,
-        padding: '4px 10px',
-        background: mode === value ? 'oklch(0.31 0.006 95)' : 'transparent',
+        padding: 0,
+        background: 'transparent',
         color: mode === value ? C.text : C.faint,
         fontFamily: 'inherit',
-        fontSize: 12,
-        fontWeight: 500,
+        fontSize: 13,
+        lineHeight: '20px',
+        fontWeight: mode === value ? 500 : 400,
         cursor: locked ? 'default' : 'pointer'
       }}
     >
@@ -511,9 +568,9 @@ export function ChatModeSwitch({
     </button>
   )
   return (
-    <div role="group" aria-label="Chat mode" style={{ display: 'flex', padding: 2, borderRadius: 7, background: C.app }}>
-      {option('plan', 'Plan', 'Plan without making changes')}
+    <div role="group" aria-label="Chat mode" style={{ display: 'flex', gap: 14 }}>
       {option('build', 'Build', 'Build with file changes')}
+      {option('plan', 'Plan', 'Plan without making changes')}
     </div>
   )
 }
@@ -545,7 +602,7 @@ export function AutoApproveChip({
   return (
     <button
       type="button"
-      className="bf-focus bf-composer-btn"
+      className="bf-focus bf-chat-text-btn"
       disabled={!canAsk}
       aria-pressed={active}
       title={title}
@@ -553,23 +610,18 @@ export function AutoApproveChip({
       aria-label={active ? 'Auto-approve' : 'Ask first'}
       style={{
         flex: 'none',
-        width: 28,
-        height: 28,
-        display: 'grid',
-        placeItems: 'center',
-        border: 'none',
-        borderRadius: 7,
         padding: 0,
-        background: active ? 'oklch(0.75 0.12 75 / 0.14)' : 'transparent',
-        color: active ? 'oklch(0.85 0.1 80)' : C.faint,
+        border: 'none',
+        background: 'transparent',
+        color: active ? C.yellow : C.textMuted,
+        fontFamily: 'inherit',
+        fontSize: 13,
+        lineHeight: '20px',
         cursor: canAsk ? 'pointer' : 'default',
         opacity: canAsk ? 1 : 0.7
       }}
     >
-      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-        <path d="M8 1.8 13 3.6v4.1c0 3-2 5.2-5 6.5-3-1.3-5-3.5-5-6.5V3.6L8 1.8Z" />
-        {active ? <path d="M8 5.3v3.1M8 10.6v.1" /> : <path d="M5.8 8l1.6 1.6L10.4 6.6" />}
-      </svg>
+      {active ? 'Auto-approve' : 'Ask first'}
     </button>
   )
 }
@@ -596,24 +648,13 @@ export function EffortChip({
   return (
     <button
       type="button"
-      className="bf-focus bf-composer-btn"
+      className="bf-focus bf-chat-text-btn"
       onClick={() => onChange(next)}
       title={`Thinking effort: ${effort ? AGENT_EFFORT_LABELS[effort] : 'CLI default'}. Click for ${next ? AGENT_EFFORT_LABELS[next] : 'the CLI default'} (from the next message).`}
       aria-label={`Effort: ${effort ? AGENT_EFFORT_LABELS[effort] : 'default'}`}
-      style={{
-        flex: 'none',
-        height: 28,
-        padding: '0 8px',
-        border: 'none',
-        borderRadius: 7,
-        background: effort ? C.panel : 'transparent',
-        color: effort ? C.textRow : C.faint,
-        fontFamily: 'inherit',
-        fontSize: 12,
-        cursor: 'pointer'
-      }}
+      style={{ flex: 'none', padding: 0, border: 'none', background: 'transparent', color: C.faint, fontFamily: 'inherit', fontSize: 13, lineHeight: '20px', cursor: 'pointer' }}
     >
-      {label}
+      · {label}
     </button>
   )
 }
@@ -627,6 +668,7 @@ function ComposerToolbar({
   isBusy,
   modeLocked,
   canSend,
+  buildOff,
   autoApprove,
   onAutoApproveChange,
   openRouterVia,
@@ -634,6 +676,7 @@ function ComposerToolbar({
   onEffortChange,
   onOpenAgentMenu,
   onModeChange,
+  onFreshStart,
   onAttach,
   onCancel,
   onSend
@@ -646,6 +689,8 @@ function ComposerToolbar({
   isBusy: boolean
   modeLocked: boolean
   canSend: boolean
+  /** Build has no pipeline to run, so its controls dim. */
+  buildOff: boolean
   autoApprove: boolean
   onAutoApproveChange: (on: boolean) => void
   openRouterVia: OpenRouterAgent
@@ -653,67 +698,67 @@ function ComposerToolbar({
   onEffortChange?: (effort: AgentEffort | undefined) => void
   onOpenAgentMenu: () => void
   onModeChange: (mode: AgentMode) => void
+  /** Offered beside the context warning; off while the agent works. */
+  onFreshStart?: () => void
   onAttach: () => void
   onCancel: () => void
   onSend: () => void
 }) {
-  const quiet: React.CSSProperties = {
-    display: 'grid',
-    placeItems: 'center',
-    width: 28,
-    height: 28,
-    border: 'none',
-    borderRadius: 7,
-    background: 'transparent',
-    color: C.faint,
-    cursor: 'pointer',
-    padding: 0
-  }
+  const freshStartLink = showComposerFreshStartLink(contextUsage, onFreshStart)
   return (
-    <div style={{ display: 'flex', alignItems: 'center', gap: 4, minHeight: 46, padding: '0 10px 0 12px' }}>
-      <ChatModeSwitch mode={mode} locked={modeLocked} onChange={onModeChange} />
-      <AutoApproveChip on={autoApprove} provider={provider} mode={mode} onChange={onAutoApproveChange} />
-      <button
-        type="button"
-        className="bf-focus bf-composer-btn"
-        onClick={onAttach}
-        title="Attach files"
-        aria-label="Attach files"
-        style={quiet}
-      >
-        <ClipIcon size={13} />
-      </button>
-      <span style={{ flex: '1 1 0', minWidth: 0 }} />
-      <ContextRing usage={contextUsage} />
-      <EffortChip effort={effort} provider={provider} via={openRouterVia} onChange={onEffortChange} />
-      <button
-        ref={agentBtnRef}
-        type="button"
-        className="bf-focus bf-composer-btn"
-        onClick={onOpenAgentMenu}
-        title={`Agent: ${aiSelectionLabel(provider, model)}`}
-        style={{
-          flex: '0 1 auto',
-          minWidth: 0,
-          display: 'flex',
-          alignItems: 'center',
-          gap: 7,
-          height: 28,
-          border: 'none',
-          borderRadius: 7,
-          background: 'transparent',
-          color: C.textRow,
-          fontFamily: 'inherit',
-          fontSize: 12,
-          cursor: 'pointer',
-          padding: '0 8px 0 9px'
-        }}
-      >
-        <ProviderMark provider={provider} size={14} />
-        <span style={{ minWidth: 0, ...ELLIPSIS }}>{aiModelLabel(provider, model) ?? 'Default'}</span>
-        <ChevronsUpDown size={9} color={C.faint} style={{ flex: 'none' }} />
-      </button>
-      <SendButton isBusy={isBusy} canSend={canSend} onCancel={onCancel} onSend={onSend} />
+    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 14, boxSizing: 'border-box', padding: '20px 14px 12px 20px' }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 20, minHeight: 32, opacity: buildOff ? 0.45 : 1 }}>
+        <ChatModeSwitch mode={mode} locked={modeLocked} onChange={onModeChange} />
+        {mode !== 'plan' && <span aria-hidden style={{ width: 1, height: 12, flex: 'none', background: C.hair }} />}
+        <AutoApproveChip on={autoApprove} provider={provider} mode={mode} onChange={onAutoApproveChange} />
+        <button
+          type="button"
+          className="bf-focus bf-chat-text-btn"
+          onClick={onAttach}
+          title="Attach files"
+          aria-label="Attach files"
+          style={{ width: 20, height: 20, flex: 'none', display: 'grid', placeItems: 'center', border: 'none', background: 'transparent', color: C.textMuted, cursor: 'pointer', padding: 0 }}
+        >
+          <ClipIcon size={16} strokeWidth={1.1} />
+        </button>
+      </div>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 14, minWidth: 0 }}>
+        <ContextRing usage={contextUsage} />
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+          {contextUsage && contextIsHigh(contextUsage) && (
+            <span style={{ flex: 'none', marginRight: 8, fontSize: 13, lineHeight: '20px', color: C.yellow, whiteSpace: 'nowrap' }}>
+              {contextShortLabel(contextUsage)} context
+              {freshStartLink && (
+                <>
+                  {' '}
+                  <button
+                    type="button"
+                    className="bf-focus bf-chat-text-btn"
+                    onClick={onFreshStart}
+                    disabled={isBusy || modeLocked}
+                    title={isBusy || modeLocked ? 'Available when the agent finishes' : 'Write a handoff note and start a new session'}
+                    style={{ padding: 0, border: 'none', background: 'transparent', color: C.faint, fontFamily: 'inherit', fontSize: 13, lineHeight: '20px', cursor: isBusy || modeLocked ? 'default' : 'pointer' }}
+                  >
+                    · Fresh start
+                  </button>
+                </>
+              )}
+            </span>
+          )}
+          <button
+            ref={agentBtnRef}
+            type="button"
+            className="bf-focus bf-chat-text-btn"
+            onClick={onOpenAgentMenu}
+            title={`Agent: ${aiSelectionLabel(provider, model)}`}
+            style={{ minWidth: 0, padding: 0, border: 'none', background: 'transparent', color: C.textMuted, fontFamily: 'inherit', fontSize: 13, lineHeight: '20px', cursor: 'pointer' }}
+          >
+            <span style={{ display: 'block', ...ELLIPSIS }}>{aiModelLabel(provider, model) ?? 'Default'}</span>
+          </button>
+          <EffortChip effort={effort} provider={provider} via={openRouterVia} onChange={onEffortChange} />
+        </div>
+        <SendButton isBusy={isBusy} canSend={canSend} onCancel={onCancel} onSend={onSend} />
+      </div>
     </div>
   )
 }
@@ -730,11 +775,10 @@ function SendButton({
   onSend: () => void
 }) {
   const round: React.CSSProperties = {
-    width: 30,
-    height: 30,
+    width: 32,
+    height: 32,
     flex: 'none',
-    marginLeft: 2,
-    borderRadius: '50%',
+    borderRadius: 16,
     border: 'none',
     display: 'grid',
     placeItems: 'center'
@@ -750,7 +794,7 @@ function SendButton({
           aria-label="Queue message"
           style={{ ...round, background: C.accent, color: C.accentInk, cursor: 'pointer' }}
         >
-          <SendIcon size={13} />
+          <SendIcon size={16} strokeWidth={1.5} />
         </button>
       )}
       <button
@@ -762,15 +806,15 @@ function SendButton({
         aria-label={isBusy ? 'Stop the agent' : 'Send message'}
         style={{
           ...round,
-          background: isBusy ? 'oklch(0.31 0.006 95)' : canSend ? C.accent : C.panel,
-          color: !isBusy && canSend ? C.accentInk : C.textMuted,
+          background: isBusy ? '#F0F0EC1F' : canSend ? C.accent : C.hair,
+          color: !isBusy && canSend ? C.accentInk : C.faint,
           cursor: isBusy || canSend ? 'pointer' : 'default'
         }}
       >
         {isBusy ? (
-          <span style={{ width: 9, height: 9, borderRadius: 2, background: C.text }} />
+          <span style={{ width: 10, height: 10, borderRadius: 2, background: C.text }} />
         ) : (
-          <SendIcon size={13} />
+          <SendIcon size={16} strokeWidth={1.5} />
         )}
       </button>
     </>
@@ -798,6 +842,7 @@ export function ComposerBox({
   onRemovePending,
   onProviderChange,
   onModeChange,
+  onFreshStart,
   effort,
   onEffortChange,
   autoApprove,
@@ -829,6 +874,8 @@ export function ComposerBox({
   onRemovePending?: (id: string) => void
   onProviderChange: (provider: AiProvider, model?: string) => void
   onModeChange: (mode: AgentMode) => void
+  /** Shows a "Fresh start" link beside the high-context warning. */
+  onFreshStart?: () => void
   effort?: AgentEffort
   onEffortChange?: (effort: AgentEffort | undefined) => void
   autoApprove: boolean
@@ -1013,6 +1060,8 @@ export function ComposerBox({
     setAttachments((prev) => prev.filter((attachment) => attachment.path !== path))
   }
 
+  const hasTopBlock = attachments.length > 0 || !!attachmentError || !!skillWarnText || savingAttachments > 0
+
   const send = (): void => {
     if (!canSend) return
     const paths = attachments.map((attachment) => attachment.path)
@@ -1037,14 +1086,14 @@ export function ComposerBox({
     <div style={{ flex: 'none', position: 'relative', zIndex: 2, background: C.app }}>
     <div
       style={{
-        maxWidth: 700,
+        maxWidth: 704,
         width: '100%',
         margin: '0 auto',
         boxSizing: 'border-box',
-        padding: '0 28px 18px',
+        padding: '0 32px 28px',
         display: 'flex',
         flexDirection: 'column',
-        gap: 8
+        gap: 12
       }}
     >
       <div className={showFade ? 'bf-chat-fade is-on' : 'bf-chat-fade'} aria-hidden="true" />
@@ -1065,6 +1114,7 @@ export function ComposerBox({
           setDragOver(false)
           addFiles(e.dataTransfer.files)
         }}
+        className={dragOver ? 'bf-composer-drop' : undefined}
         style={composerSurfaceStyle(dragOver)}
       >
         <input
@@ -1087,32 +1137,28 @@ export function ComposerBox({
         {pending && (
           <PendingMessages pending={pending} onSendNow={onSendPendingNow} onRemove={onRemovePending} />
         )}
-        <div style={{ padding: attachments.length || attachmentError || skillWarnText || savingAttachments > 0 ? '12px 16px 0' : 0 }}>
-        {attachments.length > 0 && (
-          <AttachmentStrip attachments={attachments} onRemove={removeAttachment} />
-        )}
-        {attachmentError && (
-          <div role="alert" style={{ fontSize: 12, color: C.red, marginBottom: 8, overflowWrap: 'anywhere' }}>
-            {attachmentError}
+        {hasTopBlock && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: '18px 20px 0' }}>
+            {attachments.length > 0 && <AttachmentStrip attachments={attachments} onRemove={removeAttachment} />}
+            {attachmentError && <AttachmentError message={attachmentError} />}
+            {skillWarnText && <div style={{ fontSize: 13, lineHeight: '20px', color: C.red }}>{skillWarnText}</div>}
+            {savingAttachments > 0 && (
+              <div role="status" style={{ fontSize: 13, lineHeight: '20px', color: C.textMuted }}>
+                Saving attachment…
+              </div>
+            )}
           </div>
         )}
-        {skillWarnText && (
-          <div style={{ fontSize: 12, color: '#EF4444', marginBottom: 8 }}>{skillWarnText}</div>
-        )}
-        {savingAttachments > 0 && (
-          <div role="status" style={{ fontSize: 12, color: C.textMuted, marginBottom: 8 }}>
-            Saving attachment…
-          </div>
-        )}
-        </div>
         <textarea
           ref={textareaRef}
           value={text}
           aria-label="Message the agent"
           onPaste={(e) => {
-            if (!e.clipboardData.files.length) return
+            const { files } = e.clipboardData
+            const pasted = files.length ? '' : e.clipboardData.getData('text/plain')
+            if (!files.length && !isBigPaste(pasted)) return
             e.preventDefault()
-            addFiles(e.clipboardData.files)
+            addFiles(files.length ? files : [pastedTextFile(pasted)])
           }}
           onChange={(e) => {
             const value = e.target.value
@@ -1137,10 +1183,10 @@ export function ComposerBox({
                 )
             })
           }
-          placeholder={placeholder ?? composerPlaceholder(availableCount, attachments.length > 0, mode)}
+          placeholder={dragOver ? 'Drop to attach' : (placeholder ?? composerPlaceholder(availableCount, attachments.length > 0, mode))}
           disabled={!availableCount && mode === 'build'}
-          rows={2}
-          style={COMPOSER_TEXTAREA_STYLE}
+          rows={1}
+          style={hasTopBlock || pending?.length ? { ...COMPOSER_TEXTAREA_STYLE, paddingTop: 20, minHeight: 44 } : COMPOSER_TEXTAREA_STYLE}
         />
         <ComposerToolbar
           agentBtnRef={agentBtnRef}
@@ -1151,12 +1197,14 @@ export function ComposerBox({
           isBusy={isBusy}
           modeLocked={modeLocked}
           canSend={canSend}
+          buildOff={!availableCount && mode === 'build'}
           autoApprove={autoApprove}
           onAutoApproveChange={onAutoApproveChange}
           openRouterVia={normalizeOpenRouterAgent(settings?.openrouter?.agent)}
           effort={effort}
           onEffortChange={onEffortChange}
           onModeChange={onModeChange}
+          onFreshStart={onFreshStart}
           onOpenAgentMenu={openAgentMenu}
           onAttach={() => fileInputRef.current?.click()}
           onCancel={onCancel}
@@ -1201,10 +1249,11 @@ export function ComposerBox({
       )}
       {modelOpen && agentMenuPos && (
         <CliModelMenu
+          flat
           provider={provider}
           model={model}
           settings={settings}
-          footer={<AgentMenuFooter usage={usage} provider={provider} contextUsage={contextUsage} onRefreshUsage={onRefreshUsage} />}
+          footer={<AgentMenuFooter usage={usage} provider={provider} contextUsage={contextUsage} onRefreshUsage={onRefreshUsage} effort={effort} via={normalizeOpenRouterAgent(settings?.openrouter?.agent)} onEffortChange={onEffortChange} />}
           pos={{ ...agentMenuPos, width: CLI_MODEL_MENU_WIDTH }}
           onPick={(p, m) => {
             onProviderChange(p, m)

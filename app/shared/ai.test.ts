@@ -13,12 +13,14 @@ import {
   managedGitRefusal,
   managedToolRefusal,
   modelsFor,
+  needsFarolSandbox,
   normalizeAi,
   normalizeEffort,
   normalizeModel,
   normalizeOpenRouterAgent,
   pickerProviders,
   providerModels,
+  subagentCommand,
   usesOpenRouterEnv,
   withModel
 } from './ai'
@@ -33,7 +35,9 @@ const FAROL_TOOLS_OFF = [
   'mcp__farol__git_show',
   'mcp__farol__git_commit',
   'mcp__farol__git_push',
-  'mcp__farol__git_create_pr'
+  'mcp__farol__git_create_pr',
+  // Without a permission prompt the CLI's own rules are the only barrier to these writes.
+  ...['Edit', 'Write', 'NotebookEdit'].flatMap((tool) => ['.git', '.farol'].map((dir) => `${tool}(**/${dir}/**)`))
 ].join(',')
 
 describe('normalizeAi', () => {
@@ -178,6 +182,15 @@ describe('managedAiCommand', () => {
     }
   })
 
+  it('ends the list-valued --tools flag before the prompt, so the prompt stays positional', () => {
+    for (const model of [undefined, 'opus']) {
+      const args = managedAiCommand('claude', 'fix this', model).args
+      const next = args[args.indexOf('--tools') + 2]
+      expect(next?.startsWith('--')).toBe(true)
+      expect(args[args.length - 1]).toBe('fix this')
+    }
+  })
+
   it('intersects caller tools with the execution limit, including empty and Plan lists', () => {
     const forbidden = ['Bash', 'PowerShell', 'python', 'browser', 'Agent', 'Task', 'Skill', 'mcp__external__exec']
     for (const mode of ['build', 'plan'] as const) {
@@ -200,6 +213,9 @@ describe('managedAiCommand', () => {
       expect(args.includes('--permission-prompt-tool')).toBe(askApproval)
       expect(args.indexOf('--permission-mode')).toBeGreaterThan(args.indexOf('--allowedTools'))
       expect(args.at(-1)).toBe('x')
+      // Handing work to subagents never asks, with either tool.
+      const allowed = args[args.indexOf('--allowedTools') + 1].split(',')
+      expect(allowed).toEqual(expect.arrayContaining(['mcp__farol-chat__delegate', 'mcp__farol-chat__delegate_many']))
     }
     const plan = managedAiCommand('claude', 'x', undefined, { mcp, askApproval: true, mode: 'plan' }).args
     expect(plan[plan.indexOf('--permission-mode') + 1]).toBe('plan')
@@ -212,6 +228,9 @@ describe('managedAiCommand', () => {
       expect(managedToolRefusal(name, { command: 'git status' })).toBeDefined()
     }
     expect(managedToolRefusal('Write', { file_path: '.git/config' })).toBeDefined()
+    // Farol runs what .farol holds, so a write there would run commands outside the barrier.
+    expect(managedToolRefusal('Edit', { file_path: '/repo/.farol/pipelines.json' })).toBeDefined()
+    expect(managedToolRefusal('Write', { file_path: 'docs/.farolish/x.md' }, 'build')).toBeUndefined()
     expect(managedToolRefusal('Write', { file_path: 'app.ts' }, 'plan')).toBeDefined()
     expect(managedToolRefusal('Write', { file_path: 'app.ts' }, 'build')).toBeUndefined()
     expect(managedToolRefusal('Read', {})).toBeUndefined()
@@ -314,7 +333,127 @@ describe('managedAiCommand', () => {
       }).map((m) => m.id)
     ).toEqual(['fable', 'opus'])
   })
+})
 
+describe('subagentCommand', () => {
+  const build = (provider: Parameters<typeof subagentCommand>[0], model?: string) => subagentCommand(provider, 'do it', model)
+  const plan = (provider: Parameters<typeof subagentCommand>[0]) => subagentCommand(provider, 'do it', undefined, { mode: 'plan' })
+  const after = (args: string[], flag: string) => args[args.indexOf(flag) + 1]
+
+  it('builds a command for every provider, and keeps the chat’s own agent on Claude', () => {
+    for (const provider of AI_PROVIDERS) {
+      expect(subagentCommand(provider, 'x', undefined).bins.length).toBeGreaterThan(0)
+      if (provider !== 'claude') expect(() => managedAiCommand(provider, 'x')).toThrow('cannot enforce')
+    }
+  })
+
+  it('keeps Claude on managed Chat’s restricted launch', () => {
+    const args = build('claude', 'opus').args
+    expect(args).toContain('--restricted')
+    expect(after(args, '--tools')).not.toContain('Bash')
+    expect(after(plan('claude').args, '--permission-mode')).toBe('plan')
+  })
+
+  it('confines Codex to its sandbox: it writes in Build and reads in Plan, never without a sandbox', () => {
+    const write = build('codex', 'gpt-5.6')
+    expect(write.args).toEqual([
+      'exec',
+      '--json',
+      '-c',
+      'approval_policy=never',
+      '-c',
+      'sandbox_workspace_write.exclude_slash_tmp=true',
+      '-c',
+      'sandbox_workspace_write.exclude_tmpdir_env_var=true',
+      '-c',
+      'sandbox_workspace_write.writable_roots=[]',
+      '-c',
+      'sandbox_workspace_write.network_access=false',
+      '--sandbox',
+      'workspace-write',
+      '--model',
+      'gpt-5.6',
+      'do it'
+    ])
+    expect(write.stream).toBe('ndjson')
+    expect(after(plan('codex').args, '--sandbox')).toBe('read-only')
+    expect(plan('codex').args.join(' ')).not.toContain('exclude_')
+    for (const args of [write.args, plan('codex').args]) {
+      expect(args).not.toContain('--dangerously-bypass-approvals-and-sandbox')
+      expect(args).not.toContain('danger-full-access')
+    }
+  })
+
+  it('runs Cursor under Farol with its own sandbox off, and its own plan mode for reading', () => {
+    const write = build('cursor').args
+    expect(write).toEqual(expect.arrayContaining(['-p', '--force', '--output-format', 'stream-json']))
+    // One sandbox cannot start inside another, and Farol's is the one that is checked.
+    expect(after(write, '--sandbox')).toBe('disabled')
+    expect(write).not.toContain('--mode=plan')
+    expect(plan('cursor').args).toContain('--mode=plan')
+    expect(build('cursor').bins).toEqual(['agent', 'cursor-agent'])
+  })
+
+  it('runs Antigravity with the model before the prompt, and Plan read-only', () => {
+    expect(build('antigravity', 'gemini-3-pro').args).toEqual([
+      '--output-format',
+      'stream-json',
+      '--print-timeout',
+      '30m',
+      '--dangerously-skip-permissions',
+      '--model',
+      'gemini-3-pro',
+      '-p',
+      'do it'
+    ])
+    const read = plan('antigravity').args
+    expect(read).toEqual(expect.arrayContaining(['--mode', 'plan']))
+    expect(read).not.toContain('--dangerously-skip-permissions')
+    expect(read.slice(-2)).toEqual(['-p', 'do it'])
+  })
+
+  it('gives OMP and Pi a tool list with files and search but no shell, code or browser', () => {
+    const omp = after(build('omp').args, '--tools').split(',')
+    expect(omp).toEqual(['read', 'glob', 'grep', 'lsp', 'edit', 'write', 'notebook'])
+    expect(after(plan('omp').args, '--tools')).toBe('read,glob,grep,lsp')
+    const pi = subagentCommand('openrouter', 'do it', 'anthropic/claude-sonnet-5', { via: 'pi' })
+    expect(pi.bins).toEqual(['pi'])
+    expect(after(pi.args, '--tools')).toBe('read,grep,find,ls,edit,write')
+    expect(after(subagentCommand('openrouter', 'do it', undefined, { via: 'pi', mode: 'plan' }).args, '--tools')).toBe('read,grep,find,ls')
+    for (const tools of [omp, after(pi.args, '--tools').split(',')]) {
+      for (const shell of ['bash', 'python', 'browser', 'web_search']) expect(tools).not.toContain(shell)
+    }
+  })
+
+  it('denies OpenCode the shell in every mode, and sends OpenRouter through it by default', () => {
+    const write = build('opencode')
+    expect(write.args).toEqual(['run', '--format', 'json', '--auto', 'do it'])
+    expect(write.opencodeConfig).toEqual({ permission: { bash: 'deny' } })
+    const read = plan('opencode')
+    expect(read.args).toEqual(expect.arrayContaining(['--agent', 'plan']))
+    expect(read.opencodeConfig).toMatchObject({ agent: { plan: { permission: { bash: 'deny' } } }, permission: { bash: 'deny' } })
+    expect(subagentCommand('openrouter', 'do it', undefined).bins).toEqual(['opencode'])
+  })
+
+  it('has Farol confine every writer that has neither a restricted mode nor a sandbox Farol can check', () => {
+    const confined = AI_PROVIDERS.filter((provider) => needsFarolSandbox(provider))
+    expect(confined).toEqual(['cursor', 'opencode', 'omp', 'antigravity', 'openrouter'])
+    expect(needsFarolSandbox('openrouter', 'pi')).toBe(true)
+    expect(needsFarolSandbox('claude')).toBe(false)
+    expect(needsFarolSandbox('codex')).toBe(false)
+    // Codex is the one writer left to its own sandbox, and it is never started without one.
+    expect(after(build('codex').args, '--sandbox')).toBe('workspace-write')
+  })
+
+  it('never resumes a session, asks for approval or loads Farol’s tools on another provider', () => {
+    const mcp = { command: '/app/Farol', args: ['/app/mcp.js'] }
+    for (const provider of AI_PROVIDERS.filter((p) => p !== 'claude')) {
+      const args = subagentCommand(provider, 'do it', undefined, { resume: 'old-session', mcp, askApproval: true }).args.join(' ')
+      expect(args).not.toContain('old-session')
+      expect(args).not.toContain('/app/mcp.js')
+      expect(args).not.toContain('--permission-prompt-tool')
+    }
+  })
 })
 
 describe('omp', () => {
@@ -329,5 +468,35 @@ describe('omp', () => {
     expect(interactiveAiCommand('omp')).toBe('omp')
     expect(aiFixCommand('omp', 'REPORT.md')).toContain('omp "')
     expect(() => managedAiCommand('omp', 'fix this')).toThrow('cannot enforce the Git action limit')
+  })
+})
+
+describe('antigravity', () => {
+  it('is its own CLI named agy, offered in the picker', () => {
+    expect(cliFor('antigravity')).toBe('antigravity')
+    expect(pickerProviders()).toContain('antigravity')
+    expect(interactiveAiCommand('antigravity')).toBe('agy')
+    expect(aiFixCommand('antigravity', 'REPORT.md')).toContain('agy "')
+    expect(canAskApproval('antigravity')).toBe(false)
+    expect(effortSupported('antigravity')).toBe(true)
+  })
+
+  it('runs a pipeline review in plan mode with plain text, the prompt right after -p', () => {
+    expect(aiCommand('antigravity', 'review').args).toEqual([
+      '--mode',
+      'plan',
+      '--output-format',
+      'text',
+      '--print-timeout',
+      '30m',
+      '-p',
+      'review'
+    ])
+    expect(aiCommand('antigravity', 'review', 'gemini-3-pro').args.slice(-4)).toEqual([
+      '--model',
+      'gemini-3-pro',
+      '-p',
+      'review'
+    ])
   })
 })

@@ -33,6 +33,23 @@ describe('parseWorktreeList', () => {
   })
 })
 
+describe('parseWorktreeList private copies', () => {
+  it('leaves out the private worktrees of parallel subagents', () => {
+    const raw = [
+      'worktree /repos/app',
+      'branch refs/heads/main',
+      '',
+      'worktree /var/folders/xy/T/farol-subagents/4242/app-d1',
+      'detached',
+      '',
+      'worktree /repos/app-feature',
+      'branch refs/heads/feature',
+      ''
+    ].join('\n')
+    expect(parseWorktreeList(raw).map((entry) => entry.path)).toEqual(['/repos/app', '/repos/app-feature'])
+  })
+})
+
 describe('pipelineStoreRoot', () => {
   const trees = parseWorktreeList(
     ['worktree /repos/app', 'branch refs/heads/main', '', 'worktree /repos/app-feature', 'branch refs/heads/feature/x', ''].join(

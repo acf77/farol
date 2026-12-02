@@ -48,6 +48,19 @@ export function syncSummary(files: number, uploadedBytes: number): string {
   return `${count}, ${mb < 0.1 ? '<0.1' : mb.toFixed(1)} MB sent`
 }
 
+/**
+ * Hostname-only display for a remote service base URL: no scheme, path, query,
+ * or credentials. Empty / invalid URLs yield undefined.
+ */
+export function serviceHost(baseUrl: string): string | undefined {
+  try {
+    const host = new URL(baseUrl).hostname
+    return host || undefined
+  } catch {
+    return undefined
+  }
+}
+
 /** All a user is told about the remote service when they are not signed in. */
 export const SIGN_IN_REQUIRED = 'Sign in to run remote pipelines.'
 

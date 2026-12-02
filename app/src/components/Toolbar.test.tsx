@@ -1,0 +1,137 @@
+/**
+ * @vitest-environment jsdom
+ */
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import type { Project } from '@shared/types'
+import type { View } from '../types'
+import type { GitRailState } from '../git-rail'
+import Toolbar from './Toolbar'
+
+const PRESET = 'Chat · Browser'
+
+function mount(view: View | null, project: Project | null = null) {
+  const onView = vi.fn()
+  render(
+    <Toolbar
+      project={project}
+      view={view}
+      onView={onView}
+      focus="chat"
+      surfaces={['chat']}
+      onSplit={vi.fn()}
+      onCloseSurface={vi.fn()}
+      updateVersion={null}
+      onInstallUpdate={vi.fn()}
+      onOpenSettings={vi.fn()}
+      onOpenCommands={vi.fn()}
+    />
+  )
+  return onView
+}
+
+const checked = (label: string): string | null =>
+  screen.getByRole('radio', { name: label }).getAttribute('aria-checked')
+
+afterEach(cleanup)
+
+describe('Toolbar view switcher', () => {
+  it('offers Chat · Browser right after Browser', () => {
+    mount('chat')
+    const labels = screen.getAllByRole('radio').map((el) => el.textContent)
+    expect(labels).toEqual(['Chat', 'Code', 'Terminal', 'Browser', PRESET, 'Split'])
+  })
+
+  it('requests the chat and browser layout when picked', () => {
+    const onView = mount('chat')
+    fireEvent.click(screen.getByRole('radio', { name: PRESET }))
+    expect(onView).toHaveBeenCalledTimes(1)
+    expect(onView).toHaveBeenCalledWith('chat-browser')
+
+    fireEvent.keyDown(screen.getByRole('radio', { name: PRESET }), { key: 'Enter' })
+    expect(onView).toHaveBeenLastCalledWith('chat-browser')
+  })
+
+  it('marks Chat · Browser active only for that layout', () => {
+    mount('chat-browser')
+    expect(checked(PRESET)).toBe('true')
+    expect(checked('Browser')).toBe('false')
+    expect(checked('Chat')).toBe('false')
+    expect(checked('Split')).toBe('false')
+    cleanup()
+
+    for (const view of ['chat', 'code', 'terminal', 'browser', 'split', null] as const) {
+      mount(view)
+      expect(checked(PRESET)).toBe('false')
+      cleanup()
+    }
+  })
+
+  it('keeps ⌘4 on Browser and ⌘5 on Split', () => {
+    const onView = mount('chat', { path: '/repo' } as Project)
+    fireEvent.keyDown(window, { key: '4', metaKey: true })
+    fireEvent.keyDown(window, { key: '5', metaKey: true })
+    fireEvent.keyDown(window, { key: '6', metaKey: true })
+    expect(onView.mock.calls).toEqual([['browser'], ['split']])
+  })
+})
+
+describe('Toolbar source control toggle', () => {
+  function mountToggle(git: GitRailState | null, open = false, withToggle = true) {
+    const onToggle = vi.fn()
+    render(
+      <Toolbar
+        project={null}
+        view="chat"
+        onView={vi.fn()}
+        focus="chat"
+        surfaces={['chat']}
+        onSplit={vi.fn()}
+        onCloseSurface={vi.fn()}
+        updateVersion={null}
+        onInstallUpdate={vi.fn()}
+        onOpenSettings={vi.fn()}
+        onOpenCommands={vi.fn()}
+        git={git}
+        sourceControlOpen={open}
+        onToggleSourceControl={withToggle ? onToggle : undefined}
+      />
+    )
+    return onToggle
+  }
+  const toggle = (): HTMLElement => screen.getByRole('button', { name: 'Source control' })
+  const state = (over: Partial<GitRailState> = {}): GitRailState => ({ changes: 0, conflicts: 0, ahead: 0, behind: 0, ...over })
+
+  it('is labelled with its shortcut and sits before Commands', () => {
+    mountToggle(null)
+    expect(toggle().getAttribute('title')).toBe('Source control (⌘⇧G)')
+    const buttons = screen.getAllByRole('button')
+    expect(buttons.indexOf(toggle())).toBeLessThan(buttons.findIndex((b) => b.textContent?.startsWith('Commands')))
+  })
+
+  it('is not drawn without a repository', () => {
+    mountToggle(null, false, false)
+    expect(screen.queryByRole('button', { name: 'Source control' })).toBeNull()
+  })
+
+  it('toggles on click and reflects the open panel', () => {
+    const onToggle = mountToggle(state(), true)
+    expect(toggle().getAttribute('aria-pressed')).toBe('true')
+    fireEvent.click(toggle())
+    expect(onToggle).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows the amber change count, the red conflict count, and none when clean', () => {
+    mountToggle(state({ changes: 3 }))
+    expect(toggle().textContent).toBe('3')
+    expect(toggle().querySelector('span')?.style.color).toMatch(/#FFBE2E|rgb\(255, 190, 46\)/i)
+    cleanup()
+    mountToggle(state({ changes: 3, conflicts: 2 }))
+    expect(toggle().textContent).toBe('2')
+    expect(toggle().querySelector('span')?.style.color).toMatch(/#FF625A|rgb\(255, 98, 90\)/i)
+    cleanup()
+    mountToggle(state())
+    expect(toggle().textContent).toBe('')
+    expect(toggle().getAttribute('aria-pressed')).toBe('false')
+  })
+})

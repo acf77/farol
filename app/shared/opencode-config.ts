@@ -17,6 +17,9 @@ type Json = Record<string, unknown>
 
 const isObject = (value: unknown): value is Json => !!value && typeof value === 'object' && !Array.isArray(value)
 
+/** Deny everything, then allow the tools that only read; the later key wins. */
+const READ_ONLY_RULES = { '*': 'deny', read: 'allow', grep: 'allow', glob: 'allow', list: 'allow' }
+
 /** `overlay` laid over `base`, objects merged key by key, everything else replaced. */
 function merge(base: Json, overlay: Json): Json {
   const out: Json = { ...base }
@@ -29,14 +32,25 @@ function merge(base: Json, overlay: Json): Json {
 /**
  * What Farol needs from OpenCode for one run: Plan's shell denied so Plan
  * stays read-only; with `askFirst`, edits, shell and web fetches set to ask so
- * they reach the developer; and with `managedServer`, MCP calls allowed to
+ * they reach the developer; with `managedServer`, MCP calls allowed to
  * wait as long as a `delegate` runs (OpenCode otherwise gives up after about a
- * minute, verified on 1.19.4).
+ * minute, verified on 1.19.4); and with `noShell`, the shell denied in every
+ * mode, which is how a subagent runs without one; with `onlyReading`, every tool denied except file reads
+ * and search, so a configured MCP server, plugin or custom tool cannot write (checked on 1.18.31: a `*`
+ * deny laid over the Plan agent's own allow-all wins, because the run's config comes last).
  */
-export function opencodeRunConfig(mode: AgentMode, askFirst: boolean, managedServer = false): Json | undefined {
+export function opencodeRunConfig(
+  mode: AgentMode,
+  askFirst: boolean,
+  managedServer = false,
+  noShell = false,
+  onlyReading = false
+): Json | undefined {
   const parts: Json[] = [
     mode === 'plan' ? { agent: { plan: { permission: { bash: 'deny' } } } } : {},
     mode !== 'plan' && askFirst ? { permission: { edit: 'ask', bash: 'ask', webfetch: 'ask' } } : {},
+    noShell ? { permission: { bash: 'deny' } } : {},
+    onlyReading ? { agent: { plan: { permission: READ_ONLY_RULES } }, permission: READ_ONLY_RULES } : {},
     managedServer ? { experimental: { mcp_timeout: MANAGED_TOOL_TIMEOUT_SEC * 1000 } } : {}
   ]
   const config = parts.reduce(merge, {})

@@ -22,15 +22,24 @@ import { z } from 'zod'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { errorMessage } from '../shared/jev'
-import { AI_PROVIDERS } from '../shared/ai'
+import { AI_LABELS, AI_MODELS, AI_PROVIDERS } from '../shared/ai'
 import type { GitAction } from '../shared/git-action'
-import { DELEGATE_ENV, servedTools, servesPipelineTools, TASK_ENV, TOKEN_ENV } from '../shared/mcp-config'
+import {
+  DELEGATE_ENV,
+  MAX_PARALLEL_SUBAGENTS,
+  servedTools,
+  servesPipelineTools,
+  TASK_ENV,
+  TOKEN_ENV,
+  type ManagedTool
+} from '../shared/mcp-config'
+import type { DelegateTask } from '../shared/types'
 import { requestBridge } from './bridge-client'
 
-const APP_DOWN =
-  'Farol is not running, or this project is not open in it. Pipelines run inside the app so their progress is visible, so start Farol and open this project, then try again.'
-const GIT_APP_DOWN =
-  'Farol is not running, or this project is not open in it. Git actions run inside the app so a pipeline can gate them and the Git panel shows them, so start Farol and open this project, then try again.'
+const appDown = (what: string, why: string): string =>
+  `Farol is not running, or this project is not open in it. ${what} run inside the app ${why}, so start Farol and open this project, then try again.`
+const APP_DOWN = appDown('Pipelines', 'so their progress is visible')
+const GIT_APP_DOWN = appDown('Git actions', 'so a pipeline can gate them and the Git panel shows them')
 
 const text = (s: string) => ({ content: [{ type: 'text' as const, text: s }] })
 const fail = (s: string) => ({ isError: true, ...text(s) })
@@ -190,37 +199,64 @@ function registerManagedTools(server: McpServer): void {
   const tools = servedTools(process.env)
   if (tools.includes('approve')) registerApprove(server, taskId, token, delegateId)
   // Subagents cannot delegate further.
-  if (delegateId || !tools.includes('delegate')) return
-  server.registerTool(
-    'delegate',
-    {
-      title: 'Delegate to a subagent',
-      description:
-        'Hand one piece of work to another coding agent (a different provider or model) and wait for it to finish. It works in this same checkout and may edit files; nothing else edits while it runs. Returns its summary and the files it changed. It cannot ask the user questions, run Farol pipelines, or delegate further. You still select validation pipelines yourself afterwards.',
-      inputSchema: {
-        provider: z.enum(AI_PROVIDERS).describe('Which coding CLI runs the subagent'),
-        model: z.string().optional().describe("Model id for that provider; omit for the CLI's default"),
-        task: z.string().min(1).describe('What the subagent should do, stated completely'),
-        context: z.string().optional().describe('Anything it needs to know that is not in the files')
+  if (!delegateId) registerDelegate(server, taskId, token, tools)
+}
+
+/** A few model ids of each CLI, so the agent can name one; the CLI's own default is used when it names none. */
+const MODEL_IDS = AI_PROVIDERS.filter((provider) => AI_MODELS[provider].length)
+  .map((provider) => `${AI_LABELS[provider]}: ${AI_MODELS[provider].slice(0, 4).map((model) => model.id).join(', ')}`)
+  .join('; ')
+
+/** What one subagent is asked to do, as `delegate` takes it and `delegate_many` takes a list of them. */
+const SUBAGENT_TASK = {
+  title: z.string().optional().describe('A short label for the task, shown in Chat'),
+  provider: z.enum(AI_PROVIDERS).optional().describe('Which coding CLI runs it; omit for claude'),
+  task: z.string().min(1).describe('What the subagent should do, stated completely'),
+  model: z
+    .string()
+    .optional()
+    .describe(`A model id of that CLI, for example ${MODEL_IDS}. Omit for the CLI's default`),
+  context: z.string().optional().describe('Anything it needs to know that is not in the files')
+}
+
+/** `delegate` hands one task to a subagent; `delegate_many` runs several at the same time. */
+function registerDelegate(server: McpServer, taskId: string, token: string, tools: readonly ManagedTool[]): void {
+  const send = async (tasks: DelegateTask[]) => {
+    const reply = await requestBridge({ op: 'delegate', token, taskId, tasks })
+    if (!reply) return fail('Farol is not reachable, so the subagents could not start.')
+    if (!reply.ok) return fail(reply.message)
+    if (reply.op !== 'delegate') return fail('Unexpected reply from Farol')
+    return reply.failed ? fail(reply.text) : text(reply.text)
+  }
+  const where =
+    'It runs on Claude unless the task names another provider. On Claude it may work in this checkout. On any other provider it works in a private copy of the project, and Farol applies its changes to the checkout when it ends. A subagent that is not on Claude or Codex is confined by Farol, which works only on macOS: elsewhere, such a task can only read (Plan mode). Subagents cannot write to the checkout, its Git data or another copy, so do not ask one to run Git or other commands.'
+  const limits =
+    'It cannot ask the user questions, run Farol pipelines, or delegate further. You still select validation pipelines yourself afterwards.'
+
+  if (tools.includes('delegate')) {
+    server.registerTool(
+      'delegate',
+      {
+        title: 'Delegate to a subagent',
+        description: `Hand one piece of work to a subagent and wait for it to finish. ${where} Returns its summary and the files it changed. ${limits} To run several subagents at the same time, call delegate_many one time instead of calling this tool again.`,
+        inputSchema: SUBAGENT_TASK,
+        annotations: { readOnlyHint: false, destructiveHint: true }
       },
-      annotations: { readOnlyHint: false, destructiveHint: true }
-    },
-    async ({ provider, model, task, context }) => {
-      const reply = await requestBridge({
-        op: 'delegate',
-        token,
-        taskId,
-        provider,
-        task,
-        ...(model ? { model } : {}),
-        ...(context ? { context } : {})
-      })
-      if (!reply) return fail('Farol is not reachable, so the subagent could not start.')
-      if (!reply.ok) return fail(reply.message)
-      if (reply.op !== 'delegate') return fail('Unexpected reply from Farol')
-      return reply.failed ? fail(reply.text) : text(reply.text)
-    }
-  )
+      (one) => send([one])
+    )
+  }
+  if (tools.includes('delegate_many')) {
+    server.registerTool(
+      'delegate_many',
+      {
+        title: 'Delegate to several subagents',
+        description: `Run up to ${MAX_PARALLEL_SUBAGENTS} subagents at the same time, one for each task, and wait for all of them to finish. Each task names its own provider, so one call can mix Claude, Codex, Antigravity and the others. Call it one time with every task: never call it or delegate again for tasks that finished. The tasks must not depend on each other's results. ${where} In Build mode, when all have finished, Farol applies their changes to the checkout in task order; a subagent whose changes overlap with edits already there is not applied, and its diff comes back to you instead. In Plan mode they share the checkout and only read. Returns each subagent's summary and the files it changed. ${limits}`,
+        inputSchema: { tasks: z.array(z.object(SUBAGENT_TASK)).min(1).max(MAX_PARALLEL_SUBAGENTS) },
+        annotations: { readOnlyHint: false, destructiveHint: true }
+      },
+      ({ tasks }) => send(tasks)
+    )
+  }
 }
 
 /**

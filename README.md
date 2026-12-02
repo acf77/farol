@@ -81,7 +81,7 @@ Pipelines are saved in `.farol/pipelines.json`, so you can commit them and the w
 3. **Pick your agents.** On first launch, Farol finds the CLIs you have installed. Choose a default and select **Open Farol**.
 4. **Open a project** with <kbd>⌘O</kbd>. A new project starts with a few starter pipelines you can edit.
 5. **Give the agent a task** in Chat, and watch the checks run.
-6. **Ship it.** Open **Source Control** from the project rail to commit, push, and open or merge a pull request.
+6. **Ship it.** Open the **Changes** tab in the right column (the git icon in the title bar, or ⌘⇧G) to commit, push, and open or merge a pull request.
 
 ## Where your code goes
 

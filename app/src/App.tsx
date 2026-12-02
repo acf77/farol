@@ -5,7 +5,6 @@ import {
   useRef,
   useState,
   type Dispatch,
-  type RefObject,
   type SetStateAction
 } from 'react'
 import { createPortal } from 'react-dom'
@@ -17,7 +16,6 @@ import {
   type AiProvider,
   type AppSettings,
   type GitInfo,
-  type GitStatus,
   type Pipeline,
   type PipelineNode,
   type ProviderUsage,
@@ -29,7 +27,6 @@ import {
   type WorktreeRequest
 } from '@shared/types'
 import { AI_LABELS, aiFixPrompt, normalizeMode } from '@shared/ai'
-import { committableChanges } from '@shared/git-status'
 import { trimSlashes } from '@shared/project-groups'
 import { restoredAgentContext } from '@shared/agent-context'
 import { isFinishedPlan, sanitizePlan } from '@shared/questions'
@@ -47,7 +44,7 @@ import { parallelAsClashIds, remoteFields, sanitizeAs, topoSort } from '@shared/
 import { clearIndent, emptyTerm, ensureNewline, setIndent, trimTo, write, writeLine } from './ansi'
 import { agentPaneFor, chatOwnerFor, chatTabFor, trimAgentMessages } from './chat-context'
 import { pendingDispatches } from './pending-chat'
-import { fmtDuration, pipelineActivityText, projectRunChat, upsertMessage } from './pipeline-chat'
+import { applyTurnsEvent, fmtDuration, linkRunTurn, pipelineActivityText, projectRunChat, upsertMessage } from './pipeline-chat'
 import { applyDelegateActivity, applyDelegateEvent, isDelegateActivity } from './delegate-chat'
 import { applyApprovalEvent, autoApproveNotice } from './approval-chat'
 import { bindLatestRunId, bindRunStart, runOutcomeLabel, syncAgentPipelineRun } from './run-slot'
@@ -57,6 +54,7 @@ import type { PaneNode } from './layout'
 import { C, UI, seg } from './theme'
 import type {
   AgentMessage,
+  AgentPipelineCard,
   AgentPane,
   DetailLog,
   EditorState,
@@ -76,16 +74,21 @@ import ErrorBoundary from './ErrorBoundary'
 import EmptyState from './components/EmptyState'
 import Onboarding from './components/Onboarding'
 import { RUN_ONBOARDING_EVENT } from './onboarding-event'
-import { remoteAccount } from './remote-account'
+import { REMOTE_ENABLED } from '@shared/features'
+import { remoteAccount, useRemoteAccount } from './remote-account'
+import { useRemoteBilling } from './remote-billing'
 import NewTabDialog from './components/NewTabDialog'
 import ChatPane from './components/ChatPane'
 import CodePane from './components/CodePane'
 import TerminalPane from './components/TerminalPane'
 import WorkspaceGrid from './components/WorkspaceGrid'
-import ProjectRail from './components/ProjectRail'
+import BrowserPane from './components/BrowserPane'
+import ProjectRail, { remoteRowStatus } from './components/ProjectRail'
 import Sidebar from './components/Sidebar'
-import GitPane, { gitStatusDotColor } from './components/GitPane'
-import { useGitPanel, type GitLogEntry } from './hooks/useGitPanel'
+import GitPane from './components/GitPane'
+import type { SidebarTab } from './components/SidebarTabs'
+import { gitRailState, withGitState, type GitRailState } from './git-rail'
+import { useGitPanel } from './hooks/useGitPanel'
 import PipelineCanvas from './components/PipelineCanvas'
 import CommandPalette, { type PaletteItem } from './components/CommandPalette'
 import SettingsPage from './components/SettingsPage'
@@ -140,28 +143,6 @@ const NO_GIT: GitInfo = { isRepo: false, branch: '', branches: [] }
 /** Stable empty list so palette memoization does not churn before files load. */
 const NO_CODE_FILES: string[] = []
 
-type GitControl = {
-  dotColor: string
-  /** "3 changes · 16 ahead" — the Source Control row in the Projects panel. */
-  summary: string
-  busy: boolean
-  pulling: boolean
-  pullResult: GitLogEntry | undefined
-  pull: ReturnType<typeof useGitPanel>['pull']
-}
-
-/** One-line working-tree summary for the Projects panel. */
-function gitSummary(status: GitStatus | null): string {
-  if (!status) return 'Reading status…'
-  const changes = committableChanges(status).length + status.conflicts.length
-  const parts = [
-    changes ? `${changes} ${changes === 1 ? 'change' : 'changes'}` : 'Clean',
-    ...(status.ahead ? [`${status.ahead} ahead`] : []),
-    ...(status.behind ? [`${status.behind} behind`] : [])
-  ]
-  return parts.join(' · ')
-}
-
 function asText(value: unknown): string {
   return typeof value === 'string' ? value : String(value ?? '')
 }
@@ -185,7 +166,10 @@ function sanitizeAgentMessage(message: AgentMessage): AgentMessage {
           pipeline: {
             ...message.pipeline,
             pipelineName: asText(message.pipeline.pipelineName),
-            tabId: asText(message.pipeline.tabId)
+            tabId: asText(message.pipeline.tabId),
+            ...(Array.isArray(message.pipeline.steps)
+              ? { steps: message.pipeline.steps.filter((step) => step && typeof step.name === 'string' && typeof step.status === 'string') }
+              : {})
           }
         }
       : {}),
@@ -590,7 +574,11 @@ function applyAgentPipelineEvent(
   )
   const branch = owner && project ? branchForTab(owner, project.path, git) : ''
   const pipelineId = localPipelineId(event.pipelineId) ?? event.pipelineId
-  const pipeline = {
+  const sameCard = (item: AgentMessage): boolean =>
+    item.pipeline?.pipelineId === pipelineId && item.pipeline.startedAt === event.startedAt
+  // Step results come from the runner's own events; keep what the card already has.
+  const steps = pane.messages.find(sameCard)?.pipeline?.steps
+  const pipeline: AgentPipelineCard = {
     runId: event.runId,
     pipelineId,
     pipelineName: event.pipelineName,
@@ -599,7 +587,8 @@ function applyAgentPipelineEvent(
     finishedAt: event.finishedAt,
     durationMs: event.durationMs,
     tabId: `run:${pipelineId}:${branch}`,
-    ...(event.git ? { git: event.git } : {})
+    ...(event.git ? { git: event.git } : {}),
+    ...(steps ? { steps } : {})
   }
   const message = {
     role: 'system' as const,
@@ -608,11 +597,7 @@ function applyAgentPipelineEvent(
   }
   return appendAgentMessages(
     pane,
-    upsertMessage(
-      pane.messages,
-      (item) => item.pipeline?.pipelineId === pipelineId && item.pipeline.startedAt === event.startedAt,
-      message
-    )
+    upsertMessage(pane.messages, sameCard, message)
   )
 }
 
@@ -670,11 +655,12 @@ function applyAgentEvent(
   }
   if (event.kind === 'context') return { ...pane, context: event.context }
   if (event.kind === 'usage') return { ...pane, usage: event.usage ?? undefined }
-  // The turn panel listens for this itself.
-  if (event.kind === 'turns') return pane
+  // The turn panel listens for this itself; pipeline cards keep their turn's file count and undo state.
+  if (event.kind === 'turns') return applyTurnsEvent(pane, event)
   if (event.kind === 'pipeline') {
-    // Runner start/end owns the card. Start-failed pipelines (error:) and Git actions never emit a RunEvent.
-    if (!event.git && !event.runId?.startsWith('error:')) return pane
+    // Runner start/end owns the card; the agent's event only names the turn it ran in.
+    // Start-failed pipelines (error:) and Git actions never emit a RunEvent.
+    if (!event.git && !event.runId?.startsWith('error:')) return linkRunTurn(pane, event.runId, event.turn)
     return applyAgentPipelineEvent(pane, event, localPipelineId, tabs, project, git)
   }
   return applyAgentStatusEvent(pane, event)
@@ -925,17 +911,18 @@ function togglePathFlag(
   })
 }
 
-type WorkspaceActionKind = 'branch' | 'chat'
+type WorkspaceActionKind = 'branch' | 'chat' | 'changes'
 
 interface ProjectWorkspaceProps {
   project: Project
   visible: boolean
   /** Rail poke for a keep-mounted workspace — nonce 0 means "not for this path". */
   workspaceAction: { kind: WorkspaceActionKind; nonce: number }
-  gitOpen: boolean
-  onGitOpenChange: Dispatch<SetStateAction<boolean>>
-  gitAnchorRef: RefObject<HTMLButtonElement>
-  onGitControlChange: (control: GitControl | null) => void
+  /** A link the app asked to open in the Browser panel. */
+  browserUrl: string | null
+  onBrowserUrlHandled: () => void
+  /** Report this checkout's git state to the project rail; null when it is not a repository. */
+  onGitStateChange: (projectPath: string, state: GitRailState | null) => void
   onOpenProject: () => void
   onOpenPath: (path: string) => void
   usage: ProviderUsage[]
@@ -953,10 +940,9 @@ export function ProjectWorkspace({
   project,
   visible,
   workspaceAction,
-  gitOpen,
-  onGitOpenChange,
-  gitAnchorRef,
-  onGitControlChange,
+  browserUrl,
+  onBrowserUrlHandled,
+  onGitStateChange,
   onOpenProject,
   onOpenPath,
   usage,
@@ -976,7 +962,15 @@ export function ProjectWorkspace({
   /** Which surfaces are on screen, and how Chat / Code / Terminal are split. */
   const workspace = useWorkspaceLayout()
   const { reveal, split: splitSurface, surfaces } = workspace
+  useEffect(() => {
+    if (!visible || !browserUrl) return
+    reveal('browser')
+    void api.browser.navigate(project.path, browserUrl)
+    onBrowserUrlHandled()
+  }, [visible, browserUrl, project.path, reveal, onBrowserUrlHandled])
   const code = useCodeWorkspace(project.path)
+  // A closed project takes its browser page with it.
+  useEffect(() => () => void api.browser.dispose(project.path), [project.path])
 
   const [pipelines, setPipelines] = useState<Pipeline[]>([])
   const [runs, setRuns] = useState<RunsByBranch>({})
@@ -986,6 +980,8 @@ export function ProjectWorkspace({
   const [updateVersion, setUpdateVersion] = useState<string | null>(null)
   const [settings, setSettings] = useState<AppSettings>(defaultSettings)
   const [pipesCollapsed, setPipesCollapsed] = useState(false)
+  /** The right column's tab: the Pipelines list, or the checkout's Changes. */
+  const [sidebarTab, setSidebarTab] = useState<SidebarTab>('pipelines')
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [clearChatConfirm, setClearChatConfirm] = useState(false)
@@ -1001,27 +997,29 @@ export function ProjectWorkspace({
     return { agent, model: models[agent] }
   }, {
     enabled: visible && git.isRepo,
-    open: gitOpen,
+    open: visible && !pipesCollapsed && sidebarTab === 'changes',
     onHeadChange: setGit,
     onAskAi: (prompt) => askAiRef.current?.(prompt)
   })
 
+  const gitRail = useMemo(() => gitRailState(gitPanel.status), [gitPanel.status])
+  // A checkout that is not showing keeps its last report, so the rail still has a line for it.
   useEffect(() => {
-    if (!visible) return
-    if (!git.isRepo) {
-      onGitControlChange(null)
+    onGitStateChange(project.path, git.isRepo ? gitRail : null)
+  }, [project.path, git.isRepo, gitRail, onGitStateChange])
+  useEffect(() => () => onGitStateChange(project.path, null), [project.path, onGitStateChange])
+
+  const sourceControlOpen = !pipesCollapsed && sidebarTab === 'changes'
+  /** ⌘⇧G and the title bar button: open the Changes tab, or step back to Pipelines. */
+  const toggleSourceControl = useCallback(() => {
+    if (!git.isRepo) return
+    if (sourceControlOpen) {
+      setSidebarTab('pipelines')
       return
     }
-    onGitControlChange({
-      dotColor: gitStatusDotColor(gitPanel.status, gitPanel.github),
-      summary: gitSummary(gitPanel.status),
-      busy: gitPanel.gitAction !== null,
-      pulling: gitPanel.gitAction === 'pull',
-      pullResult: gitPanel.log.filter((entry) => entry.action === 'Pull').at(-1),
-      pull: gitPanel.pull
-    })
-    return () => onGitControlChange(null)
-  }, [visible, git.isRepo, gitPanel.status, gitPanel.github, gitPanel.gitAction, gitPanel.log, gitPanel.pull, onGitControlChange])
+    setSidebarTab('changes')
+    setPipesCollapsed(false)
+  }, [git.isRepo, sourceControlOpen])
 
   const sendToAgentRef = useRef<(branch: string, cwd: string) => void>(() => {})
   const worktreeBusy = useRef(false)
@@ -1133,11 +1131,9 @@ export function ProjectWorkspace({
 
   useEffect(() => {
     onAgentBusyChange?.(project.path, worktreeBusyFlag)
-    if (worktreeBusyFlag) {
-      // Green pulse wins while work is in flight.
-      onAgentUnreadChange?.(project.path, false)
-    } else if (wasWorktreeBusy.current && !chatOpen) {
-      // Finished while the user was elsewhere — leave a blue unread mark.
+    if (!worktreeBusyFlag && wasWorktreeBusy.current && !chatOpen) {
+      // Finished while the user was elsewhere: one more unseen reply (the busy dot wins while
+      // work runs; the count survives until the chat is opened).
       onAgentUnreadChange?.(project.path, true)
     }
     wasWorktreeBusy.current = worktreeBusyFlag
@@ -1285,7 +1281,10 @@ export function ProjectWorkspace({
     if (!visible || !workspaceAction.nonce || workspaceAction.nonce === actionSeen.current) return
     actionSeen.current = workspaceAction.nonce
     if (workspaceAction.kind === 'branch') void openBranchDialog()
-    else {
+    else if (workspaceAction.kind === 'changes') {
+      setSidebarTab('changes')
+      setPipesCollapsed(false)
+    } else {
       requestNewChat()
       reveal('chat')
     }
@@ -1828,7 +1827,6 @@ export function ProjectWorkspace({
     [ensureChat, project, git, patchPane]
   )
   askAiRef.current = (prompt) => {
-    onGitOpenChange(false)
     reveal('chat')
     sendAgentMessage(prompt)
   }
@@ -2118,8 +2116,8 @@ export function ProjectWorkspace({
       } else if (e.kind === 'end') {
         activeRunSlots.current.delete(e.runId)
       }
-      if (e.kind === 'start' || e.kind === 'end') {
-        setTabs((prev) => projectRunChat(prev, e, pipelineId, pipeline.name))
+      if (e.kind === 'start' || e.kind === 'end' || e.kind === 'step-start' || e.kind === 'step-end') {
+        setTabs((prev) => projectRunChat(prev, e, pipelineId, pipeline.name, pipeline.nodes))
       }
       if (latestRuns.get(slot) !== e.runId) return
       handleRunEvent(e, {
@@ -2178,7 +2176,6 @@ export function ProjectWorkspace({
         editor,
         paletteOpen,
         settingsOpen,
-        gitOpen,
         setSettingsOpen,
         activeTab,
         active,
@@ -2199,7 +2196,8 @@ export function ProjectWorkspace({
         },
         closeCodeTab: () => {
           if (code.activePath) code.requestClose(code.activePath)
-        }
+        },
+        toggleSourceControl
       })
     }
     window.addEventListener('keydown', onKey)
@@ -2217,12 +2215,12 @@ export function ProjectWorkspace({
     editor,
     paletteOpen,
     settingsOpen,
-    gitOpen,
     newShellTab,
     splitPane,
     closeTab,
     closePane,
-    code
+    code,
+    toggleSourceControl
   ])
 
   const saveEditor = useCallback(() => {
@@ -2355,6 +2353,13 @@ export function ProjectWorkspace({
         run: () => workspace.show('terminal')
       },
       {
+        id: 'view-chat-browser',
+        label: 'Chat · Browser',
+        detail: 'view',
+        group: 'View',
+        run: () => workspace.show('chat-browser')
+      },
+      {
         id: 'view-split',
         label: 'Split view',
         group: 'View',
@@ -2379,6 +2384,17 @@ export function ProjectWorkspace({
         group: 'Actions',
         run: () => onOpenProject()
       },
+      ...(git.isRepo
+        ? [
+            {
+              id: 'source-control',
+              label: 'Source control',
+              detail: '⌘⇧G',
+              group: 'Actions',
+              run: toggleSourceControl
+            }
+          ]
+        : []),
       {
         id: 'settings',
         label: 'Settings',
@@ -2410,6 +2426,7 @@ export function ProjectWorkspace({
         detail: 'Select pipeline',
         run: () => {
           setSelId(p.id)
+          setSidebarTab('pipelines')
           setPipesCollapsed(false)
         }
       })
@@ -2439,7 +2456,7 @@ export function ProjectWorkspace({
       })
     }
     return items
-  }, [pipelines, termTabs, codeFiles, code.openFile, newShellTab, newAgentTerminal, onOpenProject, runPipeline, setSettingsOpen, settings.agent])
+  }, [pipelines, termTabs, codeFiles, code.openFile, newShellTab, newAgentTerminal, onOpenProject, runPipeline, setSettingsOpen, settings.agent, git.isRepo, toggleSourceControl])
 
   const branchRuns = useMemo(() => {
     const out: Record<string, RunState> = {}
@@ -2487,6 +2504,10 @@ export function ProjectWorkspace({
         updateVersion={updateVersion}
         onInstallUpdate={() => api.update.install()}
         onOpenSettings={() => setSettingsOpen(true)}
+        onOpenCommands={() => setPaletteOpen(true)}
+        git={gitRail}
+        sourceControlOpen={sourceControlOpen}
+        onToggleSourceControl={git.isRepo ? toggleSourceControl : undefined}
       />
 
       <div style={{ flex: 1, minHeight: 0, display: 'flex' }}>
@@ -2534,7 +2555,13 @@ export function ProjectWorkspace({
                         ? api.agent.undoDelegate(chatPane.taskId, delegateId, restore)
                         : Promise.resolve({ ok: false, message: 'This chat is no longer open.' })
                     }
+                    onUndoPipeline={(turn) =>
+                      chatPane
+                        ? api.agent.undoTurn(chatPane.taskId, turn, chatPane.cwd)
+                        : Promise.resolve({ ok: false, message: 'This chat is no longer open.' })
+                    }
                     onOpenPipeline={showTerminal}
+                    onViewDiff={() => workspace.show('code')}
                     onNewChat={requestNewChat}
                     clearChatConfirm={clearChatConfirm}
                     onConfirmClearChat={() => clearChat(true)}
@@ -2562,6 +2589,19 @@ export function ProjectWorkspace({
                     onDiscard={code.confirmClose}
                     onOverwrite={() => void code.overwriteSave()}
                     onCancelNotice={code.cancelNotice}
+                  />
+                </ErrorBoundary>
+              ),
+              browser: (
+                <ErrorBoundary compact>
+                  <BrowserPane
+                    checkout={project.path}
+                    branch={runBranch}
+                    active={
+                      visible &&
+                      surfaces.includes('browser') &&
+                      !(settingsOpen || paletteOpen || newTabOpen || editor)
+                    }
                   />
                 </ErrorBoundary>
               ),
@@ -2598,7 +2638,6 @@ export function ProjectWorkspace({
 
         <Sidebar
           pipelines={pipelines}
-          branch={runBranch}
           runs={branchRuns}
           logs={detailLogs}
           gitStatus={gitPanel.status}
@@ -2631,6 +2670,21 @@ export function ProjectWorkspace({
           collapsed={pipesCollapsed}
           onSetCollapsed={setPipesCollapsed}
           turns={chatPane ? { taskId: chatPane.taskId, cwd: chatPane.cwd, busy: AGENT_LIVE.has(chatPane.status) } : null}
+          tab={sidebarTab}
+          onTab={setSidebarTab}
+          git={gitRail}
+          changes={
+            git.isRepo ? (
+              <GitPane
+                branch={git.branch}
+                branches={git.branches}
+                remotes={git.remotes ?? []}
+                provider={settings.commitMessage.agent}
+                model={settings.commitMessage.model}
+                {...gitPanel}
+              />
+            ) : undefined
+          }
         />
       </div>
 
@@ -2686,37 +2740,36 @@ export function ProjectWorkspace({
         document.body
       )}
 
-      {git.isRepo && (
-        <GitPane
-          branch={git.branch}
-          branches={git.branches}
-          remotes={git.remotes ?? []}
-          provider={settings.commitMessage.agent}
-          model={settings.commitMessage.model}
-          {...gitPanel}
-          open={gitOpen && visible}
-          onClose={() => onGitOpenChange(false)}
-          anchorRef={gitAnchorRef}
-        />
-      )}
     </div>
   )
 }
 
 export default function App() {
+  const [browserUrl, setBrowserUrl] = useState<string | null>(null)
+  useEffect(() => api.browser.onOpen(setBrowserUrl), [])
+  const clearBrowserUrl = useCallback(() => setBrowserUrl(null), [])
   const [projects, setProjects] = useState<Project[]>([])
   const [activePath, setActivePath] = useState<string | null>(null)
   const [projectsCollapsed, setProjectsCollapsed] = useState(false)
-  const [gitOpen, setGitOpen] = useState(false)
-  const [gitControl, setGitControl] = useState<GitControl | null>(null)
-  const gitAnchorRef = useRef<HTMLButtonElement>(null)
+  /** Each open checkout's last git report, for the rail's link lines. */
+  const [gitStates, setGitStates] = useState<ReadonlyMap<string, GitRailState>>(() => new Map())
+  const setGitState = useCallback(
+    (projectPath: string, state: GitRailState | null) => setGitStates((prev) => withGitState(prev, projectPath, state)),
+    []
+  )
+  const { account: remoteAcct } = useRemoteAccount()
+  const { paymentRequired } = useRemoteBilling()
+  useEffect(() => {
+    if (REMOTE_ENABLED) remoteAccount.refresh()
+  }, [])
   const [workspaceAction, setWorkspaceAction] = useState<{
     path: string
     kind: WorkspaceActionKind
     nonce: number
   }>({ path: '', kind: 'branch', nonce: 0 })
   const [agentBusyPaths, setAgentBusyPaths] = useState<ReadonlySet<string>>(() => new Set())
-  const [agentUnreadPaths, setAgentUnreadPaths] = useState<ReadonlySet<string>>(() => new Set())
+  /** Finished runs the user has not looked at yet, per checkout. */
+  const [agentUnreadCounts, setAgentUnreadCounts] = useState<ReadonlyMap<string, number>>(() => new Map())
   const hydrated = useRef(false)
   /** Settings to onboard with; null once first-run setup is done or not needed. */
   const [onboarding, setOnboarding] = useState<AppSettings | null>(null)
@@ -2728,7 +2781,14 @@ export default function App() {
   )
 
   const setAgentUnread = useCallback(
-    (projectPath: string, unread: boolean) => togglePathFlag(setAgentUnreadPaths, projectPath, unread),
+    (projectPath: string, unread: boolean) =>
+      setAgentUnreadCounts((prev) => {
+        if (!unread && !prev.has(projectPath)) return prev
+        const next = new Map(prev)
+        if (unread) next.set(projectPath, (prev.get(projectPath) ?? 0) + 1)
+        else next.delete(projectPath)
+        return next
+      }),
     []
   )
 
@@ -2773,18 +2833,19 @@ export default function App() {
     [activePath, setAgentBusy, setAgentUnread]
   )
 
+  const deleteProject = useCallback(
+    async (projectPath: string, force: boolean) => {
+      const res = await api.git.removeWorktree(projectPath, force)
+      if (res.ok) closeProject(projectPath)
+      return res
+    },
+    [closeProject]
+  )
+
   const requestWorkspaceAction = useCallback((projectPath: string, kind: WorkspaceActionKind) => {
     setActivePath(projectPath)
     setWorkspaceAction((prev) => ({ path: projectPath, kind, nonce: prev.nonce + 1 }))
   }, [])
-
-  useEffect(() => {
-    setGitOpen(false)
-  }, [activePath])
-
-  useEffect(() => {
-    if (!gitControl) setGitOpen(false)
-  }, [gitControl])
 
   useEffect(() => {
     let cancelled = false
@@ -2893,7 +2954,9 @@ export default function App() {
             <FolderPlusIcon size={14} />
           </button>
         </div>
-        <EmptyState onOpenProject={openProject} />
+        <div style={{ flex: 1, minHeight: 0, display: 'flex' }}>
+          <EmptyState onOpenProject={openProject} />
+        </div>
       </div>
     )
   }
@@ -2913,24 +2976,26 @@ export default function App() {
         projects={projects}
         activePath={activePath}
         busyPaths={agentBusyPaths}
-        unreadPaths={agentUnreadPaths}
+        unreadCounts={agentUnreadCounts}
         onSelect={setActivePath}
         onClose={closeProject}
+        onDelete={deleteProject}
         onNewBranch={(path) => requestWorkspaceAction(path, 'branch')}
         onNewChat={(path) => requestWorkspaceAction(path, 'chat')}
         collapsed={projectsCollapsed}
         onSetCollapsed={setProjectsCollapsed}
-        gitAnchorRef={gitAnchorRef}
-        showGit={!!gitControl}
-        gitOpen={gitOpen}
-        gitDotColor={gitControl?.dotColor}
-        gitSummary={gitControl?.summary}
+        gitStates={gitStates}
+        onOpenChanges={(path) => requestWorkspaceAction(path, 'changes')}
         onOpenProject={openProject}
-        onGitToggle={() => setGitOpen((open) => !open)}
-        gitBusy={gitControl?.busy}
-        gitPulling={gitControl?.pulling}
-        gitPullResult={gitControl?.pullResult}
-        onGitPull={gitControl?.pull}
+        remote={
+          REMOTE_ENABLED && remoteAcct?.host
+            ? { host: remoteAcct.host, status: remoteRowStatus(remoteAcct, !!paymentRequired) }
+            : undefined
+        }
+        onOpenRemote={() => {
+          if (!remoteAcct || remoteAcct.state === 'signedOut') void remoteAccount.signIn()
+          else remoteAccount.setMenuOpen(true)
+        }}
       />
       <div style={{ position: 'relative', flex: 1, minWidth: 0, overflow: 'hidden' }}>
         {projects.map((project) => {
@@ -2960,15 +3025,14 @@ export default function App() {
               <ProjectWorkspace
                 project={project}
                 visible={visible}
+                browserUrl={browserUrl}
+                onBrowserUrlHandled={clearBrowserUrl}
                 workspaceAction={
                   workspaceAction.path === project.path
                     ? { kind: workspaceAction.kind, nonce: workspaceAction.nonce }
                     : { kind: workspaceAction.kind, nonce: 0 }
                 }
-                gitOpen={gitOpen}
-                onGitOpenChange={setGitOpen}
-                gitAnchorRef={gitAnchorRef}
-                onGitControlChange={setGitControl}
+                onGitStateChange={setGitState}
                 onOpenProject={openProject}
                 onOpenPath={(path) => void openPath(path)}
                 usage={usage}
