@@ -26,7 +26,7 @@
 
 <br />
 
-![Farol workspace with the project rail, Chat, and pipeline results](.github/assets/workspace.png)
+![Farol 1.0: the agent in Chat runs two subagents at once, with the project rail on the left and the branch's pipelines on the right](.github/assets/workspace.png)
 
 ## How it works
 
