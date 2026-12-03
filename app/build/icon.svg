@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <title>Farol</title>
+  <defs>
+    <clipPath id="tile"><rect x="100" y="100" width="824" height="824" rx="185"/></clipPath>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="#181817"/>
+  <g clip-path="url(#tile)">
+    <path d="M190 780H834" stroke="#F0F0EC" stroke-opacity="0.28" stroke-width="10" stroke-linecap="round"/>
+    <path d="M290 826H640" stroke="#F0F0EC" stroke-opacity="0.14" stroke-width="10" stroke-linecap="round"/>
+    <g transform="translate(440 780) scale(1.15) translate(-430 -742)">
+      <path d="M470 352L1000 222V514L470 388Z" fill="#CFB8FF" fill-opacity="0.18"/>
+      <path d="M346 300L430 252L514 300Z" fill="#F0F0EC"/>
+      <circle cx="430" cy="240" r="10" fill="#F0F0EC"/>
+      <rect x="378" y="300" width="104" height="96" fill="#CFB8FF"/>
+      <rect x="378" y="300" width="12" height="96" fill="#F0F0EC"/>
+      <rect x="470" y="300" width="12" height="96" fill="#F0F0EC"/>
+      <rect x="352" y="396" width="156" height="22" rx="6" fill="#F0F0EC"/>
+      <path d="M372 418H488L516 742H344Z" fill="#F0F0EC"/>
+      <rect x="416" y="498" width="28" height="48" rx="14" fill="#181817"/>
+    </g>
+  </g>
+  <rect x="101.5" y="101.5" width="821" height="821" rx="183.5" fill="none" stroke="#F0F0EC" stroke-opacity="0.12" stroke-width="3"/>
+</svg>
