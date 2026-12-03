@@ -49,7 +49,7 @@ A pipeline is a list of checks on your agent&rsquo;s branch. Next to your linter
 
 Build them on a canvas: drag steps, wire them in order, and pass one step&rsquo;s output to the next with `${name}`.
 
-![Pipeline editor: a Git diff shell step feeding Code Style and Arch Review AI steps, with the step settings panel open](.github/assets/pipeline-editor.png)
+![Pipeline editor: a git diff step feeding Claude and Cursor review steps that run side by side, then a Summarize step, with the step settings panel open](.github/assets/pipeline-editor.png)
 
 Pipelines are saved in `.farol/pipelines.json`, so you can commit them and the whole team gets the same checks.
 
