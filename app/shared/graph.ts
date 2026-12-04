@@ -167,7 +167,8 @@ function incomingCount(nodes: PipelineNode[], byId: Map<string, PipelineNode>): 
   const indeg = new Map<string, number>()
   for (const n of nodes) indeg.set(n.id, 0)
   for (const n of nodes) {
-    for (const p of n.after) {
+    // Count each parent once: releaseDependents frees a child once per parent, so a repeated entry would never reach 0.
+    for (const p of new Set(n.after)) {
       if (!byId.has(p)) continue
       indeg.set(n.id, (indeg.get(n.id) ?? 0) + 1)
     }
