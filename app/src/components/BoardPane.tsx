@@ -12,7 +12,7 @@ import {
   type Ticket
 } from '@shared/board'
 import { BARE_BUTTON, C, ELLIPSIS, EYEBROW, MONO } from '../theme'
-import { dropBefore, moveFor, sharedBy, ticketCount, ticketNote, type TicketNote } from '../board-view'
+import { dropBefore, moveFor, sharedBy, ticketCount, ticketNote, visibleBoard, type BoardFilter, type TicketNote } from '../board-view'
 
 interface Props {
   /** The repository's name, over the columns. */
@@ -23,6 +23,11 @@ interface Props {
   error: string | null
   /** Checkouts of the repository, which all share this board. */
   checkouts: number
+  /** This checkout's branch; null when HEAD is detached, and the board cannot narrow to it. */
+  branch?: string | null
+  filter?: BoardFilter
+  /** Without it the board shows every ticket and offers no toggle. */
+  onFilter?: (filter: BoardFilter) => void
   selectedId: string | null
   /** Chats whose agent is at work right now. */
   liveChats: ReadonlySet<string>
@@ -37,13 +42,29 @@ type DropTarget = { column: BoardColumn; before?: string }
  * The repository's tickets in four fixed columns. Cards drag between and within columns; a click
  * opens the ticket in the right column. The agent changes the same board from Chat.
  */
-export default function BoardPane({ repoName, board, loaded, error, checkouts, selectedId, liveChats, onSelect, onApply, onWorkInChat }: Props) {
+export default function BoardPane({
+  repoName,
+  board,
+  loaded,
+  error,
+  checkouts,
+  branch = null,
+  filter = 'all',
+  onFilter,
+  selectedId,
+  liveChats,
+  onSelect,
+  onApply,
+  onWorkInChat
+}: Props) {
   const [adding, setAdding] = useState<BoardColumn | null>(null)
   const [failure, setFailure] = useState<string | null>(null)
   const [dragging, setDragging] = useState<string | null>(null)
   const [target, setTarget] = useState<DropTarget | null>(null)
   const dragId = useRef<string | null>(null)
   const cards = useRef(new Map<string, HTMLElement>())
+  const narrowed = filter === 'worktree' && !!branch && !!onFilter
+  const shown = visibleBoard(board, narrowed ? 'worktree' : 'all', branch)
 
   const apply = async (ops: BoardOp[]): Promise<BoardResult> => {
     const result = await onApply(ops)
@@ -63,7 +84,7 @@ export default function BoardPane({ repoName, board, loaded, error, checkouts, s
       if (!id) return
       e.preventDefault()
       e.dataTransfer.dropEffect = 'move'
-      const others = columnTickets(board, column).flatMap((t) => {
+      const others = columnTickets(shown, column).flatMap((t) => {
         const el = t.id === id ? undefined : cards.current.get(t.id)
         if (!el) return []
         const box = el.getBoundingClientRect()
@@ -81,7 +102,7 @@ export default function BoardPane({ repoName, board, loaded, error, checkouts, s
       const id = dragId.current
       const before = target?.column === column ? target.before : undefined
       endDrag()
-      const op = id ? moveFor(board, id, column, before) : null
+      const op = id ? moveFor(shown, id, column, before) : null
       if (op) void apply([op])
     }
   })
@@ -94,16 +115,18 @@ export default function BoardPane({ repoName, board, loaded, error, checkouts, s
         <span style={{ ...EYEBROW, flex: 'none' }}>{repoName}</span>
         {ready && !empty && (
           <span style={{ fontSize: 13, lineHeight: '20px', fontWeight: 300, color: C.textMuted, ...ELLIPSIS }}>
-            {ticketCount(board.tickets.length)}
-            {sharedBy(checkouts)}
+            {narrowed ? `${shown.tickets.length} of ${ticketCount(board.tickets.length)}` : `${ticketCount(board.tickets.length)}${sharedBy(checkouts)}`}
           </span>
         )}
       </div>
       {ready && !empty && (
-        <button type="button" className="bf-focus bf-chat-text-btn" onClick={() => setAdding('todo')} style={{ ...textButton, color: C.textMuted }}>
-          <PlusGlyph color="currentColor" />
-          New ticket
-        </button>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 24, flex: 'none' }}>
+          {branch && onFilter && <FilterToggle filter={filter} branch={branch} onFilter={onFilter} />}
+          <button type="button" className="bf-focus bf-chat-text-btn" onClick={() => setAdding('todo')} style={{ ...textButton, color: C.textMuted }}>
+            <PlusGlyph color="currentColor" />
+            New ticket
+          </button>
+        </div>
       )}
     </div>
   )
@@ -123,12 +146,17 @@ export default function BoardPane({ repoName, board, loaded, error, checkouts, s
           </button>
         </Message>
       )}
+      {ready && !empty && narrowed && !shown.tickets.length && !adding && (
+        <span style={{ flex: 'none', marginTop: -12, fontSize: 13, lineHeight: '20px', fontWeight: 300, color: C.textMuted }}>
+          No tickets on <span style={{ fontFamily: MONO, fontSize: 12 }}>{branch}</span> yet. Add one here, or start a ticket in a worktree from All.
+        </span>
+      )}
       {empty ? (
         <EmptyBoard onNew={() => setAdding('todo')} />
       ) : ready ? (
         <div style={{ flex: 1, minHeight: 0, display: 'flex', gap: 16, overflowX: 'auto' }}>
           {BOARD_COLUMNS.map((column) => {
-            const tickets = columnTickets(board, column)
+            const tickets = columnTickets(shown, column)
             const slotAt = target?.column === column ? (target.before ?? null) : undefined
             return (
               <div
@@ -184,7 +212,7 @@ export default function BoardPane({ repoName, board, loaded, error, checkouts, s
                   {slotAt === null && <DropSlot />}
                   {adding === column && (
                     <AddTicket
-                      onAdd={(title) => apply([{ op: 'add', title, column }])}
+                      onAdd={(title) => apply([{ op: 'add', title, column, ...(narrowed && branch ? { branch } : {}) }])}
                       onClose={() => setAdding((cur) => (cur === column ? null : cur))}
                     />
                   )}
@@ -294,6 +322,14 @@ function NoteLine({ note }: { note: TicketNote }) {
         <span aria-hidden style={{ width: 6, height: 6, borderRadius: 3, background: C.accent, flex: 'none' }} />
         <span style={{ ...quiet, color: C.textMuted, flex: 'none', whiteSpace: 'nowrap' }}>Agent working</span>
         {note.branch && <span style={{ fontFamily: MONO, fontSize: 11, lineHeight: '16px', color: C.faint, minWidth: 0, marginLeft: 'auto', ...ELLIPSIS }}>{note.branch}</span>}
+      </div>
+    )
+  }
+  if (note.kind === 'branch') {
+    return (
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }} title={`Worked on in ${note.branch}`}>
+        <BranchGlyph />
+        <span style={{ fontFamily: MONO, fontSize: 11, lineHeight: '16px', color: C.faint, minWidth: 0, ...ELLIPSIS }}>{note.branch}</span>
       </div>
     )
   }
@@ -417,6 +453,55 @@ function Message({ tone, children }: { tone: 'error'; children: React.ReactNode 
     <div role="alert" style={{ flex: 'none', display: 'flex', alignItems: 'center', marginTop: -12, fontSize: 12, lineHeight: '16px', color: tone === 'error' ? C.red : C.textMuted }}>
       {children}
     </div>
+  )
+}
+
+/** All of the repository's tickets, or only those of this checkout's branch. */
+function FilterToggle({ filter, branch, onFilter }: { filter: BoardFilter; branch: string; onFilter: (filter: BoardFilter) => void }) {
+  const options: { value: BoardFilter; label: string; title: string }[] = [
+    { value: 'all', label: 'All', title: 'Every ticket of the repository' },
+    { value: 'worktree', label: 'This worktree', title: `Tickets on ${branch}` }
+  ]
+  return (
+    <div role="radiogroup" aria-label="Show tickets" style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
+      {options.map((option) => {
+        const on = filter === option.value
+        return (
+          <button
+            key={option.value}
+            type="button"
+            role="radio"
+            aria-checked={on}
+            title={option.title}
+            className="bf-focus bf-chat-text-btn"
+            onClick={() => onFilter(option.value)}
+            style={{
+              ...BARE_BUTTON,
+              fontSize: 13,
+              lineHeight: '20px',
+              paddingBottom: 1,
+              borderBottom: `1px solid ${on ? C.accent : 'transparent'}`,
+              color: on ? C.text : C.faint,
+              cursor: on ? 'default' : 'pointer',
+              whiteSpace: 'nowrap'
+            }}
+          >
+            {option.label}
+          </button>
+        )
+      })}
+    </div>
+  )
+}
+
+function BranchGlyph() {
+  return (
+    <svg width="12" height="12" viewBox="0 0 14 14" fill="none" stroke={C.faint} strokeWidth="1.2" strokeLinecap="round" aria-hidden style={{ flex: 'none' }}>
+      <circle cx="4" cy="3" r="1.6" />
+      <circle cx="4" cy="11" r="1.6" />
+      <circle cx="10" cy="5.5" r="1.6" />
+      <path d="M4 4.6v4.8M10 7.1c0 2-2.5 2-6 3" />
+    </svg>
   )
 }
 

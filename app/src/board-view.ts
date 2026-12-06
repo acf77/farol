@@ -9,6 +9,7 @@ export type TicketNote =
   | { kind: 'working'; branch?: string }
   | { kind: 'claimed'; text: string }
   | { kind: 'done'; text: string }
+  | { kind: 'branch'; branch: string }
   | { kind: 'source'; text: string }
 
 /**
@@ -22,8 +23,40 @@ export function ticketNote(ticket: Ticket, liveChats: ReadonlySet<string>, now =
     if (liveChats.has(chatId)) return { kind: 'working', ...(branch ? { branch } : {}) }
     return { kind: 'claimed', text: `Picked up by chat “${title}”` }
   }
+  if (ticket.branch) return { kind: 'branch', branch: ticket.branch }
   if (ticket.source) return { kind: 'source', text: `From chat “${ticket.source.title}” · ${shortAge(ticket.createdAt, now)}` }
   return null
+}
+
+/** Which tickets the board shows: all of the repository's, or only this worktree's. */
+export type BoardFilter = 'all' | 'worktree'
+
+/** A ticket is this worktree's when it was added or started on its branch, or an agent took it there. */
+export const onBranch = (ticket: Ticket, branch: string): boolean => ticket.branch === branch || ticket.claim?.branch === branch
+
+/** The tickets a filter shows, in board order. */
+export function visibleBoard(board: Board, filter: BoardFilter, branch: string | null): Board {
+  if (filter === 'all' || !branch) return board
+  return { ...board, tickets: board.tickets.filter((ticket) => onBranch(ticket, branch)) }
+}
+
+const MAX_TICKET_BRANCH = 48
+
+/** The branch a ticket starts in: "t-12-ask-before-moving", cut at a word so it stays readable. */
+export function ticketBranchName(ticket: Ticket): string {
+  const prefix = ticket.id.toLowerCase()
+  const words = ticket.title
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean)
+  let name = prefix
+  for (const word of words) {
+    if (`${name}-${word}`.length > MAX_TICKET_BRANCH) break
+    name = `${name}-${word}`
+  }
+  return name
 }
 
 /** The ticket panel's footer line: where the ticket came from and when it last changed. */

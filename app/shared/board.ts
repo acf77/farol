@@ -57,6 +57,11 @@ export interface Ticket {
   source?: TicketChat
   /** Set while an agent holds the ticket in In progress; cleared when it leaves the column. */
   claim?: TicketClaim
+  /**
+   * The branch the ticket is worked on: set when it is started in a worktree, added while the board
+   * shows one worktree, or taken by an agent on a branch. It stays after the ticket is done.
+   */
+  branch?: string
   createdAt: number
   changedAt: number
 }
@@ -71,8 +76,8 @@ export interface Board {
 export const emptyBoard = (): Board => ({ next: 1, tickets: [] })
 
 export type BoardOp =
-  | { op: 'add'; title: string; description?: string; column?: BoardColumn; priority?: TicketPriority }
-  | { op: 'update'; id: string; title?: string; description?: string; priority?: TicketPriority }
+  | { op: 'add'; title: string; description?: string; column?: BoardColumn; priority?: TicketPriority; branch?: string }
+  | { op: 'update'; id: string; title?: string; description?: string; priority?: TicketPriority; branch?: string }
   /** `before` places the ticket in front of another ticket in the same column; without it, last. */
   | { op: 'move'; id: string; column: BoardColumn; before?: string }
   | { op: 'remove'; id: string }
@@ -126,6 +131,11 @@ function clipText(value: string, max: number): string {
 }
 
 const titleFrom = (value: string): string => clipText(value.replace(/\s+/g, ' ').trim(), MAX_TICKET_TITLE)
+
+/** A branch name as a ticket keeps it: one token, no spaces or control characters. */
+const MAX_BRANCH = 200
+const branchFrom = (value: unknown): string | undefined =>
+  typeof value === 'string' && value.length <= MAX_BRANCH && /^[^\s\x00-\x1f\x7f]+$/.test(value.trim()) ? value.trim() : undefined
 const descriptionFrom = (value: string): string => clipText(value.trim(), MAX_TICKET_DESCRIPTION)
 
 function chatFrom(value: unknown): TicketChat | undefined {
@@ -142,7 +152,8 @@ function ticketFrom(value: unknown, now: number): Ticket | null {
   if (!id || !title || !column) return null
   const source = chatFrom(value.source)
   const claimChat = column === 'in_progress' ? chatFrom(value.claim) : undefined
-  const branch = isRecord(value.claim) && typeof value.claim.branch === 'string' ? value.claim.branch : undefined
+  const claimBranch = isRecord(value.claim) ? branchFrom(value.claim.branch) : undefined
+  const branch = branchFrom(value.branch)
   const time = (raw: unknown): number => (typeof raw === 'number' && Number.isFinite(raw) ? raw : now)
   return {
     id,
@@ -151,7 +162,8 @@ function ticketFrom(value: unknown, now: number): Ticket | null {
     column,
     priority: isPriority(value.priority) ? value.priority : 'medium',
     ...(source ? { source } : {}),
-    ...(claimChat ? { claim: { ...claimChat, ...(branch ? { branch } : {}) } } : {}),
+    ...(claimChat ? { claim: { ...claimChat, ...(claimBranch ? { branch: claimBranch } : {}) } } : {}),
+    ...(branch ? { branch } : {}),
     createdAt: time(value.createdAt),
     changedAt: time(value.changedAt)
   }
@@ -182,6 +194,8 @@ function opFrom(value: unknown): BoardOp | string {
   if (priority === null) return `Unknown priority ${JSON.stringify(value.priority)}. Use high, medium or low.`
   const column = value.column === undefined ? undefined : columnFrom(value.column) ?? null
   if (column === null) return `Unknown column ${JSON.stringify(value.column)}. Use backlog, todo, in_progress or done.`
+  const branch = value.branch === undefined ? undefined : branchFrom(value.branch) ?? null
+  if (branch === null) return `${JSON.stringify(value.branch)} is not a branch name.`
 
   if (op === 'add' || op === 'create') {
     const title = titleFrom(text('title') ?? '')
@@ -192,7 +206,8 @@ function opFrom(value: unknown): BoardOp | string {
       title,
       ...(description !== undefined ? { description: descriptionFrom(description) } : {}),
       ...(column ? { column } : {}),
-      ...(priority ? { priority } : {})
+      ...(priority ? { priority } : {}),
+      ...(branch ? { branch } : {})
     }
   }
 
@@ -202,14 +217,15 @@ function opFrom(value: unknown): BoardOp | string {
     const title = text('title')
     const description = text('description')
     if (title !== undefined && !titleFrom(title)) return `${id} needs a title.`
-    if (title === undefined && description === undefined && !priority && !column) return `Nothing to update on ${id}.`
+    if (title === undefined && description === undefined && !priority && !column && !branch) return `Nothing to update on ${id}.`
     // A column here is applied as a move after the update; see boardOpsFrom.
     return {
       op: 'update',
       id,
       ...(title !== undefined ? { title: titleFrom(title) } : {}),
       ...(description !== undefined ? { description: descriptionFrom(description) } : {}),
-      ...(priority ? { priority } : {})
+      ...(priority ? { priority } : {}),
+      ...(branch ? { branch } : {})
     }
   }
   if (op === 'move') {
@@ -289,6 +305,7 @@ export function applyBoardOps(board: Board, ops: BoardOp[], actor: BoardActor, n
       if (tickets.length >= MAX_TICKETS) return { ok: false, error: `The board holds at most ${MAX_TICKETS} tickets.` }
       const column = op.column ?? 'todo'
       const claim = claimFor(actor, column)
+      const branch = op.branch ?? claim?.branch
       const ticket: Ticket = {
         id: `T-${next}`,
         title: op.title,
@@ -297,6 +314,7 @@ export function applyBoardOps(board: Board, ops: BoardOp[], actor: BoardActor, n
         priority: op.priority ?? 'medium',
         ...(actor.kind === 'agent' ? { source: actor.chat } : {}),
         ...(claim ? { claim } : {}),
+        ...(branch ? { branch } : {}),
         createdAt: now,
         changedAt: now
       }
@@ -317,12 +335,14 @@ export function applyBoardOps(board: Board, ops: BoardOp[], actor: BoardActor, n
         ...current,
         ...(op.title !== undefined ? { title: op.title } : {}),
         ...(op.description !== undefined ? { description: op.description } : {}),
-        ...(op.priority ? { priority: op.priority } : {})
+        ...(op.priority ? { priority: op.priority } : {}),
+        ...(op.branch ? { branch: op.branch } : {})
       }
       const same =
         updated.title === current.title &&
         updated.description === current.description &&
-        updated.priority === current.priority
+        updated.priority === current.priority &&
+        updated.branch === current.branch
       if (!same) {
         tickets = tickets.map((t) => (t.id === op.id ? { ...updated, changedAt: now } : t))
         changes.push({ kind: 'update', id: op.id })
@@ -337,6 +357,8 @@ export function applyBoardOps(board: Board, ops: BoardOp[], actor: BoardActor, n
       const moved: Ticket = { ...current, column: op.column, changedAt: columnChanged ? now : current.changedAt }
       if (claim) moved.claim = claim
       else delete moved.claim
+      // Taken on a branch, the ticket now belongs to that branch's worktree.
+      if (!keepClaim && claim?.branch) moved.branch = claim.branch
       const order = tickets.map((t) => t.id).join()
       tickets = place(tickets, moved, op.before)
       if (columnChanged) changes.push({ kind: 'move', id: op.id, column: op.column })
@@ -382,6 +404,7 @@ function promptNote(ticket: Ticket, chatId: string, now: number): string {
   const parts: string[] = []
   if (ticket.claim) parts.push(ticket.claim.chatId === chatId ? 'taken by this chat' : `taken by chat "${ticket.claim.title}"`)
   else if (ticket.source) parts.push(ticket.source.chatId === chatId ? 'added by this chat' : `added by chat "${ticket.source.title}"`)
+  if (ticket.branch) parts.push(`branch ${ticket.branch}`)
   parts.push(`changed ${ago(ticket.changedAt, now)}`)
   return ` ⟨${parts.join(' · ')}⟩`
 }

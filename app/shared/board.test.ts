@@ -244,7 +244,7 @@ describe('formatBoard', () => {
         'To do (0):',
         '- none',
         'In progress (1):',
-        '- T-1 (medium) Mine ⟨taken by this chat · changed 2m ago⟩',
+        '- T-1 (medium) Mine ⟨taken by this chat · branch feat/board · changed 2m ago⟩',
         '  Line one line two',
         'Done (0):',
         '- none'
@@ -279,5 +279,32 @@ describe('reordering', () => {
     expect(moved.ok && moved.changes).toEqual([{ kind: 'reorder', id: 'T-2' }])
     const still = applyBoardOps(board, [{ op: 'move', id: 'T-2', column: 'todo' }], dev, 2)
     expect(still.ok && still.changes).toEqual([])
+  })
+})
+
+describe('ticket branches', () => {
+  it('keeps the branch a ticket is added on or started in, and checks it', () => {
+    const board = apply(emptyBoard(), [{ op: 'add', title: 'Here', branch: 'feat/x' }, { op: 'add', title: 'Anywhere' }])
+    expect(board.tickets.map((t) => t.branch)).toEqual(['feat/x', undefined])
+    const started = apply(board, [{ op: 'update', id: 'T-2', branch: 't-2-anywhere' }])
+    expect(started.tickets[1]?.branch).toBe('t-2-anywhere')
+    expect(boardOpsFrom({ op: 'update', id: 'T-2', branch: 'has space' })).toEqual({ error: '"has space" is not a branch name.' })
+    expect(boardOpsFrom({ op: 'update', id: 'T-2', branch: 'feat/y' })).toEqual({ ops: [{ op: 'update', id: 'T-2', branch: 'feat/y' }] })
+  })
+
+  it('moves a ticket to the branch of the agent that takes it, and keeps it once done', () => {
+    let board = apply(emptyBoard(), [{ op: 'add', title: 'Shared', branch: 'main' }])
+    board = apply(board, [{ op: 'move', id: 'T-1', column: 'in_progress' }], agent)
+    expect(board.tickets[0]).toMatchObject({ branch: 'feat/board', claim: { branch: 'feat/board' } })
+    board = apply(board, [{ op: 'move', id: 'T-1', column: 'done' }], agent)
+    expect(board.tickets[0]?.claim).toBeUndefined()
+    expect(board.tickets[0]?.branch).toBe('feat/board')
+  })
+
+  it('survives a save and shows in the prompt', () => {
+    const board = apply(emptyBoard(), [{ op: 'add', title: 'Here', branch: 'feat/x' }])
+    expect(sanitizeBoard(JSON.parse(JSON.stringify(board)))).toEqual(board)
+    expect(sanitizeBoard({ next: 2, tickets: [{ ...board.tickets[0], branch: 'bad branch' }] }).tickets[0]?.branch).toBeUndefined()
+    expect(formatBoard(board, { chatId: 'c1', now: 1000 })).toContain('- T-1 (medium) Here ⟨branch feat/x · changed just now⟩')
   })
 })
