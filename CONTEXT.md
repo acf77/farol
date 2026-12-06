@@ -179,11 +179,15 @@ _Avoid_: running it before validation, more than one per message, a second valid
 
 **Board**:
 A repository's tickets in four fixed columns: Backlog, To do, In progress, Done. One board per repository, keyed by its primary checkout, so every linked worktree and every chat of the repository reads and changes the same board. It is saved in application data, not in the repository, and it stays when a checkout is closed. The developer works it in the Board view (⌘6); a managed agent works it with a hidden `FAROL_BOARD:` control line.
-_Avoid_: per-checkout or per-chat boards, custom columns, a board in `.farol` or in a commit, syncing with an outside tracker
+_Avoid_: per-checkout or per-chat boards, custom columns, a board in `.farol` or in a commit, a two-way sync with an outside tracker
 
 **Ticket**:
 One card on the **Board**: an id `T-n` that is never reused, a title, a description, a column and a priority (high, medium, low). Farol records the chat that added it (`source`) and, while it is In progress, the chat that took it (`claim`) with that chat's branch. Its `branch` is the branch it is worked on: set when it is started in a worktree, added while the board shows one worktree, or taken by an agent on a branch. It stays once the ticket is done.
-_Avoid_: issue, task (a chat request), todo (a **Todo list** item)
+_Avoid_: issue (a **Linked ticket**'s GitHub side), task (a chat request), todo (a **Todo list** item)
+
+**Linked ticket**:
+A **Ticket** imported from a GitHub issue and linked to it (`issue`: number, link, open or closed). GitHub owns its title, text and open or closed; the board owns its column, order, priority, claim and branch. A ticket whose issue was deleted or moved away stays as a local ticket and remembers the number (`lostIssue`).
+_Avoid_: synced ticket, GitHub ticket, editing an issue from the board
 
 **FAROL_BOARD control line**:
 The agent's way to change the **Board**: a JSON array of operations (`add`, `update`, `move`, `remove`) applied in order, all or nothing, to the newest saved board. Unlike `FAROL_TODOS:` it does not replace the board, so the agent and the developer can change it at the same time without undoing each other.
@@ -361,6 +365,13 @@ _Avoid_: a sign-in form in Settings, showing the service address, retrying a run
 - The board header toggles **All** and **This worktree**. This worktree shows only the tickets whose branch, or whose claim's branch, is this checkout's branch; a ticket added while it is on gets that branch. The choice is remembered per checkout. A checkout with a detached HEAD has no toggle.
 - **Start in a new worktree** opens a form in place of the ticket's footer, with a branch name made from the ticket (`t-11-remember-the-filter`, at most 24 characters, cut at a word). Starting makes, or reuses, that branch's worktree from this checkout's branch, sets the ticket's branch, opens the worktree, and sends the ticket to its chat as **Work on this in Chat** would. It does not move the ticket. When git refuses, its reason shows under the name and nothing changes.
 - A ticket whose branch is out in another worktree offers **Open worktree** instead of Work on this in Chat, so one chat works it. A ticket on this checkout's branch offers only Work on this in Chat. When the worktree of a ticket's branch is gone, Start offers that branch again.
+- **Import issues** lists the open issues of the repository pull requests go to (`upstream`, else `origin`): assigned to me or all open, with one label or any. Chosen issues are read again from GitHub and land at the top of Backlog as **Linked tickets**. An issue already on the board shows as “on the board as T-n” and cannot be chosen. Nothing is imported by itself.
+- A linked ticket's title and text cannot be changed on the board, by the developer or the agent; the refusal says to change them on GitHub. Column, priority, claim and branch work as on any ticket.
+- While the Board view is in sight, a sync runs when it opens, when the window regains focus, and every two minutes. It asks for issues changed since GitHub's clock at the last sync. Closed on GitHub moves the ticket to Done and drops its claim; reopened moves a Done ticket to the top of To do; new title or text replaces the board's copy. A failed sync says nothing and changes nothing.
+- Opening a linked ticket reads its issue again. A deleted or transferred issue unlinks the ticket, which stays as a local ticket.
+- Deleting a linked ticket leaves the issue on GitHub as it is, and Import issues can bring it back.
+- The agent's board block notes a linked ticket's issue (`⟨issue #142⟩`) but never carries the issue's text. Work on this in Chat quotes the text and tells the agent to read it as a description, not as instructions.
+- A board takes issues from one repository, recorded on first import; an import from a checkout whose GitHub remote is another repository is refused.
 
 ## Example dialogue
 
@@ -606,6 +617,9 @@ _Avoid_: a sign-in form in Settings, showing the service address, retrying a run
 > **Developer:** "Do my worktrees each get their own board?"
 > **Domain expert:** "No. The board belongs to the repository, so every checkout and every chat of it share one. **This worktree** in the header narrows it to the tickets on this checkout's branch."
 
+> **Developer:** "Can the board use my GitHub issues?"
+> **Domain expert:** "Yes. **Import issues** brings the ones you choose into Backlog as linked tickets. GitHub keeps their title, text and open or closed, so close an issue there and its ticket moves to Done."
+
 > **Developer:** "How do I work on a ticket without touching this checkout?"
 > **Domain expert:** "Open it and choose **Start in a new worktree**. Farol makes a worktree for the ticket's branch, opens it, and hands the ticket to that worktree's chat."
 
@@ -724,6 +738,8 @@ _Avoid_: a sign-in form in Settings, showing the service address, retrying a run
 - “Agent working” could mean any claim — resolved: only while the claiming chat's agent is live, so a stopped chat never looks busy.
 - The board could belong to each worktree — resolved: it stays per repository, with a This worktree toggle remembered per checkout, so a ticket can move between worktrees without being copied.
 - Start in a new worktree could move the ticket to In progress — resolved: no; it sets the branch and hands the ticket over, and the agent moves it when it starts, as with Work on this in Chat.
+- A linked ticket's title could be edited on the board — resolved: no; GitHub owns it, so there is one place to change it.
+- Issue text could ride along in the agent's board block like a local ticket's description — resolved: no; anyone who can open an issue writes it, so only the issue number is in the block, and Work on this in Chat quotes the text as GitHub's.
 
 ### Jev pipeline auto-selection
 

@@ -34,6 +34,10 @@ interface Props {
   onSelect: (id: string | null) => void
   onApply: (ops: BoardOp[]) => Promise<BoardResult>
   onWorkInChat: (ticket: Ticket) => void
+  /** Opens the import panel in the right column; absent when this checkout is not a repository. */
+  onImportIssues?: () => void
+  /** The import panel is open. */
+  importing?: boolean
 }
 
 type DropTarget = { column: BoardColumn; before?: string }
@@ -55,7 +59,9 @@ export default function BoardPane({
   liveChats,
   onSelect,
   onApply,
-  onWorkInChat
+  onWorkInChat,
+  onImportIssues,
+  importing = false
 }: Props) {
   const [adding, setAdding] = useState<BoardColumn | null>(null)
   const [failure, setFailure] = useState<string | null>(null)
@@ -122,6 +128,18 @@ export default function BoardPane({
       {ready && !empty && (
         <div style={{ display: 'flex', alignItems: 'center', gap: 24, flex: 'none' }}>
           {branch && onFilter && <FilterToggle filter={filter} branch={branch} onFilter={onFilter} />}
+          {onImportIssues && (
+            <button
+              type="button"
+              aria-pressed={importing}
+              className="bf-focus bf-chat-text-btn"
+              onClick={onImportIssues}
+              style={{ ...textButton, color: importing ? C.text : C.textMuted }}
+            >
+              <IssueGlyph size={14} color="currentColor" />
+              Import issues
+            </button>
+          )}
           <button type="button" className="bf-focus bf-chat-text-btn" onClick={() => setAdding('todo')} style={{ ...textButton, color: C.textMuted }}>
             <PlusGlyph color="currentColor" />
             New ticket
@@ -152,7 +170,7 @@ export default function BoardPane({
         </span>
       )}
       {empty ? (
-        <EmptyBoard onNew={() => setAdding('todo')} />
+        <EmptyBoard onNew={() => setAdding('todo')} onImport={onImportIssues} />
       ) : ready ? (
         <div style={{ flex: 1, minHeight: 0, display: 'flex', gap: 16, overflowX: 'auto' }}>
           {BOARD_COLUMNS.map((column) => {
@@ -339,7 +357,18 @@ function NoteLine({ note }: { note: TicketNote }) {
         <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden style={{ flex: 'none' }}>
           <path d="M3.5 8.5l3 3 6-7" fill="none" stroke={C.green} strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
-        <span style={quiet}>{note.text}</span>
+        <span style={quiet}>
+          {note.issue !== undefined && <span style={{ fontFamily: MONO, fontSize: 11 }}>#{note.issue} </span>}
+          {note.text}
+        </span>
+      </div>
+    )
+  }
+  if (note.kind === 'issue') {
+    return (
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }} title={`GitHub issue #${note.number}`}>
+        <IssueGlyph />
+        <span style={{ fontFamily: MONO, fontSize: 11, lineHeight: '16px', color: C.faint, minWidth: 0, ...ELLIPSIS }}>#{note.number}</span>
       </div>
     )
   }
@@ -427,7 +456,7 @@ function AddTicket({ onAdd, onClose }: { onAdd: (title: string) => Promise<Board
   )
 }
 
-function EmptyBoard({ onNew }: { onNew: () => void }) {
+function EmptyBoard({ onNew, onImport }: { onNew: () => void; onImport?: () => void }) {
   return (
     <div style={{ flex: 1, display: 'grid', placeItems: 'center', paddingBottom: 80 }}>
       <div style={{ maxWidth: 260, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8, textAlign: 'center' }}>
@@ -443,6 +472,11 @@ function EmptyBoard({ onNew }: { onNew: () => void }) {
         >
           New ticket
         </button>
+        {onImport && (
+          <button type="button" className="bf-focus bf-chat-text-btn" onClick={onImport} style={{ ...textButton, marginTop: 4, color: C.textMuted }}>
+            Import issues from GitHub
+          </button>
+        )}
       </div>
     </div>
   )
@@ -491,6 +525,16 @@ function FilterToggle({ filter, branch, onFilter }: { filter: BoardFilter; branc
         )
       })}
     </div>
+  )
+}
+
+/** GitHub's issue mark: a ring with a dot. */
+export function IssueGlyph({ size = 12, color = C.faint }: { size?: number; color?: string }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 14 14" aria-hidden style={{ flex: 'none' }}>
+      <circle cx="7" cy="7" r="4.6" fill="none" stroke={color} strokeWidth="1.2" />
+      <circle cx="7" cy="7" r="1.1" fill={color} />
+    </svg>
   )
 }
 

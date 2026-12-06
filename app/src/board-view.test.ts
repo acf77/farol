@@ -27,12 +27,24 @@ describe('ticketNote', () => {
     expect(ticketNote(ticket({ source: chat }), new Set(), NOW)).toEqual({ kind: 'source', text: 'From chat “Board” · 2h' })
     expect(ticketNote(ticket(), new Set(), NOW)).toBeNull()
   })
+
+  it('shows a linked ticket’s issue, and says when GitHub closed it', () => {
+    const issue = { number: 142, url: 'https://github.com/a/b/issues/142', state: 'open' as const, syncedAt: NOW }
+    expect(ticketNote(ticket({ issue, source: chat, branch: 'fix/142' }), new Set(), NOW)).toEqual({ kind: 'issue', number: 142 })
+    const closed = { ...issue, state: 'closed' as const, closedAt: NOW - 3_600_000 }
+    expect(ticketNote(ticket({ column: 'done', issue: closed }), new Set(), NOW)).toEqual({ kind: 'done', issue: 142, text: 'closed on GitHub · 1h' })
+    expect(ticketNote(ticket({ column: 'done', issue, changedAt: NOW - 60_000 }), new Set(), NOW)).toEqual({ kind: 'done', text: 'Done 1m ago' })
+  })
 })
 
 describe('ticketOrigin', () => {
   it('names where the ticket came from and when it changed', () => {
     expect(ticketOrigin(ticket({ source: chat }), NOW)).toBe('From chat “Board” · changed 20m ago')
     expect(ticketOrigin(ticket(), NOW)).toBe('Added here · changed 20m ago')
+    expect(ticketOrigin(ticket({ issue: { number: 1, url: 'https://github.com/a/b/issues/1', state: 'open', syncedAt: NOW - 120_000 } }), NOW)).toBe(
+      'Imported from GitHub · synced 2m ago'
+    )
+    expect(ticketOrigin(ticket({ lostIssue: 7 }), NOW)).toBe('#7 is no longer on GitHub · changed 20m ago')
   })
 })
 
