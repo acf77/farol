@@ -85,6 +85,10 @@ import WorkspaceGrid from './components/WorkspaceGrid'
 import BrowserPane from './components/BrowserPane'
 import ProjectRail, { remoteRowStatus } from './components/ProjectRail'
 import Sidebar from './components/Sidebar'
+import BoardPane from './components/BoardPane'
+import TicketPanel from './components/TicketPanel'
+import { useBoard, useLiveChats } from './hooks/useBoard'
+import { ticketTask, type Ticket } from '@shared/board'
 import GitPane from './components/GitPane'
 import type { SidebarTab } from './components/SidebarTabs'
 import { gitRailState, withGitState, type GitRailState } from './git-rail'
@@ -982,6 +986,14 @@ export function ProjectWorkspace({
   const [pipesCollapsed, setPipesCollapsed] = useState(false)
   /** The right column's tab: the Pipelines list, or the checkout's Changes. */
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>('pipelines')
+  /** The repository's board, and the ticket open in the right column while the board is on screen. */
+  const board = useBoard(project.path)
+  const [ticketId, setTicketId] = useState<string | null>(null)
+  const boardOnScreen = surfaces.includes('board')
+  useEffect(() => {
+    if (!boardOnScreen) setTicketId(null)
+  }, [boardOnScreen])
+  const openTicket = ticketId ? (board.board.tickets.find((t) => t.id === ticketId) ?? null) : null
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [clearChatConfirm, setClearChatConfirm] = useState(false)
@@ -2353,6 +2365,12 @@ export function ProjectWorkspace({
         run: () => workspace.show('terminal')
       },
       {
+        id: 'view-board',
+        label: 'Board view',
+        group: 'View',
+        run: () => workspace.show('board')
+      },
+      {
         id: 'view-chat-browser',
         label: 'Chat · Browser',
         detail: 'view',
@@ -2475,6 +2493,25 @@ export function ProjectWorkspace({
     [project.path, git.worktrees]
   )
 
+  /** Chats with an agent at work: any open project's, from events, and this one's own panes. */
+  const liveFromEvents = useLiveChats()
+  const liveChats = useMemo(() => {
+    const live = new Set(liveFromEvents)
+    for (const tab of tabs) {
+      for (const pane of Object.values(tab.panes)) {
+        if (pane.kind === 'agent' && AGENT_LIVE.has(pane.status)) live.add(pane.taskId)
+      }
+    }
+    return live
+  }, [liveFromEvents, tabs])
+
+  /** Hand a ticket to this checkout's chat, and put Chat beside the board to watch it move. */
+  const workOnTicket = (ticket: Ticket): void => {
+    sendAgentMessage(ticketTask(ticket))
+    setTicketId(null)
+    reveal('chat')
+  }
+
   return (
     <div
       style={{
@@ -2562,6 +2599,7 @@ export function ProjectWorkspace({
                     }
                     onOpenPipeline={showTerminal}
                     onViewDiff={() => workspace.show('code')}
+                    onOpenBoard={() => reveal('board')}
                     onNewChat={requestNewChat}
                     clearChatConfirm={clearChatConfirm}
                     onConfirmClearChat={() => clearChat(true)}
@@ -2605,6 +2643,22 @@ export function ProjectWorkspace({
                   />
                 </ErrorBoundary>
               ),
+              board: (
+                <ErrorBoundary compact>
+                  <BoardPane
+                    repoName={worktreeRepoName}
+                    board={board.board}
+                    loaded={board.loaded}
+                    error={board.error}
+                    checkouts={git.worktrees?.length ?? 1}
+                    selectedId={openTicket?.id ?? null}
+                    liveChats={liveChats}
+                    onSelect={setTicketId}
+                    onApply={board.apply}
+                    onWorkInChat={workOnTicket}
+                  />
+                </ErrorBoundary>
+              ),
               terminal: (
                 <TerminalPane
                   key={project.path}
@@ -2636,6 +2690,17 @@ export function ProjectWorkspace({
           />
         </div>
 
+        {openTicket && (
+          <TicketPanel
+            key={openTicket.id}
+            ticket={openTicket}
+            onApply={board.apply}
+            onClose={() => setTicketId(null)}
+            onWorkInChat={workOnTicket}
+          />
+        )}
+        {/* Kept mounted under an open ticket, so its rows stay as they were left. */}
+        <div style={{ display: openTicket ? 'none' : 'contents' }}>
         <Sidebar
           pipelines={pipelines}
           runs={branchRuns}
@@ -2686,6 +2751,7 @@ export function ProjectWorkspace({
             ) : undefined
           }
         />
+        </div>
       </div>
 
       <CommandPalette open={paletteOpen} items={paletteItems} onClose={() => setPaletteOpen(false)} />

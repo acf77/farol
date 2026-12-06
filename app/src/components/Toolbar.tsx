@@ -49,14 +49,15 @@ const menuItem: React.CSSProperties = {
   color: C.text
 }
 
-/** `digit` is the ⌘ shortcut; the Chat · Browser preset has none, so Split keeps ⌘5. */
+/** `digit` is the ⌘ shortcut; the Chat · Browser preset has none, so Split keeps ⌘5 and Board takes ⌘6. */
 const VIEWS: { key: View; label: string; digit?: string }[] = [
   { key: 'chat', label: 'Chat', digit: '1' },
   { key: 'code', label: 'Code', digit: '2' },
   { key: 'terminal', label: 'Terminal', digit: '3' },
   { key: 'browser', label: 'Browser', digit: '4' },
   { key: 'chat-browser', label: 'Chat · Browser' },
-  { key: 'split', label: 'Split', digit: '5' }
+  { key: 'split', label: 'Split', digit: '5' },
+  { key: 'board', label: 'Board', digit: '6' }
 ]
 
 const viewTitle = (v: (typeof VIEWS)[number]): string => (v.digit ? `${v.label} (⌘${v.digit})` : v.label)
@@ -219,7 +220,7 @@ export default function Toolbar({
 }: Props) {
   const [splitOpen, setSplitOpen] = useState(false)
 
-  /** ⌘1–⌘5 jump between the views, as the segment tooltips promise. */
+  /** ⌘1–⌘6 jump between the views, as the segment tooltips promise. */
   useEffect(() => {
     if (!project) return
     const onKey = (e: KeyboardEvent): void => {

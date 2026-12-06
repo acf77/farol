@@ -84,6 +84,7 @@ import {
 } from '../shared/agent-context'
 import {
   GIT_MARKER,
+  allControlLines,
   appendControlLines,
   flushControlLines,
   lastControlLine,
@@ -121,6 +122,17 @@ import {
   type Todo,
   type TodoStore
 } from '../shared/todos'
+import {
+  BOARD_MARKER,
+  BOARD_COLUMNS,
+  boardSummary,
+  emptyBoard,
+  formatBoard,
+  parseBoardOps,
+  type Board,
+  type BoardChange,
+  type BoardStore
+} from '../shared/board'
 import type { CustomPromptStore } from './custom-prompts'
 import {
   isWriteToolName,
@@ -285,6 +297,11 @@ interface Task {
   guidance: string[]
   pipelineRuns: PipelineActivity[]
   todos: Todo[]
+  /** The repository's board as of the attempt's start; refreshed after each saved change. */
+  board: Board
+  boardSeq: number
+  /** Why the agent's last board line was refused; told to it on the next turn, then cleared. */
+  boardRefusal?: string
   /** The `<custom_instructions>` block, re-read every attempt; never stored in the chat. */
   customInstructions: string
   /** The chat so far, and the CLI session that already holds it. */
@@ -362,6 +379,14 @@ type CycleScan = ControlLineState & {
   todoAt?: number
   /** Why the last todo save failed. */
   todoFailure?: string
+  /** How much of `control` the board scan has read, so a line is applied once. */
+  boardSeen: number
+  /** Board changes in the order their lines came; the turn waits for them. */
+  boardSaves: Promise<void>
+  /** What this run's board lines changed, for the one card the run shows. */
+  boardChanges: BoardChange[]
+  /** Why board lines of this run were refused. */
+  boardErrors: string[]
   questions?: AgentQuestion[]
   questionId?: string
 }
@@ -829,7 +854,9 @@ export class AgentController {
     /** Each agent run reports here, so the memory it and its children use is counted. */
     private procs?: ProcRegistry,
     /** Without it, `FAROL_GIT` lines are not offered or acted on. */
-    private gitActions?: GitActions
+    private gitActions?: GitActions,
+    /** Without it, the board is not offered and `FAROL_BOARD` lines are ignored. */
+    private boardStore?: BoardStore
   ) {}
 
   /** A new message in a chat that already has a task: it follows up unless the chat is busy. */
@@ -890,6 +917,8 @@ export class AgentController {
       guidance: [],
       pipelineRuns: [],
       todos: [],
+      board: emptyBoard(),
+      boardSeq: 0,
       customInstructions: '',
       context: newAgentContext(clean),
       resumeAbandoned: false,
@@ -1879,6 +1908,7 @@ export class AgentController {
         scan.output = (scan.output + chunk).slice(-SCAN_WINDOW)
         appendControlLines(scan, chunk)
         this.noteTodoLine(task, scan)
+        this.noteBoardLines(task, scan)
         check()
       },
       turn: (text) => {
@@ -1887,6 +1917,7 @@ export class AgentController {
         scan.output = (`${scan.output}\n${text}`).slice(-SCAN_WINDOW)
         appendControlLines(scan, `${text}\n`)
         this.noteTodoLine(task, scan)
+        this.noteBoardLines(task, scan)
         check()
       },
       tool: (event) => {
@@ -1932,6 +1963,75 @@ export class AgentController {
   private async loadTodos(task: Task): Promise<void> {
     if (!this.todoStore) return
     task.todos = await this.todoStore.load(task.request.checkout).catch(() => task.todos)
+  }
+
+  private async loadBoard(task: Task): Promise<void> {
+    if (!this.boardStore) return
+    task.board = await this.boardStore
+      .load(task.request.checkout)
+      .then(({ board }) => board)
+      .catch(() => task.board)
+  }
+
+  /**
+   * Apply each new board line the moment it is complete, in order, so the board follows the run. A
+   * line still queued when the chat is stopped or cleared is dropped; the one already saving finishes.
+   */
+  private noteBoardLines(task: Task, scan: CycleScan): void {
+    if (!this.boardStore) return
+    const lines = allControlLines(scan.control.slice(scan.boardSeen), BOARD_MARKER)
+    scan.boardSeen = scan.control.length
+    if (task.disposeWhenIdle) return
+    for (const line of lines) scan.boardSaves = scan.boardSaves.then(() => this.saveBoardLine(task, scan, line))
+  }
+
+  private async saveBoardLine(task: Task, scan: CycleScan, line: string): Promise<void> {
+    if (task.cancelled || task.disposeWhenIdle || !this.boardStore) return
+    const parsed = parseBoardOps(line)
+    if ('error' in parsed) {
+      scan.boardErrors.push(parsed.error)
+      return
+    }
+    const chat = { chatId: task.request.id, title: turnPreview(task.context.task) }
+    const branch = task.turnBranch
+    try {
+      const result = await this.boardStore.apply(task.request.checkout, parsed.ops, {
+        kind: 'agent',
+        chat,
+        ...(branch ? { branch } : {})
+      })
+      if (!result.ok) {
+        scan.boardErrors.push(result.error)
+        return
+      }
+      task.board = result.board
+      scan.boardChanges.push(...result.changes)
+    } catch (error) {
+      scan.boardErrors.push(error instanceof Error ? error.message : 'Could not save the board')
+    }
+  }
+
+  /** Read the last lines and wait for the run's board changes, so none is still writing when the turn settles. */
+  private async drainBoard(task: Task, scan: CycleScan): Promise<void> {
+    this.noteBoardLines(task, scan)
+    await scan.boardSaves
+  }
+
+  /** One card for the run's board lines: what changed, or why a line was refused. */
+  private endBoard(task: Task, scan: CycleScan): void {
+    if (task.disposeWhenIdle) return
+    const refused = scan.boardErrors.length ? `Board not changed: ${scan.boardErrors.join(' ')}` : undefined
+    task.boardRefusal = refused
+    if (!scan.boardChanges.length && !refused) return
+    const summary = scan.boardChanges.length ? boardSummary(scan.boardChanges) : ''
+    this.emit({
+      kind: 'tool',
+      taskId: task.request.id,
+      toolId: `${task.request.id}:board:${++task.boardSeq}`,
+      name: 'board',
+      detail: [summary, refused].filter(Boolean).join(' · '),
+      state: refused ? 'error' : 'done'
+    })
   }
 
   private async loadGitEnabled(task: Task): Promise<void> {
@@ -2556,6 +2656,7 @@ export class AgentController {
       return { kind: 'done' }
     }
     this.endTodos(task, scan)
+    this.endBoard(task, scan)
     this.applyHandoff(task, scan.control)
     const asked = this.questionsAfterRun(task, attempt, scan)
     if (asked) return asked
@@ -2619,6 +2720,10 @@ export class AgentController {
       toolNames: [],
       controlSeen: 0,
       todoSaves: Promise.resolve(),
+      boardSeen: 0,
+      boardSaves: Promise.resolve(),
+      boardChanges: [],
+      boardErrors: [],
       workCalls: 0
     }
     const policy = await this.resolveToolPolicy(task, opening.text, attempt)
@@ -2645,6 +2750,7 @@ export class AgentController {
         })
     this.observeTools(task, policy, scan.toolNames, attempt)
     await this.drainTodos(task, scan)
+    await this.drainBoard(task, scan)
     if (task.askEpoch !== epoch) return { kind: 'done' }
     await this.noteTreeChange(task, scan, before)
     return await this.cycleAfterRun(task, attempt, scan, code, opening)
@@ -2778,6 +2884,7 @@ export class AgentController {
     try {
       for (attempt = 1; attempt <= maxAttempts && !task.cancelled; attempt++) {
         await this.loadTodos(task)
+        await this.loadBoard(task)
         await this.loadCustomInstructions(task)
         await this.loadGitEnabled(task)
         const result = await this.runCycleAttempt(task, opening, attempt)
@@ -2835,6 +2942,7 @@ export class AgentController {
       plan ? '' : mandatoryNote,
       this.gitContext(task),
       this.todoContext(task),
+      this.boardContext(task),
       `Handoff note: another agent may take the next turn of this chat without seeing this conversation. When the work's state changed this turn, put one line ${HANDOFF_MARKER} "<JSON string>" just before your final marker: what is done, decisions made, dead ends, and the next step, in at most ${MAX_HANDOFF_CHARS} characters. It replaces the previous note; omit it when nothing changed.`,
       plan
         ? `Do not run validation pipelines in Plan mode.`
@@ -2879,6 +2987,20 @@ export class AgentController {
       `Keep one of your items in_progress while you work. When you stop, none of your items stays in_progress: completed, or pending if work remains. Add no items for validation that Farol runs. Each item below may end with a ⟨note⟩ that says where it came from; it is not part of content, so do not copy it. A one-step request on an empty list needs neither line.`,
       formatTodos(task.todos, viewer)
     ].join('\n')
+  }
+
+  private boardContext(task: Task): string {
+    if (!this.boardStore) return ''
+    const columns = BOARD_COLUMNS.join('|')
+    return [
+      `Board (one per repository, shared by every chat and checkout of it; the developer edits it too). Tickets hold work that outlives this request; the todo list holds the steps of this request.`,
+      `To change the board, put one line ${BOARD_MARKER} followed by a JSON array of changes before your final marker. Farol applies them in order, all or none: {"op":"add","title":"...","description":"...","column":"${columns}","priority":"high|medium|low"}, {"op":"update","id":"T-3","title":"...","description":"...","priority":"..."}, {"op":"move","id":"T-3","column":"done"}, {"op":"remove","id":"T-3"}. A new ticket goes to todo unless you name a column. Use only ids listed below, or ids your own earlier changes in the same line created (they are numbered from the board's next number, T-${task.board.next}).`,
+      `Add tickets when the developer asks you to plan work onto the board or to record follow-up work. When you start on a ticket, or the developer asks you to work on one, move it to in_progress in the first line of your reply; when its work is finished and validation passed, move it to done. Leave other chats' tickets alone, and remove a ticket only when the developer asks. A ticket may end with a ⟨note⟩ that says where it came from; it is not part of the title. Skip the line when nothing on the board changes.`,
+      task.boardRefusal ? `Your last ${BOARD_MARKER} line was refused, so nothing changed: ${task.boardRefusal.replace(/^Board not changed: /, '')}` : '',
+      formatBoard(task.board, { chatId: task.request.id, now: Date.now() })
+    ]
+      .filter(Boolean)
+      .join('\n')
   }
 
   private pipelineHistory(task: Task): string {

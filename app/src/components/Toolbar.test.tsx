@@ -39,7 +39,7 @@ describe('Toolbar view switcher', () => {
   it('offers Chat · Browser right after Browser', () => {
     mount('chat')
     const labels = screen.getAllByRole('radio').map((el) => el.textContent)
-    expect(labels).toEqual(['Chat', 'Code', 'Terminal', 'Browser', PRESET, 'Split'])
+    expect(labels).toEqual(['Chat', 'Code', 'Terminal', 'Browser', PRESET, 'Split', 'Board'])
   })
 
   it('requests the chat and browser layout when picked', () => {
@@ -60,19 +60,20 @@ describe('Toolbar view switcher', () => {
     expect(checked('Split')).toBe('false')
     cleanup()
 
-    for (const view of ['chat', 'code', 'terminal', 'browser', 'split', null] as const) {
+    for (const view of ['chat', 'code', 'terminal', 'browser', 'split', 'board', null] as const) {
       mount(view)
       expect(checked(PRESET)).toBe('false')
       cleanup()
     }
   })
 
-  it('keeps ⌘4 on Browser and ⌘5 on Split', () => {
+  it('keeps ⌘4 on Browser and ⌘5 on Split, and puts Board on ⌘6', () => {
     const onView = mount('chat', { path: '/repo' } as Project)
     fireEvent.keyDown(window, { key: '4', metaKey: true })
     fireEvent.keyDown(window, { key: '5', metaKey: true })
     fireEvent.keyDown(window, { key: '6', metaKey: true })
-    expect(onView.mock.calls).toEqual([['browser'], ['split']])
+    fireEvent.keyDown(window, { key: '7', metaKey: true })
+    expect(onView.mock.calls).toEqual([['browser'], ['split'], ['board']])
   })
 })
 

@@ -65,8 +65,10 @@ import { resolvePipeline, topoSort, validateRunnable } from '../shared/graph'
 import { appendTail, plainText } from '../shared/terminal'
 import { AgentController } from './agent-controller'
 import { createTodoStore } from './todos'
+import { createBoardStore } from './board'
 import { createCustomPromptStore } from './custom-prompts'
 import { mergeTodos, parseTodos } from '../shared/todos'
+import { boardOpsFrom } from '../shared/board'
 import { closedProjects } from '../shared/session'
 import { owningWorktree } from '../shared/worktree'
 import { CHECKOUT_LOCKED, awaitIdle, checkoutLocked, lockCheckout, unlockCheckout } from './checkout-lock'
@@ -133,6 +135,12 @@ const todos = createTodoStore(
   (event) => send('todos:changed', event)
 )
 const prompts = createCustomPromptStore(() => app.getPath('userData'), pipelineStoreRootFor)
+// One board per repository: linked worktrees resolve to the primary checkout, like pipelines.
+const boards = createBoardStore(
+  () => app.getPath('userData'),
+  pipelineStoreRootFor,
+  (event) => send('board:changed', event)
+)
 const agents = new AgentController(
   runner,
   (event) => send('agent:event', event),
@@ -146,7 +154,8 @@ const agents = new AgentController(
       }
     : undefined,
   procs,
-  { enabled: async () => (await loadSettings()).gitActions, branch: managedBranch, run: runManagedGitAction }
+  { enabled: async () => (await loadSettings()).gitActions, branch: managedBranch, run: runManagedGitAction },
+  boards
 )
 const head = new HeadWatcher(async (cwd) =>
   send('git:changed', { projectPath: cwd, info: await gitInfo(cwd) })
@@ -921,6 +930,20 @@ function registerSessionIpc(): void {
     const checkouts = await Promise.all(paths.map(checkoutOf))
     if (!checkouts.includes(key)) throw new Error('Not an open checkout')
     await todos.save(key, mergeTodos(previous, next, undefined, Date.now()), previous)
+  })
+  ipcMain.handle('board:load', async (_e, projectPath: unknown) => {
+    if (typeof projectPath !== 'string' || !projectPath.trim()) throw new Error('Invalid project path')
+    return boards.load(await checkoutOf(projectPath))
+  })
+  ipcMain.handle('board:apply', async (_e, projectPath: unknown, value: unknown) => {
+    if (typeof projectPath !== 'string' || !projectPath.trim()) throw new Error('Invalid project path')
+    const checkout = await checkoutOf(projectPath)
+    const { paths } = await loadOpenProjects()
+    const checkouts = await Promise.all(paths.map(checkoutOf))
+    if (!checkouts.includes(checkout)) throw new Error('Not an open checkout')
+    const parsed = boardOpsFrom(value)
+    if ('error' in parsed) return { ok: false, error: parsed.error }
+    return boards.apply(checkout, parsed.ops, { kind: 'developer' })
   })
   ipcMain.handle('pipelines:load', async (_e, projectPath: string) => {
     void pipelineFiles.watch(projectPath)

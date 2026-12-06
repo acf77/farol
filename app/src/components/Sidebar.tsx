@@ -3,7 +3,7 @@ import type { GitStatus, Pipeline, PipelineNode, StepState } from '@shared/types
 import { topoSort } from '@shared/graph'
 import { ago } from '@shared/ago'
 import { C, MONO, ELLIPSIS, BARE_BUTTON } from '../theme'
-import { SIDE_RAIL_WIDTH, sideCardStyle, sidePanelShellStyle, useCollapseRail } from './side-panel'
+import { PIPELINE_PANEL_WIDTH, SIDE_RAIL_WIDTH, sideCardStyle, sidePanelShellStyle, useCollapseRail } from './side-panel'
 import type { DetailLog, RunState } from '../types'
 import FilesChanged from './FilesChanged'
 import TurnPanel from './chat/TurnPanel'
@@ -43,7 +43,6 @@ interface Props {
   git?: GitRailState | null
 }
 
-const PIPELINE_PANEL_WIDTH = 300
 /** The Output section shows this many of the newest log lines. */
 const OUTPUT_LINES = 6
 
