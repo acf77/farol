@@ -1,10 +1,11 @@
 /**
- * Farol's own GitHub client for pull requests: the API, as the signed-in user
- * (`githubFetch`), instead of the `gh` CLI. Answers come back in the shapes the CLI
+ * Farol's own GitHub client for pull requests and the board's issues: the API, as the
+ * signed-in user (`githubFetch`), instead of the `gh` CLI. Answers come back in the shapes the CLI
  * printed, so `github.ts` reads either source the same way. Only github.com is spoken
  * to; any other remote is left to the CLI.
  */
 
+import type { GitHubIssue, IssueFilter, IssueRepo } from '../shared/board-issues'
 import { isSafeBranchName } from '../shared/git-status'
 import { GitHubSignInRequired } from '../shared/remote'
 import type { MergeStrategy } from '../shared/types'
@@ -108,11 +109,8 @@ interface ApiBody {
   errors?: { message?: string }[]
 }
 
-/**
- * One API call. A network failure means GitHub could not be asked, so the CLI may take
- * over; an HTTP error is GitHub's own answer and is reported as it is.
- */
-async function call(path: string, init?: RequestInit): Promise<unknown> {
+/** GitHub's answer as it came, with the clock it answered at. A network failure means GitHub could not be asked. */
+async function request(path: string, init?: RequestInit): Promise<{ res: Response; body: ApiBody & Obj; date?: number }> {
   let res: Response
   try {
     res = await githubFetch(path, init)
@@ -120,11 +118,26 @@ async function call(path: string, init?: RequestInit): Promise<unknown> {
     if (err instanceof GitHubSignInRequired) throw err
     throw new GitHubUnavailable('Could not reach GitHub.')
   }
-  const body = (await res.json().catch(() => ({}))) as ApiBody
-  if (res.ok) return body
-  if (res.status === 404) throw new GitHubReply('GitHub could not find this repository, or this sign-in has no access to it.')
+  const body = (await res.json().catch(() => ({}))) as ApiBody & Obj
+  const date = Date.parse(res.headers.get('date') ?? '')
+  return { res, body, ...(Number.isFinite(date) ? { date } : {}) }
+}
+
+/** GitHub's refusal, worded to be shown. */
+function refusal(res: Response, body: ApiBody): GitHubReply {
+  if (res.status === 404) return new GitHubReply('GitHub could not find this repository, or this sign-in has no access to it.')
   const detail = body.errors?.find((error) => error.message)?.message
-  throw new GitHubReply([body.message ?? `GitHub replied HTTP ${res.status}`, detail].filter(Boolean).join(': '))
+  return new GitHubReply([body.message ?? `GitHub replied HTTP ${res.status}`, detail].filter(Boolean).join(': '))
+}
+
+/**
+ * One API call. A network failure means GitHub could not be asked, so the CLI may take
+ * over; an HTTP error is GitHub's own answer and is reported as it is.
+ */
+async function call(path: string, init?: RequestInit): Promise<unknown> {
+  const { res, body } = await request(path, init)
+  if (res.ok) return body
+  throw refusal(res, body)
 }
 
 const JSON_HEADERS = { 'Content-Type': 'application/json' }
@@ -257,3 +270,112 @@ export async function mergePullRequestApi(ref: RepoRef, number: number, strategy
   })) as { message?: string }
   return done.message ?? `Pull request #${number} merged (${strategy}).`
 }
+
+/* ------------------------------------------------------------------ issues */
+
+/** Pages of 100 an issue listing reads at most: enough for any board, bounded for any repository. */
+const ISSUE_PAGES = 5
+const SYNC_PAGES = 10
+
+const time = (value: unknown): number | undefined => {
+  const at = typeof value === 'string' ? Date.parse(value) : NaN
+  return Number.isFinite(at) ? at : undefined
+}
+
+/** One issue from GitHub's JSON; pull requests and anything misshapen are dropped. */
+export function issueFromApi(value: unknown, ref: IssueRepo): GitHubIssue | null {
+  if (!isObj(value) || 'pull_request' in value) return null
+  const { number, title, body, html_url: url, state } = value
+  if (typeof number !== 'number' || !Number.isInteger(number) || number <= 0) return null
+  if (typeof title !== 'string' || typeof url !== 'string' || (state !== 'open' && state !== 'closed')) return null
+  // An issue moved to another repository answers from there: it is no longer this board's.
+  const expected = `https://github.com/${ref.owner}/${ref.repo}/issues/${number}`.toLowerCase()
+  if (url.toLowerCase() !== expected) return null
+  const labels = Array.isArray(value.labels)
+    ? value.labels.flatMap((label) => (isObj(label) && typeof label.name === 'string' ? [label.name] : typeof label === 'string' ? [label] : []))
+    : []
+  const closedAt = time(value.closed_at)
+  return {
+    number,
+    title,
+    body: typeof body === 'string' ? body : '',
+    url,
+    state,
+    labels,
+    createdAt: time(value.created_at) ?? 0,
+    updatedAt: time(value.updated_at) ?? 0,
+    ...(state === 'closed' && closedAt !== undefined ? { closedAt } : {})
+  }
+}
+
+const issuesPath = (ref: IssueRepo): string => `/repos/${encodeURIComponent(ref.owner)}/${encodeURIComponent(ref.repo)}/issues`
+
+/** Every page of an issue listing, up to `pages`, with GitHub's clock at the first answer. */
+async function issuePages(ref: IssueRepo, query: URLSearchParams, pages: number): Promise<{ issues: GitHubIssue[]; serverTime?: number }> {
+  const issues: GitHubIssue[] = []
+  let serverTime: number | undefined
+  for (let page = 1; page <= pages; page++) {
+    query.set('per_page', '100')
+    query.set('page', String(page))
+    const { res, body, date } = await request(`${issuesPath(ref)}?${query}`)
+    if (!res.ok) throw res.status === 404 ? new GitHubReply(`GitHub could not find ${ref.owner}/${ref.repo}, or this sign-in has no access to it.`) : refusal(res, body)
+    serverTime ??= date
+    if (!Array.isArray(body)) throw badReply()
+    for (const entry of body as unknown[]) {
+      const issue = issueFromApi(entry, ref)
+      if (issue) issues.push(issue)
+    }
+    if ((body as unknown[]).length < 100) break
+  }
+  return { issues, ...(serverTime !== undefined ? { serverTime } : {}) }
+}
+
+let me: { login: string; at: number } | null = null
+
+/** The signed-in GitHub account's login, asked once in a while. */
+async function githubLogin(): Promise<string> {
+  if (me && Date.now() - me.at < 10 * 60_000) return me.login
+  const user = await call('/user')
+  if (!isObj(user) || typeof user.login !== 'string' || !user.login) throw badReply()
+  me = { login: user.login, at: Date.now() }
+  return user.login
+}
+
+/** Open issues for the import panel: assigned to the signed-in account, or all, with one label or any. */
+export async function listOpenIssues(ref: IssueRepo, filter: IssueFilter): Promise<{ issues: GitHubIssue[]; serverTime?: number }> {
+  const query = new URLSearchParams({ state: 'open', sort: 'updated', direction: 'desc' })
+  if (filter.scope === 'mine') query.set('assignee', await githubLogin())
+  if (filter.label) query.set('labels', filter.label)
+  return issuePages(ref, query, ISSUE_PAGES)
+}
+
+/** Every issue changed since `since` (GitHub's clock), open or closed: one listing covers a whole sync. */
+export async function issuesChangedSince(ref: IssueRepo, since: number): Promise<{ issues: GitHubIssue[]; serverTime?: number }> {
+  const query = new URLSearchParams({ state: 'all', sort: 'updated', direction: 'asc', since: new Date(since).toISOString() })
+  return issuePages(ref, query, SYNC_PAGES)
+}
+
+/** The repository's label names, for the import panel's menu. */
+export async function listIssueLabels(ref: IssueRepo): Promise<string[]> {
+  const body = await call(`/repos/${encodeURIComponent(ref.owner)}/${encodeURIComponent(ref.repo)}/labels?per_page=100`)
+  if (!Array.isArray(body)) throw badReply()
+  return body.flatMap((label) => (isObj(label) && typeof label.name === 'string' ? [label.name] : []))
+}
+
+/** One issue as GitHub has it now, or "gone" when it was deleted or moved to another repository. */
+export async function fetchIssue(ref: IssueRepo, number: number): Promise<{ issue: GitHubIssue | 'gone'; serverTime?: number }> {
+  const { res, body, date } = await request(`${issuesPath(ref)}/${number}`)
+  const at = date !== undefined ? { serverTime: date } : {}
+  if (res.status === 410) return { issue: 'gone', ...at }
+  if (res.status === 404) {
+    // A missing repository is not a missing issue: only an issue GitHub cannot find here is gone.
+    const repo = await request(`/repos/${encodeURIComponent(ref.owner)}/${encodeURIComponent(ref.repo)}`)
+    if (!repo.res.ok) throw new GitHubReply(`GitHub could not find ${ref.owner}/${ref.repo}, or this sign-in has no access to it.`)
+    return { issue: 'gone', ...at }
+  }
+  if (!res.ok) throw refusal(res, body)
+  if (isObj(body) && 'pull_request' in body) return { issue: 'gone', ...at }
+  const issue = issueFromApi(body, ref)
+  return { issue: issue ?? 'gone', ...at }
+}
+

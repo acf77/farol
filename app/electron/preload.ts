@@ -60,6 +60,10 @@ const api: FarolApi = {
   board: {
     load: (projectPath) => ipcRenderer.invoke('board:load', projectPath),
     apply: (projectPath, ops) => ipcRenderer.invoke('board:apply', projectPath, ops),
+    issues: (projectPath, filter) => ipcRenderer.invoke('board:issues', projectPath, filter),
+    importIssues: (projectPath, numbers) => ipcRenderer.invoke('board:importIssues', projectPath, numbers),
+    syncIssues: (projectPath) => ipcRenderer.invoke('board:syncIssues', projectPath),
+    refreshIssue: (projectPath, ticketId) => ipcRenderer.invoke('board:refreshIssue', projectPath, ticketId),
     onChanged: (cb) => on('board:changed', cb)
   },
   pipelines: {

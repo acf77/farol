@@ -22,6 +22,7 @@ import type { ProviderUsage } from './usage'
 import type { SpendKeyStatus, SpendProvider, SpendReport } from './spend'
 import type { Todo } from './todos'
 import type { Board, BoardOp, BoardResult } from './board'
+import type { IssueFilter, IssueList, IssueResult } from './board-issues'
 import type { CustomPrompt, CustomPromptSet } from './custom-prompts'
 import type { ProcSnapshot } from './proc'
 import type { BrowserBounds, BrowserEvent, BrowserState } from './browser'
@@ -664,6 +665,14 @@ export interface FarolApi {
     load(projectPath: string): Promise<{ key: string; board: Board }>
     /** The developer's edit, applied all or nothing to the newest board. */
     apply(projectPath: string, ops: BoardOp[]): Promise<BoardResult>
+    /** Open issues the import panel lists, or why GitHub cannot be asked. */
+    issues(projectPath: string, filter: IssueFilter): Promise<IssueList>
+    /** Bring issues onto the board, read fresh from GitHub. */
+    importIssues(projectPath: string, numbers: number[]): Promise<IssueResult>
+    /** Bring linked tickets in line with GitHub; a board with no issues asks nothing. */
+    syncIssues(projectPath: string): Promise<IssueResult>
+    /** Read one linked ticket's issue again. */
+    refreshIssue(projectPath: string, ticketId: string): Promise<IssueResult>
     onChanged(cb: (event: { key: string; board: Board }) => void): () => void
   }
   pipelines: {
