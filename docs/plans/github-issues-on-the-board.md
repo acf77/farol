@@ -1,6 +1,6 @@
 # Plan: GitHub issues on the board
 
-Status: proposed · Owner: TBD · Builds on ADR 0010 (ticket board per repository) and ADR 0008 (first-party GitHub API). Write an ADR once Phase 1 lands.
+Status: Phase 1 built (ADR 0011) · Phases 2 and 3 proposed · Builds on ADR 0010 (ticket board per repository) and ADR 0008 (first-party GitHub API).
 
 Design: Paper file "Farol — Redesign", artboards **Farol — Workspace · Board · Import issues** and **Board — GitHub issues**.
 
@@ -91,6 +91,7 @@ These calls reuse the errors that `call()` already maps: signed out, no github.c
 ## Phases
 
 1. **Read and link.** Model fields, the import panel, read-only linked tickets, sync with closed → Done and reopened → To do, delete as unlink, and the signed-out and no-remote states. Tests: op refusals for linked fields, sync batch rules, import dedupe, and `since` handling with mocked `githubFetch`.
+   Built. Two parts of Phase 3 came early because they are about safety, not features: the board prompt names a linked ticket's issue and never carries its text, and Work on this in Chat quotes the text as GitHub's. A deleted or transferred issue is noticed when its ticket is opened (one `GET` of that issue), since the `since` listing cannot report it.
 2. **Write back.** The close-issue banner and Create issue on a local ticket. Tests: banner shows only on a move into Done and never closes by itself.
 3. **Agent.** The `⟨issue #n⟩` note, the `Fixes #n` line in `ticketTask`, the untrusted-text handling, and the prompt tests.
 

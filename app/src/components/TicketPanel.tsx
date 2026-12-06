@@ -14,7 +14,7 @@ import {
 import { branchNameError } from '@shared/worktree'
 import { BARE_BUTTON, C, ELLIPSIS, EYEBROW, MONO } from '../theme'
 import { ticketBranchName, ticketOrigin, type TicketPlace } from '../board-view'
-import { BranchGlyph } from './BoardPane'
+import { BranchGlyph, IssueGlyph } from './BoardPane'
 import { PIPELINE_PANEL_WIDTH, sidePanelShellStyle } from './side-panel'
 
 /** Starting a ticket in its own worktree, from this checkout. */
@@ -41,7 +41,8 @@ interface Props {
 /**
  * One ticket, in the right column while it is selected on the board. Edits save as they are made
  * (a field on leaving it); delete asks once, in place. A ticket whose branch another worktree has
- * out is opened there rather than worked on here, so two chats never take the same ticket.
+ * out is opened there rather than worked on here, so two chats never take the same ticket. A ticket
+ * linked to a GitHub issue shows the issue's title and text as they are on GitHub, not as fields.
  */
 export default function TicketPanel({ ticket, onApply, onClose, onWorkInChat, worktree }: Props) {
   const [failure, setFailure] = useState<string | null>(null)
@@ -50,6 +51,7 @@ export default function TicketPanel({ ticket, onApply, onClose, onWorkInChat, wo
   const [starting, setStarting] = useState(false)
   const place = worktree?.place ?? 'none'
   const canStart = !!worktree && (place === 'none' || place === 'gone')
+  const issue = ticket.issue
 
   const apply = async (ops: BoardOp[]): Promise<void> => {
     const result = await onApply(ops)
@@ -86,6 +88,9 @@ export default function TicketPanel({ ticket, onApply, onClose, onWorkInChat, wo
       </div>
 
       <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 20, paddingTop: 20 }}>
+        {issue ? (
+          <h2 style={{ margin: 0, fontSize: 16, lineHeight: '24px', fontWeight: 400, color: C.text, overflowWrap: 'anywhere', userSelect: 'text' }}>{ticket.title}</h2>
+        ) : (
         <textarea
           aria-label="Title"
           rows={1}
@@ -102,6 +107,7 @@ export default function TicketPanel({ ticket, onApply, onClose, onWorkInChat, wo
           }}
           style={{ ...plainField, fontSize: 16, lineHeight: '24px', color: C.text }}
         />
+        )}
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           <Field label="Column">
@@ -167,6 +173,37 @@ export default function TicketPanel({ ticket, onApply, onClose, onWorkInChat, wo
               })}
             </div>
           </Field>
+          {issue && (
+            <Field label="Issue">
+              <div style={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <span style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                  <IssueGlyph color={issue.state === 'open' ? C.green : C.faint} />
+                  <span style={{ fontFamily: MONO, fontSize: 12, lineHeight: '16px', color: C.text }}>#{issue.number}</span>
+                  <span style={{ fontSize: 12, lineHeight: '16px', fontWeight: 300, color: C.textMuted }}>{issue.state}</span>
+                </span>
+                <button
+                  type="button"
+                  className="bf-focus bf-chat-text-btn"
+                  title={`Open #${issue.number} on GitHub`}
+                  aria-label={`Open #${issue.number} on GitHub`}
+                  onClick={() => window.open(issue.url, '_blank', 'noopener,noreferrer')}
+                  style={{ ...BARE_BUTTON, display: 'flex', alignItems: 'center', gap: 4, fontSize: 12, lineHeight: '16px', color: C.textMuted, cursor: 'pointer' }}
+                >
+                  GitHub
+                  <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden>
+                    <path d="M3.5 2.5h4v4M7.3 2.7L2.5 7.5" fill="none" stroke="currentColor" strokeWidth="1.1" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                </button>
+              </div>
+            </Field>
+          )}
+          {!issue && ticket.lostIssue && (
+            <Field label="Issue">
+              <span style={{ fontSize: 12, lineHeight: '16px', fontWeight: 300, color: C.faint }}>
+                <span style={{ fontFamily: MONO, fontSize: 11 }}>#{ticket.lostIssue}</span> is no longer on GitHub
+              </span>
+            </Field>
+          )}
           {ticket.branch && (
             <Field label="Branch">
               <div title={ticket.branch} style={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -178,7 +215,18 @@ export default function TicketPanel({ ticket, onApply, onClose, onWorkInChat, wo
         </div>
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-          <span style={EYEBROW}>Description</span>
+          <span style={EYEBROW}>
+            Description
+            {issue && <span style={{ fontWeight: 300, letterSpacing: 0, textTransform: 'none' }}> · from the issue</span>}
+          </span>
+          {issue ? (
+            <div
+              aria-label="Description"
+              style={{ fontSize: 13, lineHeight: '20px', fontWeight: 300, color: ticket.description ? C.text : C.faint, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', userSelect: 'text' }}
+            >
+              {ticket.description || 'No text on GitHub.'}
+            </div>
+          ) : (
           <textarea
             aria-label="Description"
             placeholder="What needs doing, and how to tell it is done"
@@ -203,6 +251,7 @@ export default function TicketPanel({ ticket, onApply, onClose, onWorkInChat, wo
               color: C.textMuted
             }}
           />
+          )}
         </div>
 
         <div style={{ flex: 1 }} />
@@ -226,7 +275,14 @@ export default function TicketPanel({ ticket, onApply, onClose, onWorkInChat, wo
           {confirming ? (
             <div role="group" aria-label={`Delete ${ticket.id}`} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
               <span style={{ fontSize: 13, lineHeight: '20px', color: C.text }}>
-                Delete <span style={{ fontFamily: MONO, fontSize: 12 }}>{ticket.id}</span>? The agent will no longer see it.
+                Delete <span style={{ fontFamily: MONO, fontSize: 12 }}>{ticket.id}</span>?{' '}
+                {issue ? (
+                  <>
+                    <span style={{ fontFamily: MONO, fontSize: 12 }}>#{issue.number}</span> stays {issue.state} on GitHub, and Import issues can bring it back.
+                  </>
+                ) : (
+                  'The agent will no longer see it.'
+                )}
               </span>
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 16 }}>
                 <button autoFocus type="button" className="bf-focus bf-chat-text-btn" onClick={() => setConfirming(false)} style={{ ...textButton, color: C.textMuted }}>

@@ -8,7 +8,9 @@ export const shortAge = (at: number, now = Date.now()): string => ago(at, now).r
 export type TicketNote =
   | { kind: 'working'; branch?: string }
   | { kind: 'claimed'; text: string }
-  | { kind: 'done'; text: string }
+  /** `issue` when GitHub closed it: "#139 closed on GitHub · 1h". */
+  | { kind: 'done'; text: string; issue?: number }
+  | { kind: 'issue'; number: number }
   | { kind: 'branch'; branch: string }
   | { kind: 'source'; text: string }
 
@@ -17,12 +19,16 @@ export type TicketNote =
  * has stopped is said plainly, so the board never claims work nobody is doing.
  */
 export function ticketNote(ticket: Ticket, liveChats: ReadonlySet<string>, now = Date.now()): TicketNote | null {
+  if (ticket.column === 'done' && ticket.issue?.state === 'closed') {
+    return { kind: 'done', issue: ticket.issue.number, text: `closed on GitHub · ${shortAge(ticket.issue.closedAt ?? ticket.changedAt, now)}` }
+  }
   if (ticket.column === 'done') return { kind: 'done', text: `Done ${ago(ticket.changedAt, now)}` }
   if (ticket.column === 'in_progress' && ticket.claim) {
     const { chatId, title, branch } = ticket.claim
     if (liveChats.has(chatId)) return { kind: 'working', ...(branch ? { branch } : {}) }
     return { kind: 'claimed', text: `Picked up by chat “${title}”` }
   }
+  if (ticket.issue) return { kind: 'issue', number: ticket.issue.number }
   if (ticket.branch) return { kind: 'branch', branch: ticket.branch }
   if (ticket.source) return { kind: 'source', text: `From chat “${ticket.source.title}” · ${shortAge(ticket.createdAt, now)}` }
   return null
@@ -80,7 +86,9 @@ export function ticketBranchName(ticket: Ticket): string {
 
 /** The ticket panel's footer line: where the ticket came from and when it last changed. */
 export function ticketOrigin(ticket: Ticket, now = Date.now()): string {
+  if (ticket.issue) return `Imported from GitHub · synced ${ago(ticket.issue.syncedAt, now)}`
   const changed = `changed ${ago(ticket.changedAt, now)}`
+  if (ticket.lostIssue) return `#${ticket.lostIssue} is no longer on GitHub · ${changed}`
   return ticket.source ? `From chat “${ticket.source.title}” · ${changed}` : `Added here · ${changed}`
 }
 
