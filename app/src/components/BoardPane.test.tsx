@@ -122,4 +122,34 @@ describe('BoardPane', () => {
     fireEvent.click(screen.getByRole('button', { name: 'New ticket' }))
     expect(within(column('To do')).getByRole('textbox', { name: 'Ticket title' })).toBeTruthy()
   })
+
+  it('narrows to this worktree’s tickets from the header toggle, and adds there', async () => {
+    const board = seeded()
+    const onFilter = vi.fn()
+    const { onApply } = mount(board, { branch: 'feat/board', filter: 'worktree', onFilter })
+    expect(screen.getByRole('radio', { name: 'This worktree' }).getAttribute('aria-checked')).toBe('true')
+    expect(screen.getByText(/1 of 3 tickets/)).toBeTruthy()
+    expect(screen.getByText('Add the board surface')).toBeTruthy()
+    expect(screen.queryByText('Ask before reopening')).toBeNull()
+
+    fireEvent.click(screen.getByRole('radio', { name: 'All' }))
+    expect(onFilter).toHaveBeenCalledWith('all')
+
+    fireEvent.click(within(column('To do')).getByRole('button', { name: 'Add a ticket to To do' }))
+    const field = within(column('To do')).getByRole('textbox', { name: 'Ticket title' })
+    fireEvent.change(field, { target: { value: 'Keep the toggle' } })
+    fireEvent.keyDown(field, { key: 'Enter' })
+    await waitFor(() => expect(onApply).toHaveBeenCalledWith([{ op: 'add', title: 'Keep the toggle', column: 'todo', branch: 'feat/board' }]))
+  })
+
+  it('says how to fill a worktree that has no tickets yet', () => {
+    mount(seeded(), { branch: 'feat/empty', filter: 'worktree', onFilter: vi.fn() })
+    expect(screen.getByText(/yet\. Add one here, or start a ticket in a worktree from All\./).textContent).toContain('feat/empty')
+  })
+
+  it('offers no toggle when the checkout has no branch to narrow to', () => {
+    mount(seeded(), { branch: null, filter: 'worktree', onFilter: vi.fn() })
+    expect(screen.queryByRole('radiogroup', { name: 'Show tickets' })).toBeNull()
+    expect(screen.getByText('Ask before reopening')).toBeTruthy()
+  })
 })

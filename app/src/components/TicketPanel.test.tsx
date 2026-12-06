@@ -4,7 +4,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { BoardOp, BoardResult, Ticket } from '@shared/board'
-import TicketPanel from './TicketPanel'
+import TicketPanel, { type TicketWorktree } from './TicketPanel'
 
 afterEach(cleanup)
 
@@ -19,12 +19,20 @@ const ticket: Ticket = {
   changedAt: Date.now() - 20 * 60_000
 }
 
-function mount(over: Partial<Ticket> = {}, result: BoardResult = { ok: true, board: { next: 13, tickets: [] }, changes: [] }) {
+function mount(
+  over: Partial<Ticket> = {},
+  result: BoardResult = { ok: true, board: { next: 13, tickets: [] }, changes: [] },
+  worktree?: TicketWorktree
+) {
   const onApply = vi.fn(async (_ops: BoardOp[]) => result)
   const onClose = vi.fn()
   const onWorkInChat = vi.fn()
-  render(<TicketPanel ticket={{ ...ticket, ...over }} onApply={onApply} onClose={onClose} onWorkInChat={onWorkInChat} />)
+  render(<TicketPanel ticket={{ ...ticket, ...over }} onApply={onApply} onClose={onClose} onWorkInChat={onWorkInChat} worktree={worktree} />)
   return { onApply, onClose, onWorkInChat }
+}
+
+function worktree(over: Partial<TicketWorktree> = {}): TicketWorktree {
+  return { place: 'none', base: 'feat/subagents', onStart: vi.fn(async () => null), onOpen: vi.fn(), ...over }
 }
 
 describe('TicketPanel', () => {
@@ -87,5 +95,88 @@ describe('TicketPanel', () => {
     expect((await screen.findByRole('alert')).textContent).toBe('Not changed: No ticket T-12.')
     fireEvent.click(screen.getByRole('button', { name: 'Close ticket' }))
     expect(onClose).toHaveBeenCalled()
+  })
+
+  it('offers no worktree outside a repository', () => {
+    mount()
+    expect(screen.getByRole('button', { name: 'Work on this in Chat' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Start in a new worktree' })).toBeNull()
+  })
+})
+
+describe('TicketPanel worktrees', () => {
+  it('starts a ticket without a branch in a new worktree named after it', async () => {
+    const tree = worktree()
+    mount({}, undefined, tree)
+    expect(screen.queryByText('Branch')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Start in a new worktree' }))
+
+    const form = screen.getByRole('form', { name: 'New worktree' })
+    const name = screen.getByRole('textbox', { name: 'Branch name' }) as HTMLInputElement
+    expect(name.value).toBe('t-12-ask-before-moving')
+    expect(form.textContent).toContain('From feat/subagents. Its chat gets T-12.')
+    expect(screen.queryByRole('button', { name: 'Work on this in Chat' })).toBeNull()
+
+    fireEvent.change(name, { target: { value: 't-12-ask-first' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Start worktree' }))
+    expect(tree.onStart).toHaveBeenCalledWith(expect.objectContaining({ id: 'T-12' }), 't-12-ask-first')
+    await waitFor(() => expect(screen.queryByRole('form', { name: 'New worktree' })).toBeNull())
+  })
+
+  it("says why git refused, keeps the form, and is busy while git works", async () => {
+    let answer: (refusal: string | null) => void = () => {}
+    const onStart = vi.fn(() => new Promise<string | null>((resolve) => (answer = resolve)))
+    mount({}, undefined, worktree({ onStart }))
+    fireEvent.click(screen.getByRole('button', { name: 'Start in a new worktree' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Start worktree' }))
+    expect((screen.getByRole('button', { name: 'Starting…' }) as HTMLButtonElement).disabled).toBe(true)
+
+    answer("fatal: 't-12-ask-before-moving' is already checked out")
+    expect((await screen.findByRole('alert')).textContent).toBe("fatal: 't-12-ask-before-moving' is already checked out")
+    expect(screen.getByRole('form', { name: 'New worktree' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Start worktree' })).toBeTruthy()
+  })
+
+  it('refuses a name git would not take, before asking git', () => {
+    const tree = worktree()
+    mount({}, undefined, tree)
+    fireEvent.click(screen.getByRole('button', { name: 'Start in a new worktree' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Branch name' }), { target: { value: 'ask first' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Start worktree' }))
+    expect(screen.getByRole('alert').textContent).toBe('No spaces')
+    expect(tree.onStart).not.toHaveBeenCalled()
+  })
+
+  it('puts the footer back on Escape or Cancel', () => {
+    mount({}, undefined, worktree())
+    fireEvent.click(screen.getByRole('button', { name: 'Start in a new worktree' }))
+    fireEvent.keyDown(screen.getByRole('textbox', { name: 'Branch name' }), { key: 'Escape' })
+    expect(screen.queryByRole('form', { name: 'New worktree' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Start in a new worktree' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(screen.getByRole('button', { name: 'Work on this in Chat' })).toBeTruthy()
+  })
+
+  it('works on a ticket of this branch here, with nothing to start', () => {
+    mount({ branch: 'feat/subagents' }, undefined, worktree({ place: 'here' }))
+    expect(screen.getByText('Branch')).toBeTruthy()
+    expect(screen.getByText('feat/subagents')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Work on this in Chat' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Start in a new worktree' })).toBeNull()
+  })
+
+  it('opens the worktree that has the branch out, instead of working on it here', () => {
+    const tree = worktree({ place: 'elsewhere' })
+    mount({ branch: 't-12-ask-before-moving', column: 'in_progress' }, undefined, tree)
+    expect(screen.queryByRole('button', { name: 'Work on this in Chat' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Start in a new worktree' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Open worktree' }))
+    expect(tree.onOpen).toHaveBeenCalledWith(expect.objectContaining({ id: 'T-12' }))
+  })
+
+  it('starts again on the same branch when its worktree is gone', () => {
+    mount({ branch: 't-12-ask-first' }, undefined, worktree({ place: 'gone' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Start in a new worktree' }))
+    expect((screen.getByRole('textbox', { name: 'Branch name' }) as HTMLInputElement).value).toBe('t-12-ask-first')
   })
 })

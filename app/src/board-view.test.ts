@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { applyBoardOps, emptyBoard, type Board, type Ticket } from '@shared/board'
-import { dropBefore, moveFor, sharedBy, shortAge, ticketCount, ticketNote, ticketOrigin } from './board-view'
+import { dropBefore, moveFor, sharedBy, shortAge, ticketBranchName, ticketCount, ticketNote, ticketOrigin, ticketPlace, visibleBoard } from './board-view'
 
 const NOW = 10 * 3_600_000
 const chat = { chatId: 'chat-1', title: 'Board' }
@@ -74,5 +74,45 @@ describe('header text', () => {
     expect(sharedBy(1)).toBe('')
     expect(sharedBy(3)).toBe(' · shared by 3 checkouts')
     expect(shortAge(NOW - 30_000, NOW)).toBe('just now')
+  })
+})
+
+describe('ticketBranchName', () => {
+  it('names the branch after the ticket, cut at a word', () => {
+    expect(ticketBranchName(ticket({ id: 'T-11', title: 'Remember the filter per checkout' }))).toBe('t-11-remember-the-filter')
+    expect(ticketBranchName(ticket({ id: 'T-3', title: 'Fix login' }))).toBe('t-3-fix-login')
+    expect(ticketBranchName(ticket({ id: 'T-12', title: 'Ask before moving a ticket out of Done' }))).toBe('t-12-ask-before-moving')
+  })
+
+  it('keeps only letters and digits, accents dropped', () => {
+    expect(ticketBranchName(ticket({ id: 'T-4', title: 'Café: “quick” fix!' }))).toBe('t-4-cafe-quick-fix')
+    expect(ticketBranchName(ticket({ id: 'T-5', title: '???' }))).toBe('t-5')
+  })
+})
+
+describe('ticketPlace', () => {
+  const trees = [{ branch: 'main' }, { branch: 't-1-fix-login' }, { branch: null }]
+
+  it('says where the ticket’s branch is out, seen from this checkout', () => {
+    expect(ticketPlace(ticket(), 'main', trees)).toBe('none')
+    expect(ticketPlace(ticket({ branch: 'main' }), 'main', trees)).toBe('here')
+    expect(ticketPlace(ticket({ branch: 't-1-fix-login' }), 'main', trees)).toBe('elsewhere')
+    expect(ticketPlace(ticket({ branch: 't-1-old' }), 'main', trees)).toBe('gone')
+  })
+})
+
+describe('visibleBoard', () => {
+  it('narrows to the tickets added, started or taken on this branch', () => {
+    const board: Board = {
+      next: 4,
+      tickets: [
+        ticket({ id: 'T-1', branch: 'feat/a' }),
+        ticket({ id: 'T-2', column: 'in_progress', claim: { ...chat, branch: 'feat/a' } }),
+        ticket({ id: 'T-3', branch: 'feat/b' })
+      ]
+    }
+    expect(visibleBoard(board, 'worktree', 'feat/a').tickets.map((t) => t.id)).toEqual(['T-1', 'T-2'])
+    expect(visibleBoard(board, 'all', 'feat/a').tickets).toHaveLength(3)
+    expect(visibleBoard(board, 'worktree', null).tickets).toHaveLength(3)
   })
 })

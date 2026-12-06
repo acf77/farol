@@ -40,9 +40,25 @@ export function visibleBoard(board: Board, filter: BoardFilter, branch: string |
   return { ...board, tickets: board.tickets.filter((ticket) => onBranch(ticket, branch)) }
 }
 
-const MAX_TICKET_BRANCH = 48
+/** Where a ticket's branch is checked out, seen from one checkout. */
+export type TicketPlace = 'none' | 'here' | 'elsewhere' | 'gone'
 
-/** The branch a ticket starts in: "t-12-ask-before-moving", cut at a word so it stays readable. */
+/**
+ * "none" before the ticket has a branch; "here" when it is this checkout's; "elsewhere" when another
+ * worktree has it out; "gone" when that worktree was removed, so it can be started again.
+ */
+export function ticketPlace(ticket: Ticket, branch: string | null, worktrees: readonly { branch: string | null }[]): TicketPlace {
+  if (!ticket.branch) return 'none'
+  if (ticket.branch === branch) return 'here'
+  return worktrees.some((tree) => tree.branch === ticket.branch) ? 'elsewhere' : 'gone'
+}
+
+const MAX_TICKET_BRANCH = 24
+
+/** Small words a cut name should not end on: "ask-before-moving", not "ask-before-moving-a". */
+const DANGLING = new Set(['a', 'an', 'and', 'at', 'by', 'for', 'from', 'in', 'of', 'on', 'or', 'the', 'to', 'with'])
+
+/** The branch a ticket starts in: "t-11-remember-the-filter", cut at a word so it stays readable. */
 export function ticketBranchName(ticket: Ticket): string {
   const prefix = ticket.id.toLowerCase()
   const words = ticket.title
@@ -51,12 +67,15 @@ export function ticketBranchName(ticket: Ticket): string {
     .toLowerCase()
     .split(/[^a-z0-9]+/)
     .filter(Boolean)
-  let name = prefix
+  const kept: string[] = []
+  let length = prefix.length
   for (const word of words) {
-    if (`${name}-${word}`.length > MAX_TICKET_BRANCH) break
-    name = `${name}-${word}`
+    if (length + 1 + word.length > MAX_TICKET_BRANCH) break
+    kept.push(word)
+    length += 1 + word.length
   }
-  return name
+  while (kept.length > 1 && DANGLING.has(kept[kept.length - 1])) kept.pop()
+  return [prefix, ...kept].join('-')
 }
 
 /** The ticket panel's footer line: where the ticket came from and when it last changed. */

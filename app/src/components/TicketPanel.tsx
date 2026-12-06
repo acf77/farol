@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties } from 'react'
+import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from 'react'
 import {
   BOARD_COLUMNS,
   BOARD_COLUMN_LABEL,
@@ -11,24 +11,45 @@ import {
   type BoardResult,
   type Ticket
 } from '@shared/board'
-import { BARE_BUTTON, C, EYEBROW, MONO } from '../theme'
-import { ticketOrigin } from '../board-view'
+import { branchNameError } from '@shared/worktree'
+import { BARE_BUTTON, C, ELLIPSIS, EYEBROW, MONO } from '../theme'
+import { ticketBranchName, ticketOrigin, type TicketPlace } from '../board-view'
+import { BranchGlyph } from './BoardPane'
 import { PIPELINE_PANEL_WIDTH, sidePanelShellStyle } from './side-panel'
+
+/** Starting a ticket in its own worktree, from this checkout. */
+export interface TicketWorktree {
+  /** Where the ticket's branch is checked out, seen from here. */
+  place: TicketPlace
+  /** The branch a new worktree starts from: this checkout's. */
+  base: string
+  /** Create (or reuse) the worktree and hand the ticket to its chat; resolves to git's refusal, or null. */
+  onStart: (ticket: Ticket, branch: string) => Promise<string | null>
+  /** Go to the worktree that has the ticket's branch out. */
+  onOpen: (ticket: Ticket) => void
+}
 
 interface Props {
   ticket: Ticket
   onApply: (ops: BoardOp[]) => Promise<BoardResult>
   onClose: () => void
   onWorkInChat: (ticket: Ticket) => void
+  /** Absent when this checkout is not a repository: the ticket can only be worked on here. */
+  worktree?: TicketWorktree
 }
 
 /**
  * One ticket, in the right column while it is selected on the board. Edits save as they are made
- * (a field on leaving it); delete asks once, in place.
+ * (a field on leaving it); delete asks once, in place. A ticket whose branch another worktree has
+ * out is opened there rather than worked on here, so two chats never take the same ticket.
  */
-export default function TicketPanel({ ticket, onApply, onClose, onWorkInChat }: Props) {
+export default function TicketPanel({ ticket, onApply, onClose, onWorkInChat, worktree }: Props) {
   const [failure, setFailure] = useState<string | null>(null)
   const [confirming, setConfirming] = useState(false)
+  /** The new worktree form, in place of the footer, while it is open. */
+  const [starting, setStarting] = useState(false)
+  const place = worktree?.place ?? 'none'
+  const canStart = !!worktree && (place === 'none' || place === 'gone')
 
   const apply = async (ops: BoardOp[]): Promise<void> => {
     const result = await onApply(ops)
@@ -146,6 +167,14 @@ export default function TicketPanel({ ticket, onApply, onClose, onWorkInChat }: 
               })}
             </div>
           </Field>
+          {ticket.branch && (
+            <Field label="Branch">
+              <div title={ticket.branch} style={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', gap: 6 }}>
+                <BranchGlyph color={C.textMuted} />
+                <span style={{ ...ELLIPSIS, fontFamily: MONO, fontSize: 11, lineHeight: '16px', color: C.text }}>{ticket.branch}</span>
+              </div>
+            </Field>
+          )}
         </div>
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -178,6 +207,15 @@ export default function TicketPanel({ ticket, onApply, onClose, onWorkInChat }: 
 
         <div style={{ flex: 1 }} />
 
+        {starting && worktree ? (
+          <StartWorktree
+            ticket={ticket}
+            base={worktree.base}
+            initial={place === 'gone' && ticket.branch ? ticket.branch : ticketBranchName(ticket)}
+            onStart={(branch) => worktree.onStart(ticket, branch)}
+            onCancel={() => setStarting(false)}
+          />
+        ) : (
         <div style={{ flex: 'none', display: 'flex', flexDirection: 'column', gap: 12 }}>
           {failure && (
             <span role="alert" style={{ fontSize: 12, lineHeight: '16px', color: C.red }}>
@@ -206,22 +244,165 @@ export default function TicketPanel({ ticket, onApply, onClose, onWorkInChat }: 
             </div>
           ) : (
             <>
-              <button
-                type="button"
-                className="bf-focus bf-btn-primary"
-                onClick={() => onWorkInChat(ticket)}
-                style={{ ...BARE_BUTTON, height: 32, borderRadius: 16, background: C.accent, color: C.accentInk, fontSize: 13, fontWeight: 500, cursor: 'pointer' }}
-              >
-                Work on this in Chat
-              </button>
+              {place === 'elsewhere' && worktree ? (
+                <button type="button" className="bf-focus bf-btn-primary" onClick={() => worktree.onOpen(ticket)} style={primaryButton}>
+                  Open worktree
+                </button>
+              ) : (
+                <button type="button" className="bf-focus bf-btn-primary" onClick={() => onWorkInChat(ticket)} style={primaryButton}>
+                  Work on this in Chat
+                </button>
+              )}
+              {canStart && (
+                <button
+                  type="button"
+                  className="bf-focus bf-hover-fill"
+                  onClick={() => {
+                    setFailure(null)
+                    setStarting(true)
+                  }}
+                  style={{
+                    ...BARE_BUTTON,
+                    height: 32,
+                    boxSizing: 'border-box',
+                    borderRadius: 16,
+                    border: '1px solid #F0F0EC24',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: 8,
+                    color: C.text,
+                    fontSize: 13,
+                    lineHeight: '20px',
+                    cursor: 'pointer'
+                  }}
+                >
+                  <BranchGlyph size={13} color={C.textMuted} />
+                  Start in a new worktree
+                </button>
+              )}
               <button type="button" className="bf-focus bf-brighten" onClick={() => setConfirming(true)} style={{ ...textButton, alignSelf: 'center', color: C.red }}>
                 Delete ticket
               </button>
             </>
           )}
         </div>
+        )}
       </div>
     </aside>
+  )
+}
+
+/**
+ * The footer's place while a ticket is being started in a worktree: the branch to make, what it
+ * starts from, and git's answer when it says no. Escape or Cancel puts the footer back.
+ */
+function StartWorktree({
+  ticket,
+  base,
+  initial,
+  onStart,
+  onCancel
+}: {
+  ticket: Ticket
+  base: string
+  initial: string
+  onStart: (branch: string) => Promise<string | null>
+  onCancel: () => void
+}) {
+  const [name, setName] = useState(initial)
+  const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const live = useRef(true)
+  useEffect(() => {
+    live.current = true
+    return () => {
+      live.current = false
+    }
+  }, [])
+
+  const submit = async (e: FormEvent): Promise<void> => {
+    e.preventDefault()
+    if (busy) return
+    const branch = name.trim()
+    const invalid = branchNameError(branch)
+    if (invalid) {
+      setError(invalid)
+      return
+    }
+    setBusy(true)
+    const refused = await onStart(branch)
+    if (!live.current) return
+    setBusy(false)
+    if (refused) setError(refused)
+    else onCancel()
+  }
+
+  return (
+    <form
+      aria-label="New worktree"
+      onSubmit={(e) => void submit(e)}
+      style={{ flex: 'none', display: 'flex', flexDirection: 'column', gap: 10, paddingTop: 4, borderTop: `1px solid ${C.hair}` }}
+    >
+      <span style={{ ...EYEBROW, paddingTop: 12 }}>New worktree</span>
+      <input
+        aria-label="Branch name"
+        aria-invalid={!!error}
+        autoFocus
+        spellCheck={false}
+        autoCapitalize="off"
+        autoCorrect="off"
+        value={name}
+        disabled={busy}
+        onChange={(e) => {
+          setName(e.target.value)
+          setError(null)
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape' && !busy) {
+            e.preventDefault()
+            e.stopPropagation()
+            onCancel()
+          }
+        }}
+        style={{
+          height: 32,
+          boxSizing: 'border-box',
+          margin: 0,
+          padding: '0 10px',
+          borderRadius: 8,
+          border: `1px solid ${error ? `${C.red}B3` : `${C.accent}99`}`,
+          outline: 'none',
+          background: '#F0F0EC0D',
+          color: C.text,
+          fontFamily: MONO,
+          fontSize: 12,
+          lineHeight: '16px'
+        }}
+      />
+      {error ? (
+        <span role="alert" style={{ fontSize: 12, lineHeight: '16px', fontWeight: 300, color: C.red }}>
+          {error}
+        </span>
+      ) : (
+        <span style={{ fontSize: 12, lineHeight: '16px', fontWeight: 300, color: C.textMuted }}>
+          From <span style={{ fontFamily: MONO, fontSize: 11, color: C.text }}>{base}</span>. Its chat gets {ticket.id}.
+        </span>
+      )}
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 16, paddingTop: 6 }}>
+        <button type="button" disabled={busy} className="bf-focus bf-chat-text-btn" onClick={onCancel} style={{ ...textButton, color: C.textMuted, cursor: busy ? 'default' : 'pointer' }}>
+          Cancel
+        </button>
+        <button
+          type="submit"
+          disabled={busy}
+          className="bf-focus bf-btn-primary"
+          style={{ ...BARE_BUTTON, height: 28, padding: '0 14px', borderRadius: 14, background: C.accent, color: C.accentInk, fontSize: 13, fontWeight: 500, lineHeight: '20px', cursor: busy ? 'default' : 'pointer' }}
+        >
+          {busy ? 'Starting…' : 'Start worktree'}
+        </button>
+      </div>
+    </form>
   )
 }
 
@@ -284,6 +465,17 @@ const plainField = {
   userSelect: 'text',
   fieldSizing: 'content'
 } as CSSProperties
+
+const primaryButton: CSSProperties = {
+  ...BARE_BUTTON,
+  height: 32,
+  borderRadius: 16,
+  background: C.accent,
+  color: C.accentInk,
+  fontSize: 13,
+  fontWeight: 500,
+  cursor: 'pointer'
+}
 
 const textButton: CSSProperties = {
   ...BARE_BUTTON,

@@ -494,9 +494,10 @@ function FilterToggle({ filter, branch, onFilter }: { filter: BoardFilter; branc
   )
 }
 
-function BranchGlyph() {
+/** Git's branch mark, beside a branch name. */
+export function BranchGlyph({ size = 12, color = C.faint }: { size?: number; color?: string }) {
   return (
-    <svg width="12" height="12" viewBox="0 0 14 14" fill="none" stroke={C.faint} strokeWidth="1.2" strokeLinecap="round" aria-hidden style={{ flex: 'none' }}>
+    <svg width={size} height={size} viewBox="0 0 14 14" fill="none" stroke={color} strokeWidth="1.2" strokeLinecap="round" aria-hidden style={{ flex: 'none' }}>
       <circle cx="4" cy="3" r="1.6" />
       <circle cx="4" cy="11" r="1.6" />
       <circle cx="10" cy="5.5" r="1.6" />
