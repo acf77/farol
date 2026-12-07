@@ -1,7 +1,15 @@
 import fs from 'fs/promises'
 import path from 'path'
 import { randomUUID } from 'crypto'
-import { applyBoardOps, emptyBoard, sanitizeBoard, type Board, type BoardStore } from '../shared/board'
+import { applyBoardOps, emptyBoard, sanitizeBoard, type Board, type BoardResult, type BoardStore } from '../shared/board'
+
+/** A change worked out against the newest board; `save` keeps a board that changed nothing on screen. */
+export type BoardChangeFn = (board: Board, now: number) => BoardResult & { save?: boolean }
+
+export interface BoardFileStore extends BoardStore {
+  /** Any change, run in the same queue as every other against the newest saved board. */
+  change(checkout: string, fn: BoardChangeFn): Promise<BoardResult & { key: string }>
+}
 
 /**
  * Boards in userData, one per repository. `repoRootFor` maps any checkout to the key of its repo (the
@@ -12,7 +20,7 @@ export function createBoardStore(
   userDataDir: () => string,
   repoRootFor: (checkout: string) => Promise<string>,
   notify?: (event: { key: string; board: Board }) => void
-): BoardStore {
+): BoardFileStore {
   let queue: Promise<unknown> = Promise.resolve()
   const file = (): string => path.join(userDataDir(), 'boards.json')
 
@@ -64,26 +72,29 @@ export function createBoardStore(
     return result
   }
 
+  async function change(checkout: string, fn: BoardChangeFn): Promise<BoardResult & { key: string }> {
+    const key = await keyFor(checkout)
+    return enqueue(async () => {
+      const all = await readAll()
+      const { save, ...result } = fn(all[key] ?? emptyBoard(), Date.now())
+      if (!result.ok || (!result.changes.length && !save)) return { ...result, key }
+      all[key] = result.board
+      await writeAll(all)
+      try {
+        notify?.({ key, board: result.board })
+      } catch {
+        // A closed window cannot be told; the board is saved either way.
+      }
+      return { ...result, key }
+    })
+  }
+
   return {
     async load(checkout) {
       const key = await keyFor(checkout)
       return enqueue(async () => ({ key, board: (await readAll())[key] ?? emptyBoard() }))
     },
-    async apply(checkout, ops, actor) {
-      const key = await keyFor(checkout)
-      return enqueue(async () => {
-        const all = await readAll()
-        const result = applyBoardOps(all[key] ?? emptyBoard(), ops, actor, Date.now())
-        if (!result.ok || !result.changes.length) return { ...result, key }
-        all[key] = result.board
-        await writeAll(all)
-        try {
-          notify?.({ key, board: result.board })
-        } catch {
-          // A closed window cannot be told; the board is saved either way.
-        }
-        return { ...result, key }
-      })
-    }
+    apply: (checkout, ops, actor) => change(checkout, (board, now) => applyBoardOps(board, ops, actor, now)),
+    change
   }
 }

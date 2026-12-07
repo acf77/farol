@@ -5,7 +5,8 @@ vi.mock('./exec-cli', () => ({ execCli }))
 vi.mock('./remote', () => ({ githubFetch: vi.fn() }))
 
 import { isSafeBranchName } from '../shared/git-status'
-import { GitHubUnavailable, parseGitHubRemote, repoRef } from './github-api'
+import { fetchIssue, GitHubUnavailable, issueFromApi, issuesChangedSince, listOpenIssues, parseGitHubRemote, repoRef } from './github-api'
+import { githubFetch } from './remote'
 
 const ok = (out: string) => ({ code: 0, out, err: '' })
 
@@ -95,3 +96,76 @@ describe('repoRef', () => {
     await expect(repoRef('/repo')).rejects.toBeInstanceOf(GitHubUnavailable)
   })
 })
+
+describe('issues', () => {
+  const ref = { owner: 'lighthouse', repo: 'farol' }
+  const fetchMock = vi.mocked(githubFetch)
+  const DATE = 'Sun, 06 Dec 2026 12:00:00 GMT'
+  const reply = (status: number, body: unknown) =>
+    new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', date: DATE } })
+  const raw = (number: number, over: Record<string, unknown> = {}) => ({
+    number,
+    title: `Issue ${number}`,
+    body: 'text',
+    html_url: `https://github.com/lighthouse/farol/issues/${number}`,
+    state: 'open',
+    labels: [{ name: 'bug' }],
+    created_at: '2026-12-01T00:00:00Z',
+    updated_at: '2026-12-02T00:00:00Z',
+    closed_at: null,
+    ...over
+  })
+
+  afterEach(() => fetchMock.mockReset())
+
+  it('reads an issue, and drops pull requests and issues that answer from another repository', () => {
+    expect(issueFromApi(raw(5), ref)).toEqual({
+      number: 5,
+      title: 'Issue 5',
+      body: 'text',
+      url: 'https://github.com/lighthouse/farol/issues/5',
+      state: 'open',
+      labels: ['bug'],
+      createdAt: Date.parse('2026-12-01T00:00:00Z'),
+      updatedAt: Date.parse('2026-12-02T00:00:00Z')
+    })
+    expect(issueFromApi(raw(5, { pull_request: {} }), ref)).toBeNull()
+    expect(issueFromApi(raw(5, { html_url: 'https://github.com/elsewhere/farol/issues/5' }), ref)).toBeNull()
+    expect(issueFromApi(raw(5, { state: 'closed', closed_at: '2026-12-03T00:00:00Z' }), ref)?.closedAt).toBe(Date.parse('2026-12-03T00:00:00Z'))
+  })
+
+  it('lists my open issues page by page, with GitHub’s clock', async () => {
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url === '/user') return reply(200, { login: 'octo' })
+      const page = Number(new URL(url, 'https://api.github.com').searchParams.get('page'))
+      return reply(200, page === 1 ? Array.from({ length: 100 }, (_, i) => raw(i + 1)) : [raw(101), raw(102, { pull_request: {} })])
+    })
+    const { issues, serverTime } = await listOpenIssues(ref, { scope: 'mine', label: 'good first issue' })
+    expect(issues).toHaveLength(101)
+    expect(serverTime).toBe(Date.parse(DATE))
+    const first = new URL(fetchMock.mock.calls.find(([u]) => String(u).includes('/issues'))![0] as string, 'https://api.github.com')
+    expect(first.pathname).toBe('/repos/lighthouse/farol/issues')
+    expect(Object.fromEntries(first.searchParams)).toMatchObject({ state: 'open', assignee: 'octo', labels: 'good first issue', per_page: '100', page: '1' })
+  })
+
+  it('asks for everything changed since the last sync, open or closed', async () => {
+    fetchMock.mockResolvedValue(reply(200, [raw(3, { state: 'closed' })]))
+    const { issues } = await issuesChangedSince(ref, Date.parse('2026-12-05T10:00:00Z'))
+    expect(issues.map((i) => i.state)).toEqual(['closed'])
+    const asked = new URL(fetchMock.mock.calls[0]![0] as string, 'https://api.github.com').searchParams
+    expect(asked.get('state')).toBe('all')
+    expect(asked.get('since')).toBe('2026-12-05T10:00:00.000Z')
+  })
+
+  it('calls an issue gone when GitHub deleted it or it moved, but not when the repository is out of reach', async () => {
+    fetchMock.mockResolvedValueOnce(reply(410, { message: 'This issue was deleted' }))
+    expect((await fetchIssue(ref, 1)).issue).toBe('gone')
+    fetchMock.mockResolvedValueOnce(reply(200, raw(1, { html_url: 'https://github.com/other/place/issues/7' })))
+    expect((await fetchIssue(ref, 1)).issue).toBe('gone')
+    fetchMock.mockResolvedValueOnce(reply(404, { message: 'Not Found' })).mockResolvedValueOnce(reply(200, { full_name: 'lighthouse/farol' }))
+    expect((await fetchIssue(ref, 1)).issue).toBe('gone')
+    fetchMock.mockResolvedValueOnce(reply(404, { message: 'Not Found' })).mockResolvedValueOnce(reply(404, { message: 'Not Found' }))
+    await expect(fetchIssue(ref, 1)).rejects.toThrow('GitHub could not find lighthouse/farol, or this sign-in has no access to it.')
+  })
+})
+

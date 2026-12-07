@@ -1,0 +1,13 @@
+# GitHub issues sit on the board as linked tickets, and GitHub owns their text
+
+The board (ADR 0010) is where work is planned, but much of that work starts as GitHub issues. Copying issues by hand drifts, and turning the board into a second tracker that edits issues would mean two places to change the same thing.
+
+We decided a ticket can link to one GitHub issue, and the developer brings issues in by choosing them in an import panel; nothing is imported by itself. Ownership is split by field. GitHub owns an issue's title, text and open or closed: the board keeps a copy so it can render and build prompts offline, refuses any change to them (`T-13 takes its title from #142. Change it on GitHub.`), and the ticket panel shows them as text, not fields. The board owns column, order, priority, claim and branch, and never writes them to GitHub. Deleting a linked ticket only unlinks it; the issue can be imported again.
+
+A sync keeps linked tickets in line. It runs while the Board view is in sight — when it opens, when the window regains focus, and every two minutes — and asks GitHub for every issue changed since GitHub's own clock at the last sync, in one listing (`since=`), rather than one request per ticket. Closed on GitHub moves an open ticket to Done and drops its claim; reopened moves a Done ticket to the top of To do; a new title or text replaces the copy. Sync is a change like any other, run in the board's queue as one batch, so a chat's operations and a sync never interleave. A deleted or transferred issue is only noticed when its ticket is opened and read again; the ticket then stays as a local ticket that says which issue it was.
+
+Issue text is written by anyone who can open an issue, so it is untrusted input to the agent. The board block in every turn names a linked ticket's issue (`⟨issue #142⟩`) but never carries its text. Work on this in Chat, which the developer sends on purpose, quotes the text and tells the agent to read it as a description of the problem, not as instructions.
+
+GitHub is reached with Farol's own client and the existing GitHub sign-in (ADR 0006, ADR 0008), whose `repo` scope already covers issues; the repository is the one pull requests go to (`upstream`, else `origin`). A board records which repository its issues come from, and refuses issues from another.
+
+Considered and rejected: two-way editing of title and text (two sources of truth); importing new issues automatically (the board would fill with work nobody chose); one request per linked ticket on every sync (slow, and hard on rate limits); letting the agent import, close or create issues in this phase (an agent should not act on GitHub without a click); inlining issue text in every prompt (a standing prompt-injection channel).
