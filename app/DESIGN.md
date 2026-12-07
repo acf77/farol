@@ -285,6 +285,19 @@ The checkout-shared todo list sits in a collapsible dock immediately above the c
 - **Motion:** disclosure, opacity, and chevron rotation only; honor `prefers-reduced-motion`.
 - **Ownership:** presentation only — the list itself remains checkout-scoped and is not session- or transcript-owned.
 
+### Board
+The Board view is the repository's tickets in four equal columns (Backlog, To do, In progress, Done) on the app ground, 32px sides and a 16px gutter. A 28px header carries the repo name as an 11px caps label, `N tickets · shared by N checkouts` in 13px light Muted, the `All` / `This worktree` words (the current one with a 1px accent underline), and a quiet `+ New ticket`. Narrowed, the count reads `3 of 9 tickets`, and an empty worktree says `No tickets on <branch> yet. Add one here, or start a ticket in a worktree from All.`
+- **Columns:** an 11px caps name with a mono count, and a faint `+` that opens a title field at the column's foot (Enter adds and stays open, Esc closes). Columns scroll on their own.
+- **Cards:** Sidebar Slate slabs, 10px radius, `12px 14px`: the id in 11px mono and the priority in 12px light (High in Muted, others faint), the title in 14px, then one quiet 12px line. Done cards drop the fill for a hairline border, their title goes Muted, and the line is a green check with `Done 5h ago`. Hover or focus trades the priority for two icons: a speech bubble (work on it in Chat) and a pencil (open it).
+- **Agent at work:** an In progress card claimed by a live chat shows a 6px violet dot, `Agent working`, and the branch in mono, truncated. A claim whose chat has stopped reads `Picked up by chat “…”`, faint. Never show the dot for a chat that is not running.
+- **Selected:** a 1px accent border; the ticket opens in the right column, replacing Pipelines and Changes, never a modal.
+- **Drag:** the lifted card fades; a dashed 10px-radius slot marks where it will land.
+- **Ticket panel:** 300px, the id in mono with a close cross on a hairline, the title at 16px (edits save on leaving the field), `Column` select and `Priority` words (the current one with a 1px accent underline), a `Branch` row (branch glyph and the name in 11px mono, truncated) once the ticket has one, a `DESCRIPTION` field on the hairline fill, then the origin line, a full-width 32px accent pill `Work on this in Chat`, and red text `Delete ticket`. Delete asks once in place: `Delete T-12? The agent will no longer see it.` with `Keep` and red `Delete ticket`; no fill at rest.
+- **Worktree actions:** one accent pill per panel. A ticket with no branch, or whose worktree is gone, adds a 32px hairline pill (1px `#F0F0EC24`) with the branch glyph and `Start in a new worktree`. A ticket whose branch is out in another worktree trades `Work on this in Chat` for the accent `Open worktree`.
+- **Start form:** replaces the footer above a hairline: a `NEW WORKTREE` caps label, a 32px mono field on the hairline fill with a violet 1px border (coral when git refuses), `From <base>. Its chat gets T-11.` in 12px light Muted (git's reason in coral in its place), then `Cancel` and a 28px accent pill `Start worktree` (`Starting…` while git works). Esc cancels.
+- **Empty:** `No tickets yet`, one Muted line, and a `New ticket` accent pill.
+- **In Chat:** one `board` tool card per turn that changed the board (`Board · added T-8 · moved T-8 to In progress`) with `Open board`; a refused line is a red cross and `Board not changed` with the reason.
+
 ### Status chips
 Passed work is a Run Green check. Pending is an empty ring. Running is the violet spinner; failed is a coral cross. Every status carries a glyph or a word.
 

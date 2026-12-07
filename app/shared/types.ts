@@ -21,6 +21,7 @@ import type {
 import type { ProviderUsage } from './usage'
 import type { SpendKeyStatus, SpendProvider, SpendReport } from './spend'
 import type { Todo } from './todos'
+import type { Board, BoardOp, BoardResult } from './board'
 import type { CustomPrompt, CustomPromptSet } from './custom-prompts'
 import type { ProcSnapshot } from './proc'
 import type { BrowserBounds, BrowserEvent, BrowserState } from './browser'
@@ -657,6 +658,13 @@ export interface FarolApi {
     load(projectPath: string): Promise<{ checkout: string; todos: Todo[] }>
     save(checkout: string, todos: Todo[], expected: Todo[]): Promise<void>
     onChanged(cb: (event: { checkout: string; todos: Todo[] }) => void): () => void
+  }
+  /** The repository's board; `key` names the repo, so events for other repos can be ignored. */
+  board: {
+    load(projectPath: string): Promise<{ key: string; board: Board }>
+    /** The developer's edit, applied all or nothing to the newest board. */
+    apply(projectPath: string, ops: BoardOp[]): Promise<BoardResult>
+    onChanged(cb: (event: { key: string; board: Board }) => void): () => void
   }
   pipelines: {
     load(projectPath: string): Promise<Pipeline[]>

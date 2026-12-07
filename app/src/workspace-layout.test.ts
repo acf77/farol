@@ -28,6 +28,16 @@ describe('workspace layout', () => {
     expect(surfacesOf(revealSurface(defaultLayout(), 'browser').root).sort()).toEqual(['browser', 'chat'])
   })
 
+  it('shows the board alone, beside chat when a card opens it, and keeps it across restarts', () => {
+    const board = showView(defaultLayout(), 'board')
+    expect(viewOf(board.root)).toBe('board')
+    expect(board.focus).toBe('board')
+    const beside = revealSurface(defaultLayout(), 'board')
+    expect(surfacesOf(beside.root)).toEqual(['chat', 'board'])
+    expect(beside.focus).toBe('board')
+    expect(parseLayout(JSON.parse(JSON.stringify(beside)))).toEqual(beside)
+  })
+
   it('puts chat on the left and the browser on the right for the Chat · Browser preset', () => {
     const l = showView(showView(defaultLayout(), 'code'), 'chat-browser')
     expect(computeLayout(l.root).panes).toEqual([

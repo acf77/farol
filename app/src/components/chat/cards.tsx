@@ -163,6 +163,51 @@ export function ToolCard({ tool, tight }: { tool: NonNullable<AgentMessage['tool
   )
 }
 
+const BOARD_REFUSED = 'Board not changed: '
+
+/** What one turn did to the board, with a way to it. A refused line says so in red, and why. */
+export function BoardCard({ tool, tight, onOpenBoard }: { tool: NonNullable<AgentMessage['tool']>; tight: boolean; onOpenBoard?: (() => void) | undefined }) {
+  const failed = tool.state === 'error'
+  const detail = tool.detail ?? ''
+  const refusedOnly = failed && detail.startsWith(BOARD_REFUSED)
+  const title = refusedOnly ? 'Board not changed' : 'Board'
+  const description = refusedOnly ? detail.slice(BOARD_REFUSED.length) : detail
+  const icon = failed ? (
+    <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden>
+      <path d="M2 2l6 6M8 2l-6 6" fill="none" stroke={C.red} strokeWidth="1.3" strokeLinecap="round" />
+    </svg>
+  ) : (
+    <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke={C.faint} strokeWidth="1" aria-hidden>
+      <rect x="1" y="2" width="10" height="8" rx="1.5" />
+      <path d="M4.5 2v8M7.5 2v8" />
+    </svg>
+  )
+  return (
+    <div
+      style={{
+        display: 'flex',
+        alignItems: 'center',
+        gap: 12,
+        padding: '6px 12px',
+        marginTop: tight ? -16 : 0,
+        borderRadius: 8,
+        background: C.sidebar,
+        border: '1px solid oklch(1 0 0 / 0.05)',
+        minWidth: 0
+      }}
+    >
+      <span style={{ display: 'flex', flex: 1, minWidth: 0, color: C.textRow }} title={detail || undefined}>
+        <TraceLine icon={icon} title={title} description={description} {...(failed ? { status: 'error' as const } : {})} />
+      </span>
+      {onOpenBoard && (
+        <button type="button" className="bf-focus bf-chat-text-btn" onClick={onOpenBoard} style={{ ...textActionStyle, fontSize: 12 }}>
+          Open board
+        </button>
+      )}
+    </div>
+  )
+}
+
 const DECIDED = {
   once: 'Allowed once',
   chat: 'Allowed for this chat',

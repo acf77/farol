@@ -4,6 +4,8 @@ import { ChevronUp } from './icons'
 
 export const SIDE_RAIL_WIDTH = 44
 export const SIDE_PANEL_WIDTH = 280
+/** The right column: Pipelines and Changes, or the ticket open on the board. */
+export const PIPELINE_PANEL_WIDTH = 300
 /** Toolbar row. Sidebars start below this, never inside it. */
 export const CHROME_ROW = 52
 /** One flat section in the right column: as tall as its content up to `max`, then it scrolls. */

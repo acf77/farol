@@ -370,6 +370,23 @@ button:disabled {
   opacity: 1;
 }
 
+/* A board card trades its priority for its two actions while hovered or focused. */
+.bf-ticket-actions {
+  display: none;
+  align-items: center;
+  gap: 2px;
+}
+
+.bf-ticket:hover .bf-ticket-actions,
+.bf-ticket:focus-within .bf-ticket-actions {
+  display: flex;
+}
+
+.bf-ticket:hover .bf-ticket-priority,
+.bf-ticket:focus-within .bf-ticket-priority {
+  display: none;
+}
+
 .bf-sr-only {
   position: absolute;
   width: 1px;
