@@ -165,3 +165,31 @@ describe('TicketPanel worktrees', () => {
     expect((screen.getByRole('textbox', { name: 'Branch name' }) as HTMLInputElement).value).toBe('t-12-ask-first')
   })
 })
+
+describe('TicketPanel linked to an issue', () => {
+  const issue = { number: 142, url: 'https://github.com/lighthouse/farol/issues/142', state: 'open' as const, syncedAt: Date.now() - 120_000 }
+
+  it('shows GitHub’s title and text as they are, with the issue and a link to it', () => {
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    mount({ issue, description: 'When the sign-in expires mid-run, retry once.' })
+    expect(screen.queryByRole('textbox', { name: 'Title' })).toBeNull()
+    expect(screen.queryByRole('textbox', { name: 'Description' })).toBeNull()
+    expect(screen.getByRole('heading', { name: ticket.title })).toBeTruthy()
+    expect(screen.getByText('When the sign-in expires mid-run, retry once.')).toBeTruthy()
+    expect(screen.getByText('· from the issue')).toBeTruthy()
+    expect(screen.getByText('#142').parentElement!.textContent).toBe('#142open')
+    expect(screen.getByText('Imported from GitHub · synced 2m ago')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Open #142 on GitHub' }))
+    expect(open).toHaveBeenCalledWith(issue.url, '_blank', 'noopener,noreferrer')
+    open.mockRestore()
+  })
+
+  it('still takes column and priority, and says the issue stays when the ticket is deleted', () => {
+    const { onApply } = mount({ issue })
+    fireEvent.click(screen.getByRole('radio', { name: 'Low' }))
+    expect(onApply).toHaveBeenLastCalledWith([{ op: 'update', id: 'T-12', priority: 'low' }])
+    fireEvent.click(screen.getByRole('button', { name: 'Delete ticket' }))
+    expect(screen.getByRole('group', { name: 'Delete T-12' }).textContent).toContain('Delete T-12? #142 stays open on GitHub, and Import issues can bring it back.')
+  })
+})
+

@@ -135,4 +135,31 @@ describe('BoardPane', () => {
     fireEvent.keyDown(field, { key: 'Enter' })
     await waitFor(() => expect(onApply).toHaveBeenCalledWith([{ op: 'add', title: 'Keep the toggle', column: 'todo', branch: 'feat/board' }]))
   })
+
+  it('shows a linked ticket’s issue on its card, and opens the import panel from the header', () => {
+    const board = seeded()
+    const linked: Board = {
+      ...board,
+      github: { owner: 'lighthouse', repo: 'farol' },
+      tickets: board.tickets.map((t, i) => (i === 0 ? { ...t, issue: { number: 142, url: 'https://github.com/lighthouse/farol/issues/142', state: 'open' as const, syncedAt: 0 } } : t))
+    }
+    const onImportIssues = vi.fn()
+    mount(linked, { onImportIssues, importing: true })
+    expect(within(column('Backlog')).getByTitle('GitHub issue #142').textContent).toBe('#142')
+    const button = screen.getByRole('button', { name: 'Import issues' })
+    expect(button.getAttribute('aria-pressed')).toBe('true')
+    fireEvent.click(button)
+    expect(onImportIssues).toHaveBeenCalled()
+  })
+
+  it('offers issues on an empty board, and no import outside a repository', () => {
+    const onImportIssues = vi.fn()
+    mount(emptyBoard(), { onImportIssues })
+    fireEvent.click(screen.getByRole('button', { name: 'Import issues from GitHub' }))
+    expect(onImportIssues).toHaveBeenCalled()
+    cleanup()
+    mount(seeded())
+    expect(screen.queryByRole('button', { name: 'Import issues' })).toBeNull()
+  })
 })
+

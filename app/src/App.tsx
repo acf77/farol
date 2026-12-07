@@ -87,10 +87,12 @@ import ProjectRail, { remoteRowStatus } from './components/ProjectRail'
 import Sidebar from './components/Sidebar'
 import BoardPane from './components/BoardPane'
 import TicketPanel from './components/TicketPanel'
+import ImportIssuesPanel from './components/ImportIssuesPanel'
 import { useBoard, useLiveChats } from './hooks/useBoard'
 import { useBoardFilter } from './hooks/useBoardFilter'
 import { ticketPlace } from './board-view'
 import { ticketTask, type Ticket } from '@shared/board'
+import type { IssueFilter } from '@shared/board-issues'
 import GitPane from './components/GitPane'
 import type { SidebarTab } from './components/SidebarTabs'
 import { gitRailState, withGitState, type GitRailState } from './git-rail'
@@ -998,11 +1000,39 @@ export function ProjectWorkspace({
   /** The repository's board, and the ticket open in the right column while the board is on screen. */
   const board = useBoard(project.path)
   const [ticketId, setTicketId] = useState<string | null>(null)
+  /** The import panel, in the right column in place of a ticket. */
+  const [importOpen, setImportOpen] = useState(false)
   const boardOnScreen = surfaces.includes('board')
   useEffect(() => {
-    if (!boardOnScreen) setTicketId(null)
+    if (!boardOnScreen) {
+      setTicketId(null)
+      setImportOpen(false)
+    }
   }, [boardOnScreen])
   const openTicket = ticketId ? (board.board.tickets.find((t) => t.id === ticketId) ?? null) : null
+  const selectTicket = useCallback((id: string | null) => {
+    setTicketId(id)
+    if (id) setImportOpen(false)
+  }, [])
+  const hasLinkedIssues = board.board.tickets.some((ticket) => ticket.issue)
+  // Linked tickets follow GitHub while the board is in sight: on showing it, on coming back to the
+  // window, and every two minutes. Never in the background.
+  useEffect(() => {
+    if (!visible || !boardOnScreen || !hasLinkedIssues) return
+    const sync = (): void => void api.board.syncIssues(project.path).catch(() => {})
+    sync()
+    const timer = window.setInterval(sync, 2 * 60_000)
+    window.addEventListener('focus', sync)
+    return () => {
+      window.clearInterval(timer)
+      window.removeEventListener('focus', sync)
+    }
+  }, [visible, boardOnScreen, hasLinkedIssues, project.path])
+  // An opened linked ticket is read again: the only way to learn its issue was deleted or moved.
+  const openIssueTicket = openTicket?.issue ? openTicket.id : null
+  useEffect(() => {
+    if (openIssueTicket) void api.board.refreshIssue(project.path, openIssueTicket).catch(() => {})
+  }, [openIssueTicket, project.path])
   const [boardFilter, setBoardFilter] = useBoardFilter(project.path)
   /** Set once the session, git state and pipelines are in, so a handed-over message can start a chat. */
   const [projectLoaded, setProjectLoaded] = useState(false)
@@ -2573,6 +2603,8 @@ export function ProjectWorkspace({
     onChatHandoffDone(chatHandoff.nonce)
   }, [visible, projectLoaded, chatHandoff, sendAgentMessage, reveal, onChatHandoffDone])
 
+  const loadIssues = useCallback((filter: IssueFilter) => api.board.issues(project.path, filter), [project.path])
+
   const ticketWorktree =
     openTicket && git.isRepo
       ? {
@@ -2724,9 +2756,18 @@ export function ProjectWorkspace({
                     checkouts={git.worktrees?.length ?? 1}
                     selectedId={openTicket?.id ?? null}
                     liveChats={liveChats}
-                    onSelect={setTicketId}
+                    onSelect={selectTicket}
                     onApply={board.apply}
                     onWorkInChat={workOnTicket}
+                    onImportIssues={
+                      git.isRepo
+                        ? () => {
+                            setTicketId(null)
+                            setImportOpen((open) => !open)
+                          }
+                        : undefined
+                    }
+                    importing={importOpen}
                     branch={git.isRepo && !git.detached && !git.bare ? git.branch || null : null}
                     filter={boardFilter}
                     onFilter={setBoardFilter}
@@ -2764,6 +2805,15 @@ export function ProjectWorkspace({
           />
         </div>
 
+        {!openTicket && importOpen && boardOnScreen && (
+          <ImportIssuesPanel
+            board={board.board}
+            load={loadIssues}
+            onImport={(numbers) => api.board.importIssues(project.path, numbers)}
+            onSignIn={() => remoteAccount.signIn()}
+            onClose={() => setImportOpen(false)}
+          />
+        )}
         {openTicket && (
           <TicketPanel
             key={openTicket.id}
@@ -2775,7 +2825,7 @@ export function ProjectWorkspace({
           />
         )}
         {/* Kept mounted under an open ticket, so its rows stay as they were left. */}
-        <div style={{ display: openTicket ? 'none' : 'contents' }}>
+        <div style={{ display: openTicket || (importOpen && boardOnScreen) ? 'none' : 'contents' }}>
         <Sidebar
           pipelines={pipelines}
           runs={branchRuns}
