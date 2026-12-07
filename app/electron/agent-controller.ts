@@ -2013,6 +2013,7 @@ export class AgentController {
 
   /** Read the last lines and wait for the run's board changes, so none is still writing when the turn settles. */
   private async drainBoard(task: Task, scan: CycleScan): Promise<void> {
+    flushControlLines(scan)
     this.noteBoardLines(task, scan)
     await scan.boardSaves
   }
