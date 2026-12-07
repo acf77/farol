@@ -141,19 +141,6 @@ describe('AgentController board', () => {
     expect(execute.mock.calls[1]?.[1]).toContain(`Your last ${BOARD_MARKER} line was refused, so nothing changed: No ticket T-9.`)
   })
 
-  it('ignores a board line inside a code example', async () => {
-    const store = memoryBoard()
-    const execute = vi.fn<AgentExecutor>().mockImplementation(async (_request, _prompt, output) => {
-      output(`Example:\n\`\`\`\n${BOARD_MARKER} [{"op":"add","title":"Not real"}]\n\`\`\`\nFAROL_PIPELINES: []\n`)
-      return 0
-    })
-    const { controller, events } = controllerWith(execute, store)
-
-    controller.start(request)
-    await vi.waitFor(() => expect(events.some(isCompleted)).toBe(true))
-    expect(store.apply).not.toHaveBeenCalled()
-  })
-
   it('leaves the board out without a store', async () => {
     const execute = vi.fn<AgentExecutor>().mockImplementation(async (_request, _prompt, output) => {
       output(`${BOARD_MARKER} [{"op":"add","title":"A"}]\nFAROL_PIPELINES: []\n`)

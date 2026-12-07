@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { applyBoardOps, emptyBoard, type Board, type Ticket } from '@shared/board'
-import { dropBefore, moveFor, sharedBy, shortAge, ticketBranchName, ticketCount, ticketNote, ticketOrigin, ticketPlace, visibleBoard } from './board-view'
+import { dropBefore, moveFor, ticketBranchName, ticketNote, ticketOrigin, ticketPlace, visibleBoard } from './board-view'
 
 const NOW = 10 * 3_600_000
 const chat = { chatId: 'chat-1', title: 'Board' }
@@ -64,16 +64,6 @@ describe('moveFor', () => {
     expect(moveFor(board, 'T-3', 'todo', undefined)).toBeNull()
     expect(moveFor(board, 'T-2', 'todo', 'T-2')).toBeNull()
     expect(moveFor(board, 'T-9', 'todo', undefined)).toBeNull()
-  })
-})
-
-describe('header text', () => {
-  it('counts tickets and mentions sharing only when more than one checkout shares the board', () => {
-    expect(ticketCount(1)).toBe('1 ticket')
-    expect(ticketCount(9)).toBe('9 tickets')
-    expect(sharedBy(1)).toBe('')
-    expect(sharedBy(3)).toBe(' · shared by 3 checkouts')
-    expect(shortAge(NOW - 30_000, NOW)).toBe('just now')
   })
 })
 

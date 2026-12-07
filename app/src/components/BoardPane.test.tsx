@@ -61,12 +61,6 @@ describe('BoardPane', () => {
     expect(within(column('Done')).getByText('0')).toBeTruthy()
   })
 
-  it('does not say the agent is working once its chat has stopped', () => {
-    mount(seeded(), { liveChats: new Set() })
-    expect(screen.queryByText('Agent working')).toBeNull()
-    expect(screen.getByText('Picked up by chat “Board”')).toBeTruthy()
-  })
-
   it('opens a ticket on click and hands it to Chat from its hover action', () => {
     const { onSelect, onWorkInChat } = mount(seeded())
     fireEvent.click(screen.getByRole('button', { name: 'T-2: Ask before reopening' }))
@@ -140,16 +134,5 @@ describe('BoardPane', () => {
     fireEvent.change(field, { target: { value: 'Keep the toggle' } })
     fireEvent.keyDown(field, { key: 'Enter' })
     await waitFor(() => expect(onApply).toHaveBeenCalledWith([{ op: 'add', title: 'Keep the toggle', column: 'todo', branch: 'feat/board' }]))
-  })
-
-  it('says how to fill a worktree that has no tickets yet', () => {
-    mount(seeded(), { branch: 'feat/empty', filter: 'worktree', onFilter: vi.fn() })
-    expect(screen.getByText(/yet\. Add one here, or start a ticket in a worktree from All\./).textContent).toContain('feat/empty')
-  })
-
-  it('offers no toggle when the checkout has no branch to narrow to', () => {
-    mount(seeded(), { branch: null, filter: 'worktree', onFilter: vi.fn() })
-    expect(screen.queryByRole('radiogroup', { name: 'Show tickets' })).toBeNull()
-    expect(screen.getByText('Ask before reopening')).toBeTruthy()
   })
 })

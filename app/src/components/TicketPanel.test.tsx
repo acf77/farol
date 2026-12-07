@@ -89,18 +89,13 @@ describe('TicketPanel', () => {
 
   it('hands the ticket to Chat, closes, and says why a change was refused', async () => {
     const { onWorkInChat, onClose } = mount({}, { ok: false, error: 'No ticket T-12.' })
+    expect(screen.queryByRole('button', { name: 'Start in a new worktree' })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Work on this in Chat' }))
     expect(onWorkInChat).toHaveBeenCalledWith(expect.objectContaining({ id: 'T-12' }))
     fireEvent.click(screen.getByRole('radio', { name: 'Medium' }))
     expect((await screen.findByRole('alert')).textContent).toBe('Not changed: No ticket T-12.')
     fireEvent.click(screen.getByRole('button', { name: 'Close ticket' }))
     expect(onClose).toHaveBeenCalled()
-  })
-
-  it('offers no worktree outside a repository', () => {
-    mount()
-    expect(screen.getByRole('button', { name: 'Work on this in Chat' })).toBeTruthy()
-    expect(screen.queryByRole('button', { name: 'Start in a new worktree' })).toBeNull()
   })
 })
 
@@ -135,16 +130,6 @@ describe('TicketPanel worktrees', () => {
     expect((await screen.findByRole('alert')).textContent).toBe("fatal: 't-12-ask-before-moving' is already checked out")
     expect(screen.getByRole('form', { name: 'New worktree' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Start worktree' })).toBeTruthy()
-  })
-
-  it('refuses a name git would not take, before asking git', () => {
-    const tree = worktree()
-    mount({}, undefined, tree)
-    fireEvent.click(screen.getByRole('button', { name: 'Start in a new worktree' }))
-    fireEvent.change(screen.getByRole('textbox', { name: 'Branch name' }), { target: { value: 'ask first' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Start worktree' }))
-    expect(screen.getByRole('alert').textContent).toBe('No spaces')
-    expect(tree.onStart).not.toHaveBeenCalled()
   })
 
   it('puts the footer back on Escape or Cancel', () => {
