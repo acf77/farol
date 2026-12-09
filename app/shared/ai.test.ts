@@ -161,21 +161,31 @@ describe('managedAiCommand', () => {
     expect(managedGitRefusal('claude')).toBeUndefined()
   })
 
-  it('keeps restricted mode, fixed tools, and a closed MCP config on fresh and resumed runs', () => {
+  it('keeps restricted mode, a sandboxed shell, and a closed MCP config on fresh and resumed runs', () => {
     for (const resume of [undefined, 'old-session']) {
       const args = managedAiCommand('claude', 'fix this', 'opus', { resume }).args
       expect(args).toContain('--restricted')
       expect(args).toContain('--strict-mcp-config')
       expect(args).toContain('--disable-slash-commands')
       expect(args).toContain('--no-chrome')
-      expect(JSON.parse(args[args.indexOf('--settings') + 1])).toEqual({ disableAllHooks: true })
+      expect(JSON.parse(args[args.indexOf('--settings') + 1])).toEqual({
+        disableAllHooks: true,
+        sandbox: {
+          enabled: true,
+          autoAllowBashIfSandboxed: true,
+          allowUnsandboxedCommands: false,
+          filesystem: { denyWrite: ['.git', '.farol'] }
+        }
+      })
       expect(JSON.parse(args[args.indexOf('--mcp-config') + 1])).toEqual({ mcpServers: {} })
       expect(args[args.indexOf('--disallowedTools') + 1]).toBe(FAROL_TOOLS_OFF)
       expect(args).not.toContain('bypassPermissions')
       const tools = args[args.indexOf('--tools') + 1].split(',')
       expect(tools).toContain('Read')
       expect(tools).toContain('Edit')
-      expect(tools).not.toContain('Bash')
+      expect(tools).toEqual([
+        'Read', 'Glob', 'Grep', 'AskUserQuestion', 'Edit', 'Write', 'NotebookEdit', 'WebFetch', 'WebSearch', 'Bash'
+      ])
       expect(tools).not.toContain('Agent')
       expect(args.slice(-3)).toEqual(['--model', 'opus', 'fix this'])
       expect(args.includes('--resume')).toBe(!!resume)
@@ -192,12 +202,13 @@ describe('managedAiCommand', () => {
   })
 
   it('intersects caller tools with the execution limit, including empty and Plan lists', () => {
-    const forbidden = ['Bash', 'PowerShell', 'python', 'browser', 'Agent', 'Task', 'Skill', 'mcp__external__exec']
+    const forbidden = ['PowerShell', 'python', 'browser', 'Agent', 'Task', 'Skill', 'mcp__external__exec']
     for (const mode of ['build', 'plan'] as const) {
       const args = managedAiCommand('claude', 'x', undefined, {
-        mode, tools: ['Read', 'Write', ...forbidden]
+        mode, tools: ['Read', 'Write', 'Bash', ...forbidden]
       }).args
-      expect(args[args.indexOf('--tools') + 1]).toBe(mode === 'plan' ? 'Read' : 'Read,Write')
+      // Bash is in Build's ceiling only.
+      expect(args[args.indexOf('--tools') + 1]).toBe(mode === 'plan' ? 'Read' : 'Read,Write,Bash')
     }
     const empty = managedAiCommand('claude', 'x', undefined, { tools: [] }).args
     expect(empty[empty.indexOf('--tools') + 1]).toBe('')
@@ -211,6 +222,8 @@ describe('managedAiCommand', () => {
       expect(args[args.indexOf('--permission-mode') + 1]).toBe(askApproval ? 'default' : 'dontAsk')
       expect(args).toContain('--restricted')
       expect(args.includes('--permission-prompt-tool')).toBe(askApproval)
+      // A sandboxed command asks too when the developer is asked.
+      expect(JSON.parse(args[args.indexOf('--settings') + 1]).sandbox.autoAllowBashIfSandboxed).toBe(!askApproval)
       expect(args.indexOf('--permission-mode')).toBeGreaterThan(args.indexOf('--allowedTools'))
       expect(args.at(-1)).toBe('x')
       // Handing work to subagents never asks, with either tool.
@@ -223,10 +236,17 @@ describe('managedAiCommand', () => {
     expect(plan).not.toContain('--permission-prompt-tool')
   })
 
-  it('cannot grant command or custom tools through a permission answer', () => {
-    for (const name of ['Bash', 'shell', 'python', 'Agent', 'Task', 'mcp__external__exec']) {
-      expect(managedToolRefusal(name, { command: 'git status' })).toBeDefined()
+  it('admits the shell only in Build, and never an interpreter or custom tool', () => {
+    for (const mode of ['build', 'plan', undefined] as const) {
+      for (const name of ['shell', 'python', 'PowerShell', 'browser', 'Agent', 'Task', 'Skill', 'mcp__external__exec']) {
+        expect(managedToolRefusal(name, { command: 'git status' }, mode)).toBe(
+          'This tool is disabled. Use Farol actions for Git and pipelines for checks.'
+        )
+      }
     }
+    expect(managedToolRefusal('Bash', { command: 'npm test' })).toBeUndefined()
+    expect(managedToolRefusal('Bash', { command: 'npm test' }, 'build')).toBeUndefined()
+    expect(managedToolRefusal('Bash', { command: 'npm test' }, 'plan')).toBeDefined()
     expect(managedToolRefusal('Write', { file_path: '.git/config' })).toBeDefined()
     // Farol runs what .farol holds, so a write there would run commands outside the barrier.
     expect(managedToolRefusal('Edit', { file_path: '/repo/.farol/pipelines.json' })).toBeDefined()
@@ -351,11 +371,12 @@ describe('subagentCommand', () => {
   it('keeps Claude on managed Chat’s restricted launch', () => {
     const args = build('claude', 'opus').args
     expect(args).toContain('--restricted')
-    expect(after(args, '--tools')).not.toContain('Bash')
+    expect(after(args, '--tools').split(',')).toContain('Bash')
+    expect(after(plan('claude').args, '--tools').split(',')).not.toContain('Bash')
     expect(after(plan('claude').args, '--permission-mode')).toBe('plan')
   })
 
-  it('confines Codex to its sandbox: it writes in Build and reads in Plan, never without a sandbox', () => {
+  it('confines Codex to its sandbox: a shell with network in Build, no shell in Plan, never without a sandbox', () => {
     const write = build('codex', 'gpt-5.6')
     expect(write.args).toEqual([
       'exec',
@@ -369,7 +390,7 @@ describe('subagentCommand', () => {
       '-c',
       'sandbox_workspace_write.writable_roots=[]',
       '-c',
-      'sandbox_workspace_write.network_access=false',
+      'sandbox_workspace_write.network_access=true',
       '--sandbox',
       'workspace-write',
       '--model',
@@ -377,8 +398,18 @@ describe('subagentCommand', () => {
       'do it'
     ])
     expect(write.stream).toBe('ndjson')
-    expect(after(plan('codex').args, '--sandbox')).toBe('read-only')
-    expect(plan('codex').args.join(' ')).not.toContain('exclude_')
+    // Plan has no shell: the read-only sandbox would still run commands.
+    expect(plan('codex').args).toEqual([
+      'exec',
+      '--json',
+      '-c',
+      'approval_policy=never',
+      '-c',
+      'features.shell_tool=false',
+      '--sandbox',
+      'read-only',
+      'do it'
+    ])
     for (const args of [write.args, plan('codex').args]) {
       expect(args).not.toContain('--dangerously-bypass-approvals-and-sandbox')
       expect(args).not.toContain('danger-full-access')
@@ -413,23 +444,26 @@ describe('subagentCommand', () => {
     expect(read.slice(-2)).toEqual(['-p', 'do it'])
   })
 
-  it('gives OMP and Pi a tool list with files and search but no shell, code or browser', () => {
+  it('gives OMP and Pi files, search and a shell in Build, but no code or browser', () => {
     const omp = after(build('omp').args, '--tools').split(',')
-    expect(omp).toEqual(['read', 'glob', 'grep', 'lsp', 'edit', 'write', 'notebook'])
-    expect(after(plan('omp').args, '--tools')).toBe('read,glob,grep,lsp')
+    expect(omp).toEqual(['read', 'glob', 'grep', 'lsp', 'edit', 'write', 'notebook', 'bash'])
+    const ompPlan = after(plan('omp').args, '--tools')
+    expect(ompPlan).toBe('read,glob,grep,lsp')
     const pi = subagentCommand('openrouter', 'do it', 'anthropic/claude-sonnet-5', { via: 'pi' })
     expect(pi.bins).toEqual(['pi'])
-    expect(after(pi.args, '--tools')).toBe('read,grep,find,ls,edit,write')
-    expect(after(subagentCommand('openrouter', 'do it', undefined, { via: 'pi', mode: 'plan' }).args, '--tools')).toBe('read,grep,find,ls')
+    expect(after(pi.args, '--tools')).toBe('read,grep,find,ls,edit,write,bash')
+    const piPlan = after(subagentCommand('openrouter', 'do it', undefined, { via: 'pi', mode: 'plan' }).args, '--tools')
+    expect(piPlan).toBe('read,grep,find,ls')
     for (const tools of [omp, after(pi.args, '--tools').split(',')]) {
-      for (const shell of ['bash', 'python', 'browser', 'web_search']) expect(tools).not.toContain(shell)
+      for (const tool of ['python', 'browser', 'web_search']) expect(tools).not.toContain(tool)
     }
+    for (const tools of [ompPlan, piPlan]) expect(tools.split(',')).not.toContain('bash')
   })
 
-  it('denies OpenCode the shell in every mode, and sends OpenRouter through it by default', () => {
+  it('keeps OpenCode’s shell in Build, denies it in Plan, and sends OpenRouter through it by default', () => {
     const write = build('opencode')
     expect(write.args).toEqual(['run', '--format', 'json', '--auto', 'do it'])
-    expect(write.opencodeConfig).toEqual({ permission: { bash: 'deny' } })
+    expect(write.opencodeConfig).toBeUndefined()
     const read = plan('opencode')
     expect(read.args).toEqual(expect.arrayContaining(['--agent', 'plan']))
     expect(read.opencodeConfig).toMatchObject({ agent: { plan: { permission: { bash: 'deny' } } }, permission: { bash: 'deny' } })

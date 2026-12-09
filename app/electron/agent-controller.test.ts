@@ -1786,7 +1786,7 @@ describe('AgentController', () => {
     expect(execute.mock.calls[0][1]).toMatch(/Allowed capability families:.*web/i)
   })
 
-  it('keeps every managed tool in Build mode without asking Jev, and still no shell', async () => {
+  it('keeps every managed tool in Build mode without asking Jev, shell included', async () => {
     selectTools.mockClear()
     const events: AgentTaskEvent[] = []
     const execute = selecting()
@@ -1799,8 +1799,10 @@ describe('AgentController', () => {
 
     expect(selectTools).not.toHaveBeenCalled()
     expect(execute.mock.calls[0][1]).toMatch(/Focus "full"/)
-    expect(execute.mock.calls[0][1]).toContain('all shell commands and code execution')
+    expect(execute.mock.calls[0][1]).toMatch(/Allowed capability families:.*shell/)
+    expect(execute.mock.calls[0][1]).not.toContain('all shell commands and code execution')
     expect(execute.mock.calls[0][1]).not.toMatch(/Do not use:.*web fetch\/search/i)
+    expect(execute.mock.calls[0][1]).toContain('Run git or gh in the shell only as a fallback')
   })
 
   it('does not treat CreateGoal as a code change', async () => {

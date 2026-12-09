@@ -3,8 +3,9 @@
  *
  * Inspection (read/search) is always available. Build-mode turns ask Jev for
  * one host-prepared focus (`inspect` / `implement` / `answer`); the
- * focus maps to optional families. Mid-confidence, unknown ids, fingerprint
- * drift, and gateway failures restore edit/web tools within the execution limit.
+ * focus maps to optional families (edit, web, shell). Mid-confidence, unknown
+ * ids, fingerprint drift, and gateway failures restore every Build family.
+ * Plan never gets edits or the shell.
  */
 
 import {
@@ -19,7 +20,7 @@ import { isShellToolName } from './catalog-shell'
 import { managedClaudeTools } from './ai'
 
 /** Optional families a focus may admit. */
-export const TOOL_OPTIONAL = ['edit', 'web'] as const
+export const TOOL_OPTIONAL = ['edit', 'web', 'shell'] as const
 export type ToolCapabilityId = (typeof TOOL_OPTIONAL)[number]
 
 /** Host-prepared foci for one Build-mode turn. */
@@ -33,13 +34,13 @@ export type PlanFocusId = (typeof PLAN_FOCI)[number]
 /** Optional families each Build focus admits. Inspection tools always stay on. */
 export const FOCUS_ALLOWED: Record<ToolFocusId, readonly ToolCapabilityId[]> = {
   inspect: [],
-  implement: ['edit'],
+  implement: ['edit', 'shell'],
   answer: []
 }
 
 /**
  * Optional families each Plan focus admits. Web search/fetch is read-only
- * research; edits stay off. Execution is never available.
+ * research; edits and the shell stay off.
  */
 export const PLAN_FOCUS_ALLOWED: Record<PlanFocusId, readonly ToolCapabilityId[]> = {
   inspect: ['web'],
@@ -85,14 +86,11 @@ export interface ToolSelectionContext {
   attempt: number
 }
 
-/** Shell can be observed as a violation, but is never an optional capability. */
-type ObservedCapability = ToolCapabilityId | 'shell'
-
 export interface ToolObservation {
-  used: ObservedCapability[]
+  used: ToolCapabilityId[]
   unknownCount: number
   /** Disabled families used in tool cards (diagnostic only). */
-  violations: ObservedCapability[]
+  violations: ToolCapabilityId[]
 }
 
 export function toolFocusFingerprint(mode: 'plan' | 'build' = 'build'): string {
@@ -111,11 +109,11 @@ export function toolSelectionState(ctx: ToolSelectionContext): string {
 
 const FOCUS_CRITERIA: Record<ToolFocusId, string> = {
   inspect:
-    'Read and search the project only — answer or diagnose without editing files or web access',
+    'Read and search the project only — answer or diagnose without editing files, shell commands or web access',
   implement:
-    'Create or modify project files; request Farol pipelines for checks; no public web',
+    'Create or modify project files and run shell commands in the sandbox; validation still runs through Farol pipelines; no public web',
   answer:
-    'Reply from context already gathered — no file edits or web access'
+    'Reply from context already gathered — no file edits, shell commands or web access'
 }
 
 /** One Choice over host-prepared Build foci. */
@@ -144,7 +142,7 @@ export function toolSelectionQuestions(
       instructions:
         'Which focus should this managed Chat Build turn use? Pick exactly one. ' +
         'Inspection (read/search) stays available under every focus. ' +
-        'Commands and code execution are disabled; request Farol pipelines for checks.',
+        'Only implement may run shell commands, in a sandbox; validation still runs through Farol pipelines.',
       criteria: { ...FOCUS_CRITERIA }
     }
   }
@@ -268,38 +266,30 @@ export function toolPolicyFor(selection: ToolSelection): ToolPolicy {
 /** Human-readable description of each omitted capability family, for prompt text. */
 const CAPABILITY_FORBIDDEN_LABEL: Record<ToolCapabilityId, string> = {
   edit: 'file edits/writes/deletes',
-  web: 'web fetch/search'
+  web: 'web fetch/search',
+  shell: 'all shell commands and code execution'
 }
 
-function forbiddenClause(omitted: ToolCapabilityId[]): string {
-  return ['all shell commands and code execution', ...omitted.map((id) => CAPABILITY_FORBIDDEN_LABEL[id])].join('; ')
+/** Omitted families as prompt text; shell first when it is omitted. */
+function forbiddenClause(omitted: readonly ToolCapabilityId[]): string {
+  const order: ToolCapabilityId[] = ['shell', 'edit', 'web']
+  return order.filter((id) => omitted.includes(id)).map((id) => CAPABILITY_FORBIDDEN_LABEL[id]).join('; ')
 }
 
-/**
- * Prompt clause for the managed launch. Shell stays off under every focus
- * and fallback; only edit and web access can change.
- */
+const UNKNOWN_TOOLS_RULE = 'Do not call unknown custom or Farol MCP tools — use FAROL control lines instead.'
+
+/** Prompt clause for the managed launch. Plan never allows edits or the shell. */
 export function toolPolicyPrompt(policy: ToolPolicy): string {
-  if (policy.selection.kind === 'plan') {
-    const focus = policy.selection.focus
-    const forbidden = forbiddenClause(omittedForPlanFocus(focus))
-    const allowed = ['inspection (read/search)', ...policy.allowed].join(', ')
-    return (
-      `Tool policy: Plan mode is read-only (focus "${focus}"). ` +
-      `Allowed capability families: ${allowed}. ` +
-      `Do not use: ${forbidden}. ` +
-      'Do not call unknown custom or Farol MCP tools — use FAROL control lines instead.'
-    )
-  }
-  const focus = policy.selection.kind === 'fallback-full' ? 'full' : policy.selection.focus
   const omitted = TOOL_OPTIONAL.filter((id) => !policy.allowed.includes(id))
-  const forbidden = forbiddenClause(omitted)
   const allowed = ['inspection (read/search)', ...policy.allowed].join(', ')
-  return (
-    `Tool policy (mandatory): Focus "${focus}". Allowed capability families: ${allowed}. ` +
-    `Do not use: ${forbidden}. ` +
-    `Do not call unknown custom or Farol MCP tools — use FAROL control lines instead.`
-  )
+  const forbidden = omitted.length ? `Do not use: ${forbiddenClause(omitted)}. ` : ''
+  return `${policyHead(policy.selection)}Allowed capability families: ${allowed}. ${forbidden}${UNKNOWN_TOOLS_RULE}`
+}
+
+function policyHead(selection: ToolSelection): string {
+  if (selection.kind === 'plan') return `Tool policy: Plan mode is read-only (focus "${selection.focus}"). `
+  const focus = selection.kind === 'fallback-full' ? 'full' : selection.focus
+  return `Tool policy (mandatory): Focus "${focus}". `
 }
 
 const INSPECT_TOOLS = new Set([
@@ -320,7 +310,7 @@ const SHELL_EXTRA = new Set(['python', 'repl'])
 const WEB_TOOLS = new Set(['websearch', 'webfetch', 'browser', 'browseruse'])
 
 /** Map a streamed tool card name to an optional capability, inspection, or unknown. */
-export function capabilityForToolName(name: string): ObservedCapability | 'inspect' | 'unknown' {
+export function capabilityForToolName(name: string): ToolCapabilityId | 'inspect' | 'unknown' {
   const n = name.toLowerCase().replace(/[_-]/g, '')
   if (INSPECT_TOOLS.has(n)) return 'inspect'
   if (isWriteToolName(name) || EDIT_EXTRA.has(n)) return 'edit'
@@ -331,8 +321,8 @@ export function capabilityForToolName(name: string): ObservedCapability | 'inspe
 
 /** Diagnostic observation of tool cards against the active policy. */
 export function observeToolUse(policy: ToolPolicy, toolNames: string[]): ToolObservation {
-  const used = new Set<ObservedCapability>()
-  const violations = new Set<ObservedCapability>()
+  const used = new Set<ToolCapabilityId>()
+  const violations = new Set<ToolCapabilityId>()
   let unknownCount = 0
   for (const name of toolNames) {
     const cap = capabilityForToolName(name)
@@ -342,9 +332,9 @@ export function observeToolUse(policy: ToolPolicy, toolNames: string[]): ToolObs
       continue
     }
     used.add(cap)
-    if (cap === 'shell' || !policy.allowed.includes(cap)) violations.add(cap)
+    if (!policy.allowed.includes(cap)) violations.add(cap)
   }
-  const order: ObservedCapability[] = ['edit', 'shell', 'web']
+  const order: ToolCapabilityId[] = ['edit', 'shell', 'web']
   return {
     used: order.filter((id) => used.has(id)),
     unknownCount,

@@ -422,6 +422,12 @@ function maxAttemptsFor(request: { maxAttempts?: number }): number {
 const SAME_MODEL_RETRIES = 3
 /** Replies with Git reads one message may make before Farol stops the turn. */
 const MAX_GIT_READS = 32
+/**
+ * When the Build chat agent may run git or gh in its shell instead of a Farol Git action. The developer
+ * chose this over a runtime guard: git and gh stay available in every Build shell, and the prompt puts
+ * Farol's Git actions first. gitFallbackRefusal (shared/capabilities.ts) is the rule a guard would apply.
+ */
+const GIT_FALLBACK_RULE = `Run git or gh in the shell only as a fallback: after the Farol Git action for the same operation failed with an error (never when Farol refused it, a hook blocked it, or Farol held it because the branch moved, files changed after validation or the turn stopped), or gh to open a pull request when Farol has no GitHub sign-in. The fallback may run only status, diff, log, show, commit, push or opening a pull request: no force push, reset, rebase or other history rewrite. Commit, push or open a pull request this way only once validation passed for the changes.`
 /** How much trailing output the marker and failure scans keep in memory. */
 const SCAN_WINDOW = 16_384
 
@@ -1518,8 +1524,10 @@ export class AgentController {
       plan
         ? `This is read-only: inspect and report, but do not change project files or modify external systems.`
         : `You may change files as the task needs.`,
-      `Never run Git or GitHub commands, directly or through scripts, code, external tools, or other agents. Do not edit Git metadata. Ask the calling agent for Farol Git actions.`,
-      `Do not run tests, builds, installs or other commands to check your work: Farol validates after you finish. Report any command that must run to the calling agent.`,
+      plan
+        ? `You have no shell: do not run commands. Report any command that must run to the calling agent.`
+        : `You may run shell commands in your folder (never in .git or .farol), with network. Farol still validates your work after you finish.`,
+      `Never run Git or GitHub commands, directly or through scripts, code, external tools, or other agents. Do not edit Git metadata. The calling agent commits your work through Farol Git actions.`,
       `You cannot ask the user anything. If something is unclear, make the most reasonable choice and say so, or stop and report what you need.`,
       `Do not run Farol pipelines and do not print Farol control lines (lines starting with FAROL_). The agent that called you decides on validation.`,
       `Finish with a short summary: what you did, what you found, and anything left open. If the task or this environment looks broken (a file the task names is missing, a tool fails without an error, access is refused), say so under Problems, with no secrets or file contents.`,
@@ -2449,9 +2457,9 @@ export class AgentController {
 
   /**
    * Resolve the turn's tool policy. Build asks Jev for a focus among all
-   * host-prepared foci; uncertainty restores edit/web within the execution limit.
+   * host-prepared foci; uncertainty restores every Build family (edit, web, shell).
    * Plan asks Jev only among read-only foci (`inspect` / `answer`) and soft-fails
-   * to inspect. The managed launch keeps the execution barrier under every focus. `toolPolicyFor` rejects stale or unknown foci before apply.
+   * to inspect, so Plan never has a shell. `toolPolicyFor` rejects stale or unknown foci before apply.
    */
   private async resolveToolPolicy(
     task: Task,
@@ -2459,7 +2467,7 @@ export class AgentController {
     attempt: number
   ): Promise<ToolPolicy> {
     const mode = task.request.mode === 'plan' ? 'plan' : 'build'
-    // Build keeps every managed tool (files and web; never a shell). A focus picked before the turn
+    // Build keeps every managed tool (files, web and the sandboxed shell). A focus picked before the turn
     // could take away the edits the task turned out to need.
     if (mode === 'build') {
       task.toolSelection = { kind: 'fallback-full', reason: 'build' }
@@ -2927,7 +2935,7 @@ export class AgentController {
       `Handoff note: another agent may take the next turn of this chat without seeing this conversation. When the work's state changed this turn, put one line ${HANDOFF_MARKER} "<JSON string>" just before your final marker: what is done, decisions made, dead ends, and the next step, in at most ${MAX_HANDOFF_CHARS} characters. It replaces the previous note; omit it when nothing changed.`,
       plan ? `Do not run validation pipelines in Plan mode.` : '',
       this.managed
-        ? `Subagents: hand work to subagents with the farol-chat tools. They run on Claude, or on Codex, Cursor, OpenCode, OMP, Antigravity or OpenRouter when a task names that provider. A subagent pays off for large parts of the work that are independent of each other and can run at the same time, or when the user asks for subagents or names a provider. Do work you can finish in a handful of reads and edits yourself, and do not delegate review or checking of your own work: Farol's pipelines check it. Use delegate for one task, and delegate_many for two or three at once (at most ${MAX_PARALLEL_SUBAGENTS}), each a different and complete task with the provider the user asked for, if any; in Build mode each subagent of a delegate_many call works in a private copy of the project that Farol merges when all have finished. Farol stops subagents that run longer than ${SUBAGENT_DEADLINE_HOURS} hours. A subagent on a provider other than Claude cannot run commands freely, so do not ask it to. Never call delegate again for a task that has finished.`
+        ? `Subagents: hand work to subagents with the farol-chat tools. They run on Claude, or on Codex, Cursor, OpenCode, OMP, Antigravity or OpenRouter when a task names that provider. A subagent pays off for large parts of the work that are independent of each other and can run at the same time, or when the user asks for subagents or names a provider. Do work you can finish in a handful of reads and edits yourself, and do not delegate review or checking of your own work: Farol's pipelines check it. Use delegate for one task, and delegate_many for two or three at once (at most ${MAX_PARALLEL_SUBAGENTS}), each a different and complete task with the provider the user asked for, if any; in Build mode each subagent of a delegate_many call works in a private copy of the project that Farol merges when all have finished. Farol stops subagents that run longer than ${SUBAGENT_DEADLINE_HOURS} hours. In Build mode every subagent, on any provider, has a shell confined to its folder, with network; subagents never use Git: you commit their merged work. Never call delegate again for a task that has finished.`
         : '',
       `When you propose or complete a change, include a Mermaid diagram in a \`\`\`mermaid fenced block so Chat can render it. Prefer flowchart TD or sequenceDiagram with 4–12 well-defined steps — detailed but not crowded. In Plan mode, diagram the intended approach. After changing files in Build mode, diagram what changed and why. Keep node labels short; put extra detail in the surrounding prose. Skip a diagram for questions-only or status-only replies.`,
       plan
@@ -2959,12 +2967,13 @@ export class AgentController {
 
   /** The Git rule stays on even when actions are off or the turn is read-only. */
   private gitContext(task: Task): string {
-    const rule = `Git: use only Farol Git actions. Never run git or gh, directly or through a shell, script, code, external tool, or another agent. Do not edit Git metadata. Shell and code execution are disabled.`
-    if (!task.gitEnabled) return `${rule} Git actions are off. Report this limit; do not use another route.`
+    const rule = `Git: use Farol Git actions. Never edit Git metadata directly, and never ask a subagent to use Git.`
+    if (!task.gitEnabled) return `${rule} No git or gh in the shell either. Git actions are off. Report this limit; do not use another route.`
     const reads = `For each Git read, put one line ${GIT_MARKER} followed by one JSON object before the final marker. Use {"action":"status"}, {"action":"diff"}, {"action":"log"}, or {"action":"show","ref":"HEAD"}. Diff compares tracked files with HEAD; log lists up to 50 commits; show takes HEAD, HEAD~<number>, or a commit hash. Farol answers every read of one reply together and returns the results for you to read and continue; it stops the message after ${MAX_GIT_READS} replies that ask for reads.`
-    if (task.request.mode === 'plan') return `${rule} ${reads} Plan permits only Git read actions.`
+    if (task.request.mode === 'plan') return `${rule} ${reads} Plan permits only Git read actions and has no shell.`
     return [
       rule,
+      GIT_FALLBACK_RULE,
       reads,
       `When this turn changed files, put one line ${GIT_MARKER} {"action":"commit","message":"<the full commit message>"} just before your final marker. Once validation passes, Farol commits exactly the files this turn changed.`,
       `Only when the developer asked for it, add ${GIT_MARKER} {"action":"push"} and then ${GIT_MARKER} {"action":"create_pr","base":"<branch>","title":"<title>","body":"<description>"} (base, title and body are optional) after the commit line. Farol performs them in order and stops at the first that fails.`,

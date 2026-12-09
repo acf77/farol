@@ -4,7 +4,11 @@ import { AI_PROVIDERS, isAiProvider } from './ai'
 import { MAX_PARALLEL_SUBAGENTS } from './mcp-config'
 import type { AiProvider } from './types'
 
-/** Several writers each need a copy of their own, and so does one on a CLI that can run commands; read-only runs share the checkout. */
+/**
+ * Several writers each need a copy of their own, and so does one on a CLI Farol confines by copy; read-only runs
+ * share the checkout. A lone Claude subagent shares it too, though its Build shell runs commands: Claude's sandbox
+ * keeps them in the checkout and out of .git and .farol (a developer decision, kept as FarolDelegate.dfy models it).
+ */
 export function needsCopies(plan: boolean, providers: string[]): boolean {
   return !plan && (providers.length > 1 || providers.some((provider) => provider !== 'claude'))
 }
@@ -18,7 +22,7 @@ export function delegateRefusal(
   if (!turn.running) return 'No Chat turn is running for this task.'
   if (!providers) return 'Describe each task for the subagents.'
   const unknown = providers.find((provider) => !isAiProvider(provider))
-  if (unknown) return `Unknown provider: ${unknown}. Use one of ${AI_PROVIDERS.join(', ')}.`
+  if (unknown !== undefined) return `Unknown provider: ${unknown}. Use one of ${AI_PROVIDERS.join(', ')}.`
   const loose = !turn.plan && !turn.canConfine && providers.find((provider) => needsSandbox(provider as AiProvider))
   if (loose) return `Farol can confine a ${loose} subagent that writes only on macOS. Use Claude or Codex, or Plan mode.`
   if (providers.length > MAX_PARALLEL_SUBAGENTS) {

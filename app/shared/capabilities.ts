@@ -1,34 +1,11 @@
 /**
- * What a managed Chat run may do, the same on every harness, and when the chat agent may fall back
- * to git or gh. Modelled in shared/verified/FarolCapabilities.dfy, which lists the requirements.
- * These are the target rules: agent-controller.ts and the CLI launches do not use them yet.
+ * When the chat agent may run a git or gh command itself instead of a Farol Git action (R5), modelled
+ * by FallbackAllowed in shared/verified/FarolCapabilities.dfy. The classifier that maps a shell
+ * command to a Git action and calls this is not built yet; until then the rule reaches the agent as
+ * a prompt (GIT_FALLBACK_RULE in electron/agent-controller.ts).
  */
 
-import { needsFarolSandbox, type OpenRouterAgent } from './ai'
 import { gitActionRefusal, isGitReadAction, type GitAction } from './git-action'
-import type { AiProvider } from './types'
-
-export interface Capabilities {
-  edit: boolean
-  /** Shell commands, confined to the run's folder (never .git or .farol), with network. */
-  shell: boolean
-  git: boolean
-  delegate: boolean
-}
-
-/**
- * One rule set per mode and role: Build edits and runs a shell, Plan only reads; only the chat
- * agent uses Git and delegates. A harness that cannot confine a Build run refuses it (undefined).
- */
-export function capabilitiesFor(run: { plan: boolean; subagent: boolean }, confines: boolean): Capabilities | undefined {
-  if (!run.plan && !confines) return undefined
-  return { edit: !run.plan, shell: !run.plan, git: !run.subagent, delegate: !run.subagent }
-}
-
-/** Claude and Codex confine a run with their own sandbox; every other CLI needs Farol's, which only macOS has. */
-export function harnessConfines(provider: AiProvider, canConfine: boolean, via?: OpenRouterAgent): boolean {
-  return !needsFarolSandbox(provider, via) || canConfine
-}
 
 /**
  * How the Farol Git action for the same operation ended. `blocked`: a hook blocked it. `held`: Farol

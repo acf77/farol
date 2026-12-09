@@ -765,10 +765,10 @@ describe('AgentController.delegate', () => {
       expect(events.some((e) => e.kind === 'approval' && e.decision === 'chat')).toBe(true)
     })
 
-    it('refuses shell, indirect execution and Git writes before asking the user', async () => {
+    it('refuses indirect execution and Git writes before asking the user', async () => {
       const { controller, events, answers } = asking(async (c) => {
         const denied = []
-        for (const toolName of ['Bash', 'python', 'Agent', 'mcp__external__exec']) {
+        for (const toolName of ['python', 'Agent', 'mcp__external__exec']) {
           denied.push(await c.requestApproval('task-1', { toolName, input: { command: 'git status' } }))
         }
         denied.push(await c.requestApproval('task-1', { toolName: 'Write', input: { file_path: '.git/config' } }))
@@ -776,8 +776,26 @@ describe('AgentController.delegate', () => {
       })
       controller.start(request())
       await vi.waitFor(() => expect(completed(events)).toBe(true))
-      expect(answers[0]).toEqual(Array.from({ length: 5 }, () => expect.objectContaining({ allow: false })))
+      expect(answers[0]).toEqual(Array.from({ length: 4 }, () => expect.objectContaining({ allow: false })))
       expect(pending(events)).toHaveLength(0)
+    })
+
+    it('refuses the shell in Plan and asks the user for it in Build', async () => {
+      const plan = asking(async (c) => c.requestApproval('task-1', { toolName: 'Bash', input: { command: 'ls' } }))
+      plan.controller.start(request('plan'))
+      await vi.waitFor(() => expect(completed(plan.events)).toBe(true))
+      expect(plan.answers[0]).toMatchObject({ allow: false })
+      expect(pending(plan.events)).toHaveLength(0)
+
+      const build = asking(async (c) => {
+        const answer = c.requestApproval('task-1', { toolName: 'Bash', input: { command: 'ls' } })
+        await vi.waitFor(() => expect(pending(build.events)).toHaveLength(1))
+        c.respondApproval('task-1', pending(build.events)[0].requestId, 'once')
+        return answer
+      })
+      build.controller.start(request())
+      await vi.waitFor(() => expect(completed(build.events)).toBe(true))
+      expect(build.answers[0]).toEqual({ allow: true })
     })
 
     it('refuses Git writes through a link, including a new nested target', async () => {

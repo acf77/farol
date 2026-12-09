@@ -29,14 +29,15 @@ describe('selectionFromChoice', () => {
     expect(selectionFromChoice(choice('implement'), { fingerprint })).toEqual({
       kind: 'selected',
       focus: 'implement',
-      kept: ['edit'],
+      kept: ['edit', 'shell'],
       omitted: ['web'],
       candidatesFingerprint: fingerprint
     })
     expect(selectionFromChoice(choice('inspect'), { fingerprint })).toMatchObject({
       kind: 'selected',
       focus: 'inspect',
-      kept: []
+      kept: [],
+      omitted: ['edit', 'web', 'shell']
     })
     expect(selectionFromChoice(choice('verify'), { fingerprint })).toBe(null)
   })
@@ -64,11 +65,11 @@ describe('selectionFromChoice', () => {
 })
 
 describe('validateToolSelection', () => {
-  it('restores only edit/web when the cached Build focus set drifted', () => {
+  it('falls back to every Build family when the cached Build focus set drifted', () => {
     const selection: ToolSelection = {
       kind: 'selected',
       focus: 'implement',
-      kept: ['edit'],
+      kept: ['edit', 'shell'],
       omitted: ['web'],
       candidatesFingerprint: 'old'
     }
@@ -91,7 +92,7 @@ describe('validateToolSelection', () => {
       kind: 'selected',
       focus: 'inspect',
       kept: [...FOCUS_ALLOWED.inspect],
-      omitted: ['edit', 'web'],
+      omitted: ['edit', 'web', 'shell'],
       candidatesFingerprint: fingerprint
     })
   })
@@ -116,12 +117,15 @@ describe('toolSelectionQuestions', () => {
     expect(questions.focus.criteria.implement).toMatch(/modify project files/i)
     expect(questions.focus.criteria.implement).toContain('Farol pipelines')
     expect(questions.focus.criteria).not.toHaveProperty('verify')
-    expect(questions.focus.instructions).toContain('code execution are disabled')
+    expect(questions.focus.criteria.implement).toMatch(/shell commands/i)
+    expect(questions.focus.instructions).not.toContain('disabled')
+    expect(questions.focus.instructions).toMatch(/Only implement may run shell commands/)
   })
 
   it('asks only read-only foci in Plan mode', () => {
     const questions = toolSelectionQuestions('plan')
     expect(Object.keys(questions.focus.criteria).sort()).toEqual(['answer', 'inspect'])
+    expect(questions.focus.instructions).toContain('must not edit files or execute commands')
   })
 })
 
@@ -144,24 +148,39 @@ describe('toolPolicyFor', () => {
     const selection: ToolSelection = {
       kind: 'selected',
       focus: 'implement',
-      kept: ['edit'],
+      kept: ['edit', 'shell'],
       omitted: ['web'],
       candidatesFingerprint: toolFocusFingerprint('build')
     }
     const policy = toolPolicyFor(selection)
-    expect(policy.nativeTools).toEqual(['Read', 'Glob', 'Grep', 'AskUserQuestion', 'Edit', 'Write', 'NotebookEdit'])
+    expect(policy.nativeTools).toEqual(['Read', 'Glob', 'Grep', 'AskUserQuestion', 'Edit', 'Write', 'NotebookEdit', 'Bash'])
     const args = managedAiCommand('claude', 'apply the change', undefined, { tools: policy.nativeTools }).args
     expect(args[args.indexOf('--tools') + 1].split(',')).toEqual(policy.nativeTools)
     expect(toolPolicyPrompt(policy)).toMatch(/Do not use:.*web fetch\/search/i)
+    expect(toolPolicyPrompt(policy)).not.toContain('all shell commands and code execution')
   })
 
-  it('keeps the execution limit and native tools when selection falls back', () => {
+  it('keeps the shell off for the inspect and answer foci', () => {
+    for (const focus of ['inspect', 'answer'] as const) {
+      const policy = toolPolicyFor({
+        kind: 'selected',
+        focus,
+        kept: [],
+        omitted: ['edit', 'web', 'shell'],
+        candidatesFingerprint: toolFocusFingerprint('build')
+      })
+      expect(policy.nativeTools).not.toContain('Bash')
+      expect(toolPolicyPrompt(policy)).toContain('all shell commands and code execution')
+    }
+  })
+
+  it('restores every Build family, shell included, when selection falls back', () => {
     const policy = toolPolicyFor({ kind: 'fallback-full', reason: 'no-key' })
-    expect(policy.allowed).toEqual(['edit', 'web'])
+    expect(policy.allowed).toEqual(['edit', 'web', 'shell'])
     expect(policy.nativeTools).toContain('Edit')
     expect(policy.nativeTools).toContain('WebSearch')
-    expect(policy.nativeTools).not.toContain('Bash')
-    expect(toolPolicyPrompt(policy)).toContain('all shell commands and code execution')
+    expect(policy.nativeTools).toContain('Bash')
+    expect(toolPolicyPrompt(policy)).not.toContain('Do not use:')
   })
 
   it('applies a Plan ceiling with inspection + web on inspect, never edit/shell', () => {
@@ -182,7 +201,9 @@ describe('toolPolicyFor', () => {
     expect(answer.allowed).toEqual([])
     expect(answer.nativeTools).toEqual(['Read', 'Glob', 'Grep', 'AskUserQuestion'])
     expect(answer.nativeTools).not.toContain('WebSearch')
+    expect(answer.nativeTools).not.toContain('Bash')
     expect(toolPolicyPrompt(answer)).toMatch(/focus "answer"/i)
+    expect(toolPolicyPrompt(answer)).toContain('all shell commands and code execution')
   })
 })
 
@@ -198,24 +219,31 @@ describe('capabilityForToolName', () => {
 })
 
 describe('observeToolUse', () => {
-  it('reports execution under fallback and edits in Plan as violations', () => {
+  it('flags the shell only where the policy does not allow it', () => {
     const fallback = toolPolicyFor({ kind: 'fallback-full', reason: 'no-key' })
-    expect(observeToolUse(fallback, ['Bash', 'Edit']).violations).toEqual(['shell'])
+    expect(observeToolUse(fallback, ['Bash', 'Edit']).violations).toEqual([])
     expect(observeToolUse(toolPolicyFor(defaultPlanSelection()), ['Write', 'python', 'WebFetch']).violations).toEqual(['edit', 'shell'])
+    const inspect = toolPolicyFor({
+      kind: 'selected',
+      focus: 'inspect',
+      kept: [],
+      omitted: ['edit', 'web', 'shell'],
+      candidatesFingerprint: toolFocusFingerprint('build')
+    })
+    expect(observeToolUse(inspect, ['Bash']).violations).toEqual(['shell'])
   })
-
 
   it('records omitted-family violations without treating inspection as a violation', () => {
     const policy = toolPolicyFor({
       kind: 'selected',
       focus: 'implement',
-      kept: ['edit'],
+      kept: ['edit', 'shell'],
       omitted: ['web'],
       candidatesFingerprint: toolFocusFingerprint('build')
     })
     const observation = observeToolUse(policy, ['Read', 'Bash', 'WebFetch', 'mystery'])
     expect(observation.used).toEqual(['shell', 'web'])
-    expect(observation.violations).toEqual(['shell', 'web'])
+    expect(observation.violations).toEqual(['web'])
     expect(observation.unknownCount).toBe(1)
   })
 })

@@ -37,8 +37,8 @@ const listed = (cmd: AiCommand, tool: string): boolean => flag(cmd, '--tools').s
 /** Whether a launch lets its run use a shell, read from the flags each CLI takes. */
 const SHELL: Record<string, (cmd: AiCommand) => boolean> = {
   claude: (cmd) => listed(cmd, 'Bash'),
-  // Codex runs commands in every sandbox mode; read-only only stops them writing.
-  codex: () => true,
+  // Codex runs commands in every sandbox mode (read-only only stops them writing) unless its shell tool is off.
+  codex: (cmd) => !cmd.args.includes('features.shell_tool=false'),
   agent: (cmd) => !cmd.args.includes('--mode=plan'),
   opencode: (cmd) => {
     const rules = (cmd.opencodeConfig?.permission ?? {}) as Record<string, unknown>
