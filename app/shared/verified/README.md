@@ -1,6 +1,6 @@
 # Verified cores
 
-Models of Farol's core rules, with proofs that Dafny checks by machine. Each is tied to the code it models, by compiled code the app runs or by property tests, so the proved model and the running code cannot drift apart unnoticed.
+Models of Farol's core rules, with proofs that Dafny checks by machine. Each is tied to the code it models as far as the last column says: by compiled code the app runs, by property tests, or, where neither exists yet, by review only. Only the compiled and property-tested parts cannot drift from the running code unnoticed; the review-only parts can, until they are compiled or tested.
 
 | Model | What it covers | Tied to the code by |
 |---|---|---|

@@ -1320,6 +1320,23 @@ describe('AgentController', () => {
     expect(execute.mock.calls.at(-1)![0].provider).toBe('cursor')
   })
 
+  it('setProvider during a turn does not refill the same-model retries', async () => {
+    const events: AgentTaskEvent[] = []
+    let controller: AgentController | undefined
+    const execute = vi.fn().mockImplementation(async (_req: AgentTaskRequest, _prompt, output: (chunk: string) => void) => {
+      if (execute.mock.calls.length === 2) controller?.setProvider(request.id, 'cursor')
+      output('Error: rate limit reached\n')
+      return 1
+    })
+    controller = new AgentController({ run: vi.fn() }, (event) => events.push(event), execute)
+
+    controller.start(request)
+    await vi.waitFor(() =>
+      expect(events.some((event) => event.kind === 'status' && event.status === 'needs-attention')).toBe(true)
+    )
+    expect(execute).toHaveBeenCalledTimes(SAME_MODEL_RETRIES + 1)
+  })
+
   it('dispose drops a finished task so cleared chats release memory', async () => {
     const events: AgentTaskEvent[] = []
     const run = vi.fn()

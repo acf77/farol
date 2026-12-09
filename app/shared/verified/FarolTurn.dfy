@@ -12,8 +12,11 @@
 //   5. The agent's own blocked line ends the turn (NeedsAttention); it never falls back, since
 //      any model would reach the same judgement.
 //   6. A provider failure or a non-zero exit is tried again on the same model up to
-//      SAME_MODEL_RETRIES (3) times, then once on each fallback in turn, without costing an
-//      attempt; a queued follow-up, or an empty chain, ends the turn (NeedsAttention).
+//      SAME_MODEL_RETRIES (3) times, then on the next fallback in the chain, without costing an
+//      attempt. Switching to a fallback resets the same-model count (switchToFallback follows
+//      `sameModelAttempts = 0`), so each fallback also gets one run and up to 3 retries: at most
+//      SAME_MODEL_RETRIES + 1 runs per model. A queued follow-up, or an empty chain, ends the
+//      turn (NeedsAttention).
 //   7. Otherwise the same-model count resets and the turn finishes:
 //      Plan: Git reads run first (a read or a hook block is a retry); a finished plan, or a
 //            reply with a valid pipelines line, completes; any other ending is a repair.
@@ -23,7 +26,8 @@
 //            pipelines run: passed completes after the Git actions, failed is a repair, stopped
 //            ends (NeedsAttention), cancelled settles.
 //      Git actions: a read returns its output to the agent (a retry that costs no attempt, at
-//            most MAX_GIT_READS (32) per message); a blocking hook is a repair; a stop settles.
+//            most MAX_GIT_READS (32) per message); a blocking hook or an unreadable FAROL_GIT
+//            line is a repair (GitRepair); a stop settles.
 //   8. Completing asks for one closing todo turn per message when the list is stale and no
 //      follow-up is queued; that turn costs no attempt.
 //   A repair costs an attempt; after maxAttempts (1 to 20, default 5) the turn ends
@@ -50,7 +54,17 @@
 //
 // Assumed, not proved:
 //   * Each agent run, validation run and Git action returns (a hung one keeps the turn open).
+//   * Nothing throws. An unexpected exception (loadTodos, performGitActions, refreshPipelines, a
+//     pipeline runner error) leaves the model: cycle's handleCycleError ends the turn as `failed`
+//     with no retry, an ending the model's End does not list. It only stops the turn sooner, so
+//     the termination claim is unaffected.
 //   * The fallback chain does not grow during a message (followUp refills it for the next one).
+//   * A message starts with no same-model retries spent (Init's sameModel = 0): runAttempts never
+//     resets sameModelAttempts itself; start, continueTask and followUp set it to 0 before the
+//     message runs, and setProvider only while no turn runs (during a turn its provider waits in
+//     pendingRequest for the next message). Nothing outside the loop changes it mid-message.
+//   * maxAttempts is a whole number: MaxAttempts takes an int, and maxAttemptsFor clamps a
+//     request's value to 1..20 without rounding it.
 //   * The observation reports the run faithfully.
 
 module FarolTurn {

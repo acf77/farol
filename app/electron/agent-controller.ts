@@ -1026,12 +1026,14 @@ export class AgentController {
     next.provider = provider
     next.model = normalizeModel(model)
     next.mode = normalizeMode(mode ?? next.mode)
+    // While a turn runs, the new provider waits for the next message, and followUp resets the
+    // same-model count then; resetting it now would give the running turn extra retries.
     if (task.running) task.pendingRequest = next
     else {
       task.request = next
       task.pendingRequest = undefined
+      task.sameModelAttempts = 0
     }
-    task.sameModelAttempts = 0
     return { ok: true }
   }
 
