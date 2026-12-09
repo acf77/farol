@@ -318,13 +318,11 @@ async function issuePages(ref: IssueRepo, query: URLSearchParams, pages: number)
     query.set('per_page', '100')
     query.set('page', String(page))
     const { res, body, date } = await request(`${issuesPath(ref)}?${query}`)
-    if (!res.ok) throw res.status === 404 ? new GitHubReply(`GitHub could not find ${ref.owner}/${ref.repo}, or this sign-in has no access to it.`) : refusal(res, body)
+    if (res.status === 404) throw new GitHubReply(`GitHub could not find ${ref.owner}/${ref.repo}, or this sign-in has no access to it.`)
+    if (!res.ok) throw refusal(res, body)
     serverTime ??= date
     if (!Array.isArray(body)) throw badReply()
-    for (const entry of body as unknown[]) {
-      const issue = issueFromApi(entry, ref)
-      if (issue) issues.push(issue)
-    }
+    issues.push(...(body as unknown[]).flatMap((entry) => issueFromApi(entry, ref) ?? []))
     if ((body as unknown[]).length < 100) break
   }
   return { issues, ...(serverTime !== undefined ? { serverTime } : {}) }
