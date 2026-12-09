@@ -87,6 +87,7 @@ export const AI_MODELS: Record<AiProvider, readonly AiModel[]> = {
     { id: 'claude-opus-5', label: 'Opus 5' },
     { id: 'gemini-3.7-flash', label: 'Gemini 3.7 Flash' },
     { id: 'gemini-3-pro', label: 'Gemini 3 Pro' },
+    { id: 'grok-4.7', label: 'Grok 4.7' },
     { id: 'grok-4.6', label: 'Grok 4.6' },
     { id: 'gpt-5.5', label: 'GPT-5.5' }
   ],

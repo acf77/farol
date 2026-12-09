@@ -3,9 +3,10 @@
  *
  * Dafny proves its transitions correct only when each is taken while allowed (its
  * `requires`). Compiled JavaScript does not check `requires`, so every method here
- * checks the matching compiled guard first (CanStart, CanFinish, CanCancel) and
- * throws when it fails. With those checks, every state a VerifiedRun reaches
- * satisfies the proved invariant. See README.md for the theorems.
+ * checks the matching compiled guard first: start and finish throw when CanStart or
+ * CanFinish fails, and cancel does nothing when CanCancel fails (the run is already
+ * cancelled). With those checks, every state a VerifiedRun reaches satisfies the
+ * proved invariant. See README.md for the theorems.
  */
 import core, { type DafnyGraph, type DafnyInt, type DafnyRun, type DafnyStatus } from './farol-pipeline.gen.js'
 import { nodeGate } from '../graph'
@@ -28,9 +29,9 @@ interface Graph {
 const big = (n: number): DafnyInt => new BigNumber(n)
 
 /**
- * Map Farol nodes onto the proved model. Like sanitizeNode and normalizeGraph, a parent
- * that is not in the pipeline, or the node itself, is dropped. Duplicate ids are refused,
- * as validateRunnable does.
+ * Map Farol nodes onto the proved model. Like topoSort, a parent that is not in the
+ * pipeline is ignored and a node that waits on itself is a cycle. Duplicate ids are
+ * refused, as validateRunnable does.
  */
 function toGraph(nodes: PipelineNode[]): Graph {
   const ids = nodes.map((n) => n.id)
@@ -38,7 +39,7 @@ function toGraph(nodes: PipelineNode[]): Graph {
   if (index.size !== ids.length) throw new Error('Pipeline has duplicate node ids')
   const dafny = _dafny.Seq.of(
     ...nodes.map((n) => {
-      const parents = n.after.filter((p) => p !== n.id && index.has(p)).map((p) => big(index.get(p) as number))
+      const parents = n.after.filter((p) => index.has(p)).map((p) => big(index.get(p) as number))
       return F.Node.create_Node(_dafny.Seq.of(...parents), nodeGate(n))
     })
   )
@@ -103,7 +104,7 @@ export class VerifiedRun {
     this.run = P.Finish(this.g.dafny, this.run, i, ok)
   }
 
-  /** Skip every step not yet started; a step still running ends skipped. */
+  /** Skip every step not yet started; a step still running ends skipped. A second cancel does nothing. */
   cancel(): void {
     if (P.CanCancel(this.g.dafny, this.run)) this.run = P.Cancel(this.g.dafny, this.run)
   }
@@ -130,7 +131,10 @@ export class VerifiedRun {
     return P.Settled(this.g.dafny, this.run)
   }
 
-  /** Proved: once settled, green holds exactly when every step passed. */
+  /**
+   * Proved (GreenMeansAllPassed): once settled on an acyclic graph, green implies every
+   * step passed. Not the converse: a run cancelled after every step passed is not green.
+   */
   get allPassed(): boolean {
     return P.AllPassed(this.g.dafny, this.run)
   }

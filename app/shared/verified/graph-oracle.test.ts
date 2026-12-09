@@ -2,9 +2,10 @@
  * The proved model as an oracle for graph.ts.
  *
  * Generates random pipelines and random run histories, drives graph.ts (topoSort,
- * readyIds, descendants, nodeGate) with the same bookkeeping as electron/runner.ts
- * (pumpReady, runGraphNode, skipCone, markUnstartedCancelled), and checks every step
- * against VerifiedRun. A failure prints a shrunk counterexample.
+ * readyIds, descendants, nodeGate) through FarolRun, a written-out set bookkeeping
+ * (the one runner.ts kept before it used VerifiedRun), and checks every step against
+ * VerifiedRun. This checks graph.ts against the model, not the runner, which runs the
+ * model itself. A failure prints a shrunk counterexample.
  *
  * FAROL_ORACLE_RUNS=10 npm test -- graph-oracle   runs ten times as many cases.
  */
@@ -35,7 +36,8 @@ function pipelines(opts: { dag: boolean; repeatParents?: boolean }): fc.Arbitrar
     )
     .map(([specs, order]) => {
       const nodes = specs.map((s, i): PipelineNode => {
-        const parents = s.parents.filter((p) => p !== i && (!opts.dag || p < i))
+        // Without `dag`, a step may wait on itself: both sides must call that a cycle.
+        const parents = s.parents.filter((p) => !opts.dag || p < i)
         return {
           id: `n${i + 1}`,
           name: `n${i + 1}`,
@@ -51,7 +53,7 @@ function pipelines(opts: { dag: boolean; repeatParents?: boolean }): fc.Arbitrar
     })
 }
 
-/** The sets runner.ts keeps for one run, updated the way runner.ts updates them. */
+/** One run kept as sets on top of graph.ts: the set bookkeeping runner.ts used before VerifiedRun. */
 class FarolRun {
   done = new Set<string>()
   skipped = new Set<string>()
@@ -127,7 +129,7 @@ describe('graph.ts against the verified model', () => {
     )
   })
 
-  it('runner bookkeeping matches the verified run at every step', () => {
+  it('set bookkeeping on graph.ts matches the verified run at every step', () => {
     fc.assert(
       fc.property(pipelines({ dag: true }), moves, (spec, history) => {
         const farol = new FarolRun(topoSort(spec) as PipelineNode[])
@@ -153,7 +155,7 @@ describe('graph.ts against the verified model', () => {
         }
         expect(Object.fromEntries(spec.map((n) => [n.id, farol.status(n.id)]))).toEqual(verified.statuses())
         expect(verified.settled).toBe(true)
-        // finalizeGraph: ok = failedAt === undefined && !cancelled
+        // A run is green when no step failed and it was not cancelled.
         expect(farol.failed.size === 0 && !farol.cancelled).toBe(verified.green)
         if (verified.green) expect(verified.allPassed).toBe(true)
       }),

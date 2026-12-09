@@ -13,16 +13,36 @@
 //
 // What is proved (see the THEOREMS section at the end):
 //   1. Schedule accepts a graph exactly when it has no cycle, and returns a
-//      run order that respects every dependency.
-//   2. No step ever starts before every ancestor has finished running, so a
-//      step never reads a half-written `${as}` output from upstream.
+//      run order that respects every dependency. This is about Schedule, which
+//      VerifiedRun.create runs; topoSort in graph.ts is separate code that the
+//      oracle test compares with it on random graphs.
+//   2. No step ever starts before every ancestor has finished running.
 //   3. Two steps running at the same time are never ancestor and descendant.
 //   4. After a gated failure, no step downstream of it ever runs.
 //   5. On an acyclic graph the runner never stalls: if nothing is running and
 //      the run is not over, some step is ready.
-//   6. Every transition makes progress, so every run terminates.
-//   7. Green means every step actually ran and passed. On a cyclic graph this
-//      fails, which is why validateRunnable has to reject cycles.
+//   6. Every transition lowers a measure, so a run takes finitely many model
+//      transitions. A real run also needs every step command to return; a hung
+//      command keeps it from ending.
+//   7. Once a run on an acyclic graph is settled (nothing running or ready),
+//      green means every step actually ran and passed. Mid-run, a run with
+//      waiting steps can be green. On a cyclic graph this fails, which is why
+//      validateRunnable has to reject cycles.
+//
+// Assumed, not proved:
+//   * A step reads `${as}` outputs only from its ancestors: ancestorVars reads
+//     the steps graph.ts `ancestors()` returns, and those are the model's
+//     Ancestor steps. ancestors() is neither compiled from this model nor tested
+//     by the oracle. With that, theorem 2 means a step never reads a half-written
+//     upstream output.
+//   * Each transition finishes before the next starts (JavaScript's one thread).
+//   * The runner's loop follows the model: `inflight` holds exactly the Running
+//     steps (each removes itself in `.finally` before Promise.race resolves, and
+//     runGitFirst awaits each git step), and the last pump() started every ready
+//     step. Theorems 5 and 7 reach the runner only through this. A throw inside
+//     runGraphNode leaves its step Running, but the run then ends failed, never green.
+//   * Every step command returns (theorem 6).
+//   * Step ids are unique; pipeline-core.ts throws on a duplicate.
 
 module FarolPipeline {
 
@@ -101,8 +121,9 @@ module FarolPipeline {
   }
 
   // A non-empty set of steps that all wait on another step of the same set:
-  // a dependency cycle, as Schedule reports it.
-  ghost predicate Deadlock(g: Graph, s: set<nat>) {
+  // a dependency cycle, as Schedule reports it. Opaque: each member yields
+  // another member, a loop the solver would chase in every proof that sees it.
+  opaque ghost predicate Deadlock(g: Graph, s: set<nat>) {
     s != {}
     && (forall i :: i in s ==> i < |g| && exists q :: q in g[i].after && q in s)
   }
@@ -137,13 +158,7 @@ module FarolPipeline {
         order := order + [i];
         remaining := remaining - {i};
       } else {
-        forall i | i in remaining
-          ensures exists q :: q in g[i].after && q in remaining
-        {
-          assert !DepsScheduled(g, i, order);
-          var q :| q in g[i].after && q !in order;
-          assert q < |g|;
-        }
+        NothingReadyIsDeadlock(g, order, remaining);
         return Cycle(remaining);
       }
     }
@@ -170,20 +185,53 @@ module FarolPipeline {
     }
   }
 
+  // When Schedule finds no step whose parents are all scheduled, the steps left
+  // are a Deadlock. Proved here, away from Schedule's loop invariants.
+  lemma NothingReadyIsDeadlock(g: Graph, order: seq<nat>, remaining: set<nat>)
+    requires WellFormed(g)
+    requires remaining != {} && remaining <= AllNodes(g)
+    requires forall i :: 0 <= i < |g| ==> (i in order <==> i !in remaining)
+    requires forall i :: i in remaining ==> i < |g| && !DepsScheduled(g, i, order)
+    ensures Deadlock(g, remaining)
+  {
+    forall i | i in remaining
+      ensures exists q :: q in g[i].after && q in remaining
+    {
+      var q :| q in g[i].after && q !in order;
+      assert q < |g|;
+      assert q in remaining;
+    }
+    reveal Deadlock();
+  }
+
+  // Where x sits in xs. Kept apart so the solver picks the index without the
+  // caller's quantifiers in scope.
+  lemma IndexOf(xs: seq<nat>, x: nat) returns (i: nat)
+    requires x in xs
+    ensures i < |xs| && xs[i] == x
+  {
+    i :| 0 <= i < |xs| && xs[i] == x;
+  }
+
   // A cycle report is never wrong: no run order exists for that graph.
   lemma {:isolate_assertions} DeadlockMeansNoOrder(g: Graph, s: set<nat>, order: seq<nat>)
     requires Deadlock(g, s) && ValidOrder(g, order)
     ensures false
   {
+    reveal Deadlock();
     var x :| x in s;
+    assert x < |g|;
     assert x in order;
-    var w :| 0 <= w < |order| && order[w] == x;
+    var w := IndexOf(order, x);
+    assert order[w] in s;
     var k := FirstIn(order, s);
     var i := order[k];
+    assert i in s;
     var q :| q in g[i].after && q in s;
     assert q in order[..k];
-    var j :| 0 <= j < k && order[..k][j] == q;
-    assert order[j] == q;
+    var j := IndexOf(order[..k], q);
+    assert j < k && order[j] == order[..k][j];
+    // order[j] is q, in s, before k: FirstIn said no step of s comes before k.
   }
 
   // ------------------------------------------------------------ the runner
@@ -526,14 +574,14 @@ module FarolPipeline {
     var waiting := set j | 0 <= j < |g| && r.status[j].Waiting?;
     var w :| 0 <= w < |g| && r.status[w].Waiting?;
     assert w in order;
-    var p :| 0 <= p < |order| && order[p] == w;
+    var p := IndexOf(order, w);
     assert order[p] in waiting;
     var k := FirstIn(order, waiting);
     i := order[k];
     forall q | q in g[i].after ensures q < |g| && Finished(r.status[q]) {
       assert q in order[..k];
-      var m :| 0 <= m < k && order[..k][m] == q;
-      assert order[m] == q && order[m] !in waiting;
+      var m := IndexOf(order[..k], q);
+      assert m < k && order[m] == q && order[m] !in waiting;
     }
   }
 
@@ -567,9 +615,27 @@ module FarolPipeline {
     requires plan.Cycle? ==> Deadlock(g, plan.stuck)
     ensures plan.Ok? <==> Acyclic(g)
   {
-    if plan.Cycle? && Acyclic(g) {
-      var order :| ValidOrder(g, order);
-      DeadlockMeansNoOrder(g, plan.stuck, order);
+    if plan.Ok? {
+      OrderMeansAcyclic(g, plan.order);
+    } else {
+      DeadlockMeansCyclic(g, plan.stuck);
+    }
+  }
+
+  // The two directions of ScheduleIsExact, each proved on its own.
+  lemma OrderMeansAcyclic(g: Graph, order: seq<nat>)
+    requires ValidOrder(g, order)
+    ensures Acyclic(g)
+  {
+  }
+
+  lemma DeadlockMeansCyclic(g: Graph, s: set<nat>)
+    requires Deadlock(g, s)
+    ensures !Acyclic(g)
+  {
+    // No order is valid; stated per order so the solver never unfolds the existential.
+    forall order | ValidOrder(g, order) ensures false {
+      DeadlockMeansNoOrder(g, s, order);
     }
   }
 

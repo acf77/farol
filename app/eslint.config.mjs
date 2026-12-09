@@ -10,7 +10,7 @@ export default tseslint.config(
       'node_modules/**',
       '**/*.d.ts',
       'scripts/**',
-      // Compiled from FarolPipeline.dfy by scripts/build-verified.mjs.
+      // Compiled from the Dafny models in shared/verified by scripts/build-verified.mjs.
       '**/*.gen.js'
     ]
   },

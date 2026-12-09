@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { Pipeline, RunEvent } from '../shared/types'
+import type { Pipeline, PipelineNode, RunEvent } from '../shared/types'
 import { quoteShellArg } from '../shared/graph'
 import type { StepVerdict } from '../shared/verdict'
 
@@ -18,10 +18,14 @@ vi.mock('./bin', () => ({
   resolveBinFrom: vi.fn(() => 'mock-ai'),
   aiEnv: vi.fn(() => ({}))
 }))
+const { sessionExec } = vi.hoisted(() => ({
+  sessionExec: vi.fn<(cmd: string) => Promise<{ code: number }>>()
+}))
 vi.mock('./session', () => ({
   PtySession: class {
     proc = { pid: 4242 }
     whenReady = vi.fn().mockResolvedValue(true)
+    exec = sessionExec
     interrupt = vi.fn()
     kill = vi.fn()
   },
@@ -40,6 +44,13 @@ vi.mock('./remote', () => ({
   SignInRequired: class SignInRequired extends Error {},
   PaymentRequired: class PaymentRequired extends Error {}
 }))
+// The remote tests exercise remote runs, which ship behind this flag.
+vi.mock('../shared/features', () => ({ REMOTE_ENABLED: true }))
+// The real store reads Electron's userData, which does not exist under vitest.
+vi.mock('./store', async () => {
+  const { defaultSettings } = await import('../shared/settings')
+  return { loadSettings: vi.fn(async () => defaultSettings()) }
+})
 vi.mock('fs', () => ({
   default: {
     mkdirSync: vi.fn(),
@@ -73,6 +84,7 @@ beforeEach(() => {
   vi.useFakeTimers()
   vi.clearAllMocks()
   spawn.mockReset().mockReturnValue({ onData, onExit, pid: 4242 })
+  sessionExec.mockReset().mockResolvedValue({ code: 0 })
   verdictFromOutput.mockReset().mockResolvedValue(null)
   listGit.mockReset().mockResolvedValue([])
 })
@@ -238,6 +250,11 @@ describe('PipelineRunner remote target', () => {
     ]
   }
 
+  // A failed sandbox start waits REMOTE_START_BACKOFF_MS (500 ms, then 1 s) on a real timer.
+  beforeEach(() => {
+    vi.useRealTimers()
+  })
+
   function workspace(codes: Record<string, number> = {}) {
     return {
       summary: '2 files, 0.1 MB',
@@ -258,7 +275,8 @@ describe('PipelineRunner remote target', () => {
 
     expect(remote.exec.mock.calls.map(([cmd]) => cmd)).toEqual(['npm run lint', 'npm test'])
     expect(result.ok).toBe(true)
-    expect(result.steps[1].output).toBe('ran npm test\r\n')
+    // Step results keep plain text: plainText turns the terminal's \r\n into \n.
+    expect(result.steps[1].output).toBe('ran npm test\n')
     expect(events).toContainEqual(
       expect.objectContaining({ kind: 'output', chunk: expect.stringContaining('2 files, 0.1 MB') })
     )
@@ -384,6 +402,37 @@ describe('PipelineRunner remote target', () => {
     expect(remote.close).toHaveBeenCalled()
   })
 
+  it('skips the whole cone below a gated failure, but runs the children of an ungated one', async () => {
+    const remote = workspace({ a: 2, d: 3 })
+    const events: RunEvent[] = []
+    const runner = new PipelineRunner((event) => events.push(event), async () => remote)
+    const shell = (id: string, after: string[], gate?: boolean): PipelineNode => ({
+      id,
+      name: id,
+      type: 'shell',
+      cmd: id,
+      after,
+      x: 0,
+      y: 0,
+      ...(gate === undefined ? {} : { gate })
+    })
+
+    const result = await runner.run(
+      { ...remotePipeline, nodes: [shell('a', []), shell('b', ['a']), shell('c', ['b']), shell('d', [], false), shell('e', ['d'])] },
+      '/mock/project',
+      'main'
+    )
+
+    expect(remote.exec.mock.calls.map(([cmd]) => cmd).sort()).toEqual(['a', 'd', 'e'])
+    expect(result.ok).toBe(false)
+    const step = (id: string) => result.steps.find((s) => s.nodeId === id)
+    expect(step('b')).toMatchObject({ skipped: true, code: 0 })
+    expect(step('c')).toMatchObject({ skipped: true, code: 0 })
+    expect(step('e')).toMatchObject({ ok: true })
+    const skippedEnds = events.filter((e) => e.kind === 'step-end' && e.skipped).map((e) => (e as { nodeId: string }).nodeId)
+    expect(skippedEnds.sort()).toEqual(['b', 'c'])
+  })
+
   it('ends the run with the reason when the sandbox cannot start', async () => {
     const events: RunEvent[] = []
     const runner = new PipelineRunner(
@@ -463,7 +512,8 @@ describe('PipelineRunner remote target', () => {
     expect(events).toContainEqual(
       expect.objectContaining({ kind: 'output', chunk: expect.stringContaining('falling back to this machine') })
     )
-    expect(spawn).toHaveBeenCalled()
+    // Shell steps on this machine run in the login shell session.
+    expect(sessionExec.mock.calls.map(([cmd]) => cmd)).toEqual(['npm run lint', 'npm test'])
   })
 })
 
