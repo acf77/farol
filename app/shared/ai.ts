@@ -436,6 +436,22 @@ export function aiCommand(
   }
 }
 
+/**
+ * Hooks off, and Bash only inside Claude Code's sandbox: it writes only in the working folder and never in
+ * .git or .farol, and a refused command is never retried outside it. When the developer is asked, a
+ * sandboxed command goes through Farol's approval like any other tool; otherwise it runs without a prompt.
+ */
+const managedClaudeSettings = (ask: boolean): string =>
+  JSON.stringify({
+    disableAllHooks: true,
+    sandbox: {
+      enabled: true,
+      autoAllowBashIfSandboxed: !ask,
+      allowUnsandboxedCommands: false,
+      filesystem: { denyWrite: ['.git', '.farol'] }
+    }
+  })
+
 function managedClaudeCommand(
   prompt: string,
   passed: string | undefined,
@@ -449,8 +465,9 @@ function managedClaudeCommand(
   const ask = !!(askApproval && mcp && !plan)
   return {
     bins: ['claude'],
-    // Restricted mode removes execution tools, confines file access, and protects Git metadata.
-    // Unknown flags fail before the model runs on older CLIs. User MCP servers and hooks stay off.
+    // Restricted mode removes every tool `--tools` does not name, confines file access, and protects Git
+    // metadata; Build names Bash, which runs sandboxed. Unknown flags fail before the model runs on older
+    // CLIs. User MCP servers and hooks stay off.
     args: withModel(
       [
         '-p',
@@ -463,7 +480,7 @@ function managedClaudeCommand(
         '--disable-slash-commands',
         '--no-chrome',
         '--settings',
-        JSON.stringify({ disableAllHooks: true }),
+        managedClaudeSettings(ask),
         '--mcp-config',
         mcp ? claudeMcpConfig(mcp) : JSON.stringify({ mcpServers: {} }),
         '--disallowedTools',
@@ -492,15 +509,21 @@ export function managedGitRefusal(provider: AiProvider): string | undefined {
   return `${AI_LABELS[provider]} cannot enforce the Git action limit. Select Claude with restricted mode support.`
 }
 
-/** Built-ins only: no shell, code interpreter, browser automation, or native subagents. */
+/** Built-ins only: a sandboxed shell, but no code interpreter, browser automation, or native subagents. */
 const MANAGED_CLAUDE_TOOLS = {
   inspect: ['Read', 'Glob', 'Grep', 'AskUserQuestion'],
   edit: ['Edit', 'Write', 'NotebookEdit'],
-  web: ['WebFetch', 'WebSearch']
+  web: ['WebFetch', 'WebSearch'],
+  shell: ['Bash']
 }
 
+export type ManagedToolFamily = Exclude<keyof typeof MANAGED_CLAUDE_TOOLS, 'inspect'>
+
+/** What a mode may ever use: Plan reads and searches the web; Build also edits and runs a shell. */
+const modeCeiling = (plan: boolean): ManagedToolFamily[] => (plan ? ['web'] : ['edit', 'web', 'shell'])
+
 /** The tool policy and launch ceiling use the same built-ins. */
-export function managedClaudeTools(allowed: readonly ('edit' | 'web')[]): string[] {
+export function managedClaudeTools(allowed: readonly ManagedToolFamily[]): string[] {
   return [...MANAGED_CLAUDE_TOOLS.inspect, ...allowed.flatMap((family) => MANAGED_CLAUDE_TOOLS[family])]
 }
 
@@ -515,11 +538,14 @@ export const PROTECTED_WRITE_DENY = ['Edit', 'Write', 'NotebookEdit'].flatMap((t
   ['.git', '.farol'].map((dir) => `${tool}(**/${dir}/**)`)
 )
 
-/** A permission answer cannot restore execution or permit direct Git metadata or Farol file writes. */
+/**
+ * A permission answer cannot add a tool beyond the mode's ceiling (no shell in Plan, no interpreter or
+ * custom tool ever) or permit direct Git metadata or Farol file writes. The shell is sandboxed.
+ */
 export function managedToolRefusal(name: string, input: unknown, mode?: AgentMode): string | undefined {
   const edit = MANAGED_CLAUDE_TOOLS.edit.includes(name)
-  if (!managedClaudeTools(mode === 'plan' ? ['web'] : ['edit', 'web']).includes(name)) {
-    return 'This tool is disabled. Use Farol actions for Git and pipelines for commands.'
+  if (!managedClaudeTools(modeCeiling(mode === 'plan')).includes(name)) {
+    return 'This tool is disabled. Use Farol actions for Git and pipelines for checks.'
   }
   if (edit) {
     const fields = input && typeof input === 'object' ? input as Record<string, unknown> : {}
@@ -550,31 +576,35 @@ export function managedAiCommand(provider: AiProvider, prompt: string, model?: s
   if (refusal) throw new Error(refusal)
   const { resume: resumeId, mode, tools: requested, mcp, askApproval, effort } = opts ?? {}
   const plan = mode === 'plan'
-  const ceiling = managedClaudeTools(plan ? ['web'] : ['edit', 'web'])
+  const ceiling = managedClaudeTools(modeCeiling(plan))
   const tools = requested === undefined ? ceiling : ceiling.filter((tool) => requested.includes(tool))
   return managedClaudeCommand(prompt, model, plan, tools.join(','), resumeId?.trim() || undefined, mcp, askApproval, effort)
 }
 
-/** OMP and Pi take a tool list, so a subagent gets files and search but no shell, code or browser. */
-const OMP_SUBAGENT_TOOLS = `${OMP_READONLY_TOOLS},edit,write,notebook`
-const PI_SUBAGENT_TOOLS = `${PI_READONLY_TOOLS},edit,write`
+/** OMP and Pi take a tool list, so a Build subagent gets files, search and the shell (under Farol's confinement), but no code or browser. */
+const OMP_SUBAGENT_TOOLS = `${OMP_READONLY_TOOLS},edit,write,notebook,bash`
+const PI_SUBAGENT_TOOLS = `${PI_READONLY_TOOLS},edit,write,bash`
 
 /**
  * What a Build subagent's `workspace-write` sandbox may not widen. A developer's own Codex config can add
- * `writable_roots` (the live checkout, say) or network access; clearing them keeps the run in its private copy.
+ * `writable_roots` (the live checkout, say); clearing them keeps the run in its private copy. Its shell has
+ * network, as every Build shell does.
  */
 const CODEX_SUBAGENT_WRITE_LIMITS = [
   'sandbox_workspace_write.exclude_slash_tmp=true',
   'sandbox_workspace_write.exclude_tmpdir_env_var=true',
   'sandbox_workspace_write.writable_roots=[]',
-  'sandbox_workspace_write.network_access=false'
+  'sandbox_workspace_write.network_access=true'
 ]
+
+/** Plan has no shell: Codex's `read-only` sandbox would still run commands, so its shell tool is turned off. */
+const CODEX_PLAN_LIMITS = ['features.shell_tool=false']
 
 function subagentCodex(prompt: string, model: string | undefined, plan: boolean): AiCommand {
   return {
     bins: ['codex'],
-    // `workspace-write` confines a shell command to the subagent's folder, with no network; Plan's `read-only`
-    // writes nowhere. Both temp folders are left out of what it may write, because the private copies of the
+    // `workspace-write` confines a shell command to the subagent's folder; Plan's `read-only` writes nowhere.
+    // Both temp folders are left out of what it may write, because the private copies of the
     // other subagents are in one (checked with a live Codex: without this, it can write into a sibling copy).
     // `approval_policy=never` keeps a headless run from waiting.
     args: withModel(
@@ -583,7 +613,7 @@ function subagentCodex(prompt: string, model: string | undefined, plan: boolean)
         '--json',
         '-c',
         'approval_policy=never',
-        ...(plan ? [] : CODEX_SUBAGENT_WRITE_LIMITS.flatMap((setting) => ['-c', setting])),
+        ...(plan ? CODEX_PLAN_LIMITS : CODEX_SUBAGENT_WRITE_LIMITS).flatMap((setting) => ['-c', setting]),
         '--sandbox',
         plan ? 'read-only' : 'workspace-write',
         prompt
@@ -618,9 +648,10 @@ function subagentOpencode(prompt: string, model: string | undefined, plan: boole
     ),
     hint: 'Install OpenCode (https://opencode.ai) to run OpenCode subagents.',
     stream: 'ndjson',
-    // `--auto` approves whatever is not explicitly denied, so the run denies the shell, and in Plan (which
-    // runs in the live checkout, unconfined) every tool but reading, so no configured MCP tool can write.
-    opencodeConfig: opencodeRunConfig(plan ? 'plan' : 'build', false, false, true, plan)
+    // `--auto` approves whatever is not explicitly denied. Build keeps the shell, under Farol's confinement; Plan
+    // (which runs in the live checkout, unconfined) denies the shell and every tool but reading, so no
+    // configured MCP tool can write.
+    opencodeConfig: opencodeRunConfig(plan ? 'plan' : 'build', false, false, plan, plan)
   }
 }
 
@@ -677,9 +708,10 @@ export function needsFarolSandbox(provider: AiProvider, via?: OpenRouterAgent): 
 
 /**
  * Argv for a subagent, on any CLI. Claude keeps managed Chat's restricted mode and Codex runs in its own
- * sandbox. Every other CLI is confined by Farol (see `needsFarolSandbox`), and also loses what it can: OMP and
- * Pi get a tool list with no shell, OpenCode a rule denying the shell. All of them work in a private copy of
- * the project (the controller sees to that). Plan is each CLI's own read-only mode. A subagent never resumes
+ * sandbox. Every other CLI is confined by Farol (see `needsFarolSandbox`). In Build every CLI has a shell
+ * with network, the same rule on each (FarolCapabilities.dfy); OMP and Pi still get a tool list with no code
+ * interpreter or browser. All of them work in a private copy of the project (the controller sees to that).
+ * Plan is each CLI's own read-only mode, with no shell. A subagent never resumes
  * a session, asks for approval, or loads Farol's tools.
  */
 export function subagentCommand(

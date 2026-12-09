@@ -97,6 +97,17 @@ export function lastControlLine(text: string, marker: string): string | undefine
   return allControlLines(text, marker).at(-1)
 }
 
+/**
+ * Why the agent says it is blocked: the reason on its last line-anchored blocked marker outside
+ * fenced code, or a stock reason when that line gives none. Null when no such line exists, so a
+ * marker quoted mid-sentence or inside a code example never stops a run.
+ */
+export function blockedReason(text: string): string | null {
+  const reason = lastControlLine(text, BLOCK_MARKER)
+  if (reason === undefined) return null
+  return reason || 'The agent reported that it is blocked.'
+}
+
 /** The last line-anchored control line, or null when the text has none. */
 export function lastControlMarkerLine(
   text: string

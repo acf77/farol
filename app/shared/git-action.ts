@@ -33,6 +33,30 @@ export interface GitActionResult {
   refused?: true
 }
 
+/** What the agent is told when another chat shared its checkout: the turn's files are in doubt. */
+const SHARED_CHECKOUT: GitActionResult = {
+  ok: false,
+  refused: true,
+  message:
+    "Another chat worked in this checkout during this turn, so Farol cannot tell which files are this turn's. Commit them from the Git panel, or give each chat its own worktree."
+}
+
+/**
+ * Why a managed Chat's Git action is refused before it is tried, or undefined when it may run:
+ * every action while Git actions are off or no turn runs, a write in Plan, and a commit when
+ * another chat shared the checkout. Modelled in shared/verified/FarolApproval.dfy.
+ */
+export function gitActionRefusal(
+  request: GitAction,
+  turn: { enabled: boolean; running: boolean; plan: boolean; shared: boolean }
+): GitActionResult | undefined {
+  if (!turn.enabled) return { ok: false, refused: true, message: 'Git actions are turned off. Do not use another route.' }
+  if (!turn.running) return { ok: false, refused: true, message: 'No Git turn is active.' }
+  if (turn.plan && !isGitReadAction(request)) return { ok: false, refused: true, message: 'Plan permits only Git read actions.' }
+  if (request.action === 'commit' && turn.shared) return SHARED_CHECKOUT
+  return undefined
+}
+
 /** What an action says when it did not go on, because the checkout left the branch its turn began on. */
 export const branchMoved = (from: string | undefined, to: string | undefined): string =>
   `The checkout moved from ${from ?? 'no branch'} to ${to ?? 'no branch'}, so Farol did not go on.`

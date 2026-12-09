@@ -266,13 +266,13 @@ describe('selectTools', () => {
     expect(await selectTools('Mode: build\nTask: patch the login form')).toEqual({
       kind: 'selected',
       focus: 'implement',
-      kept: ['edit'],
+      kept: ['edit', 'shell'],
       omitted: ['web'],
       candidatesFingerprint: toolFocusFingerprint('build')
     })
   })
 
-  it('fails soft (null → edit/web tools) on low confidence in Build', async () => {
+  it('fails soft (null → every Build tool) on low confidence in Build', async () => {
     peekSecret.mockReturnValue('a-key')
     evaluate.mockResolvedValue({
       answers: {

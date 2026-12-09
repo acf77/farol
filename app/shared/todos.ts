@@ -128,6 +128,17 @@ export function mergeTodos(
   })
 }
 
+/**
+ * Whether the list is stale for `chatId` once its work is done: the agent's last turn did not end
+ * on a saved list (`endOk`), or one of this chat's own items still reads in_progress.
+ */
+export function needsClosingTurn(todos: Todo[], chatId: string, endOk: boolean): boolean {
+  return (
+    todos.length > 0 &&
+    (!endOk || todos.some((todo) => todo.status === 'in_progress' && todo.source?.chatId === chatId))
+  )
+}
+
 export function todoSummary(todos: Todo[]): string {
   if (!todos.length) return 'Todo list cleared'
   const open = todos.filter((todo) => todo.status === 'pending' || todo.status === 'in_progress').length

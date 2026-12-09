@@ -58,7 +58,8 @@ describe('managed Git execution boundary', () => {
     expect(args).toContain('--restricted')
     expect(args).toContain('--strict-mcp-config')
     expect(args[args.indexOf('--tools') + 1]).toContain('Edit')
-    expect(args[args.indexOf('--tools') + 1]).not.toContain('Bash')
+    // Build has the shell; Claude Code's sandbox confines it.
+    expect(args[args.indexOf('--tools') + 1]).toContain('Bash')
     expect(args).not.toContain('bypassPermissions')
   })
 
@@ -86,12 +87,13 @@ describe('managed Git execution boundary', () => {
     expect(args).toContain('--restricted')
     expect(args).toContain('--strict-mcp-config')
     expect(args[args.indexOf('--tools') + 1]).not.toMatch(/Bash|Write|Agent/)
-    // Codex keeps no shell tool list to trim, so Plan runs it in its read-only sandbox.
+    // Codex in Plan runs in its read-only sandbox with its shell tool off.
     const other = await controller.delegate('git-policy', { tasks: [{ task: 'Read the files', provider: 'codex' }] })
     expect(other).toMatchObject({ ok: true, failed: false })
     const codex = spawn.mock.calls[2][1] as string[]
     expect(codex.slice(0, 2)).toEqual(['exec', '--json'])
     expect(codex[codex.indexOf('--sandbox') + 1]).toBe('read-only')
+    expect(codex).toContain('features.shell_tool=false')
     expect(codex).not.toContain('danger-full-access')
     parent.stdout.write(JSON.stringify({ type: 'result', result: 'FAROL_PIPELINES: []' }) + '\n')
     parent.emit('close', 0)

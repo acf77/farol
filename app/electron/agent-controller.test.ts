@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { AgentTaskEvent, AgentTaskRequest, PipelineRunResult } from '../shared/types'
 import { failureReport } from '../shared/failure'
 import { TODOS_MARKER, sanitizeTodos, type TodoStore } from '../shared/todos'
+import { BLOCK_MARKER, PIPELINES_MARKER } from '../shared/control-line'
 
 const { selectPipelines, selectTools } = vi.hoisted(() => ({
   selectPipelines: vi.fn().mockResolvedValue(null),
@@ -554,6 +555,35 @@ describe('AgentController', () => {
 
     expect(events.some((event) => event.kind === 'provider')).toBe(false)
     expect(execute).toHaveBeenCalledTimes(1)
+  })
+
+  it('ignores the blocked marker inside fenced code or mid-sentence', async () => {
+    const events: AgentTaskEvent[] = []
+    const execute = vi.fn().mockImplementation(async (_req: AgentTaskRequest, _prompt: string, output: (c: string) => void) => {
+      output(`Agents end with \`${BLOCK_MARKER} reason\` when stuck.\n\`\`\`\n${BLOCK_MARKER} example\n\`\`\`\n${PIPELINES_MARKER} []\n`)
+      return 0
+    })
+    const controller = new AgentController({ run: vi.fn() }, (event) => events.push(event), execute)
+
+    controller.start(request)
+    await vi.waitFor(() =>
+      expect(events.some((event) => event.kind === 'status' && event.status === 'completed')).toBe(true)
+    )
+    expect(events.some((event) => event.kind === 'status' && event.status === 'needs-attention')).toBe(false)
+  })
+
+  it('stops on a blocked line that ends the reply without a newline', async () => {
+    const events: AgentTaskEvent[] = []
+    const execute = vi.fn().mockImplementation(async (_req: AgentTaskRequest, _prompt: string, output: (c: string) => void) => {
+      output(`I cannot continue.\n${BLOCK_MARKER} no access`)
+      return 0
+    })
+    const controller = new AgentController({ run: vi.fn() }, (event) => events.push(event), execute)
+
+    controller.start(request)
+    await vi.waitFor(() =>
+      expect(events.some((event) => event.kind === 'status' && event.message === 'Agent stopped: no access')).toBe(true)
+    )
   })
 
   it('finishes Plan mode without running validation and marks the handoff', async () => {
@@ -1756,7 +1786,7 @@ describe('AgentController', () => {
     expect(execute.mock.calls[0][1]).toMatch(/Allowed capability families:.*web/i)
   })
 
-  it('keeps every managed tool in Build mode without asking Jev, and still no shell', async () => {
+  it('keeps every managed tool in Build mode without asking Jev, shell included', async () => {
     selectTools.mockClear()
     const events: AgentTaskEvent[] = []
     const execute = selecting()
@@ -1769,8 +1799,10 @@ describe('AgentController', () => {
 
     expect(selectTools).not.toHaveBeenCalled()
     expect(execute.mock.calls[0][1]).toMatch(/Focus "full"/)
-    expect(execute.mock.calls[0][1]).toContain('all shell commands and code execution')
+    expect(execute.mock.calls[0][1]).toMatch(/Allowed capability families:.*shell/)
+    expect(execute.mock.calls[0][1]).not.toContain('all shell commands and code execution')
     expect(execute.mock.calls[0][1]).not.toMatch(/Do not use:.*web fetch\/search/i)
+    expect(execute.mock.calls[0][1]).toContain('Run git or gh in the shell only as a fallback')
   })
 
   it('does not treat CreateGoal as a code change', async () => {

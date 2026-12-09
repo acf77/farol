@@ -14,7 +14,6 @@ import type {
   TurnInfo
 } from '../shared/types'
 import {
-  AI_PROVIDERS,
   aiSelectionLabel,
   canAskApproval,
   cliFor,
@@ -32,6 +31,8 @@ import {
   type AgentEffort
 } from '../shared/ai'
 import { applyOpencodeConfig } from '../shared/opencode-config'
+import { approvalAnswer, autoApproves } from '../shared/approval'
+import { applyStep, delegateRefusal, needsCopies } from '../shared/delegate-policy'
 import {
   isDelegateToolName,
   MANAGED_TOOL_TIMEOUT_SEC,
@@ -87,12 +88,13 @@ import {
   GIT_MARKER,
   allControlLines,
   appendControlLines,
+  blockedReason,
   flushControlLines,
   lastControlLine,
   stripControlMarkerLines,
   type ControlLineState
 } from '../shared/control-line'
-import { formatGitResult, gitActionsFrom, isGitReadAction, GIT_ACTION_NAMES, type GitAction, type GitActionResult } from '../shared/git-action'
+import { formatGitResult, gitActionRefusal, gitActionsFrom, isGitReadAction, GIT_ACTION_NAMES, type GitAction, type GitActionResult } from '../shared/git-action'
 import { alone, repoRoot, type GitScope } from './git'
 import { isInside, realPath } from './confine'
 import { execCli } from './exec-cli'
@@ -118,6 +120,7 @@ import {
   formatTodos,
   isAgentTodoToolName,
   mergeTodos,
+  needsClosingTurn,
   parseTodosValue,
   todoSummary,
   type Todo,
@@ -187,13 +190,6 @@ export interface GitActions {
   run(cwd: string, action: GitAction, scope: GitScope): Promise<GitActionResult>
 }
 
-/** What the agent is told when another chat shared its checkout: the turn's files are in doubt. */
-const SHARED_CHECKOUT: GitActionResult = {
-  ok: false,
-  refused: true,
-  message:
-    "Another chat worked in this checkout during this turn, so Farol cannot tell which files are this turn's. Commit them from the Git panel, or give each chat its own worktree."
-}
 
 export type AgentToolReport = {
   toolId: string
@@ -426,6 +422,12 @@ function maxAttemptsFor(request: { maxAttempts?: number }): number {
 const SAME_MODEL_RETRIES = 3
 /** Replies with Git reads one message may make before Farol stops the turn. */
 const MAX_GIT_READS = 32
+/**
+ * When the Build chat agent may run git or gh in its shell instead of a Farol Git action. The developer
+ * chose this over a runtime guard: git and gh stay available in every Build shell, and the prompt puts
+ * Farol's Git actions first. gitFallbackRefusal (shared/capabilities.ts) is the rule a guard would apply.
+ */
+const GIT_FALLBACK_RULE = `Run git or gh in the shell only as a fallback: after the Farol Git action for the same operation failed with an error (never when Farol refused it, a hook blocked it, or Farol held it because the branch moved, files changed after validation or the turn stopped), or gh to open a pull request when Farol has no GitHub sign-in. The fallback may run only status, diff, log, show, commit, push or opening a pull request: no force push, reset, rebase or other history rewrite. Commit, push or open a pull request this way only once validation passed for the changes.`
 /** How much trailing output the marker and failure scans keep in memory. */
 const SCAN_WINDOW = 16_384
 
@@ -433,21 +435,6 @@ const SCAN_WINDOW = 16_384
 const SUBAGENT_DEADLINE_MS = SUBAGENT_DEADLINE_HOURS * 60 * 60 * 1000
 /** Cap pipeline activity retained for prompt context. */
 const MAX_PIPELINE_RUNS = 40
-
-/**
- * Give agents an explicit marker for task-ending blockers. Scanned over what
- * the agent said, never over tool output — a grep that happens to print the
- * marker must not end the task.
- */
-function blockedMarker(assistant: string): string | null {
-  const marker = assistant.lastIndexOf(BLOCK_MARKER)
-  if (marker < 0) return null
-  const reason = assistant
-    .slice(marker + BLOCK_MARKER.length)
-    .split(/\r?\n/, 1)[0]
-    .trim()
-  return reason || 'The agent reported that it is blocked.'
-}
 
 import { providerFailure } from '../shared/provider-failure'
 import { CHECKOUT_LOCKED, checkoutLocked, insideCheckout, repositoryOf, trackWork } from './checkout-lock'
@@ -617,7 +604,7 @@ function streamConsumer(
 function delegateFailure(label: string, run: SubagentRun, stopped: boolean): string | undefined {
   if (stopped) return 'Stopped before it finished.'
   // Its own words say why it could not go on; the summary drops that control line.
-  const blocked = blockedMarker(run.said)
+  const blocked = blockedReason(run.said)
   if (blocked) return `${label} stopped: ${blocked}`
   if (run.code === 0) return undefined
   const tail = run.diagnostics.trim().slice(-2000)
@@ -729,11 +716,6 @@ function delegateTasks(raw: unknown): SubagentTask[] | undefined {
     }
   })
   return tasks.every((item) => item.task) ? tasks : undefined
-}
-
-/** Several writers each need a copy of their own, and so does one on a CLI that can run commands; read-only runs share the checkout. */
-function needsCopies(mode: AgentTaskRequest['mode'], tasks: SubagentTask[]): boolean {
-  return mode !== 'plan' && (tasks.length > 1 || tasks.some((item) => item.provider !== 'claude'))
 }
 
 function delegateCard(
@@ -1083,7 +1065,16 @@ export class AgentController {
     const task = this.tasks.get(taskId)
     const parentToolId = task?.delegateToolIds.shift()
     const tasks = delegateTasks(ask.tasks)
-    const refusal = this.delegateRefusal(task, tasks)
+    const refusal = delegateRefusal(
+      {
+        running: !!task?.running && !task.cancelled,
+        plan: task?.request.mode === 'plan',
+        delegating: !!task?.delegating,
+        canConfine: canConfine()
+      },
+      tasks?.map((item) => item.provider),
+      (provider) => needsFarolSandbox(provider, openRouterAgent())
+    )
     if (refusal || !task || !tasks) return { ok: false, message: refusal ?? 'Unavailable.' }
 
     task.delegating = true
@@ -1104,7 +1095,7 @@ export class AgentController {
     const cwd = task.request.cwd
     const before = await captureTree(cwd, false, signal).catch(() => undefined)
     if (signal.aborted) return { ok: false, message: 'Stopped before the subagents began.' }
-    const copies = needsCopies(task.request.mode, tasks)
+    const copies = needsCopies(task.request.mode === 'plan', tasks.map((item) => item.provider))
     if (copies && !before) {
       return {
         ok: false,
@@ -1275,11 +1266,11 @@ export class AgentController {
    */
   private async applyRuns(cwd: string, before: string, runs: SubagentRun[], stopped: () => boolean): Promise<void> {
     for (const run of runs) {
-      const { after } = run
-      if (stopped()) run.message = run.message ?? 'Stopped before its changes were applied.'
-      else if (run.message) run.message += '\nNothing it changed was applied to the checkout.'
-      else if (!after || !run.diffStat) run.applied = true
-      else await this.applyRun(cwd, before, run, after, stopped)
+      const step = applyStep(run, stopped())
+      if (step === 'stopped') run.message ??= 'Stopped before its changes were applied.'
+      else if (step === 'failed') run.message = `${run.message}\nNothing it changed was applied to the checkout.`
+      else if (step === 'apply' && run.after) await this.applyRun(cwd, before, run, run.after, stopped)
+      else run.applied = true
     }
   }
 
@@ -1386,7 +1377,12 @@ export class AgentController {
    * where there is something to approve, with the managed server to ask through).
    */
   private autoApproves(task: Task, provider: AiProvider): boolean {
-    return !(canAskApproval(provider) && this.managed && task.request.autoApprove === false && task.request.mode !== 'plan')
+    return autoApproves({
+      canAsk: canAskApproval(provider),
+      managed: this.managed !== undefined,
+      autoApprove: task.request.autoApprove,
+      plan: task.request.mode === 'plan'
+    })
   }
 
   /** Turn auto-approve on or off; the next run picks it up, a running one keeps its own. */
@@ -1475,37 +1471,13 @@ export class AgentController {
     task.approvals.delete(requestId)
     if (decision === 'chat') task.allowedTools.add(pending.event.toolName)
     this.emit({ ...pending.event, decision })
-    pending.resolve(
-      decision === 'once' || decision === 'chat'
-        ? { allow: true }
-        : {
-            allow: false,
-            message:
-              decision === 'deny'
-                ? 'The developer declined this tool call. Do not retry it; ask or take another approach.'
-                : 'Nobody could approve this tool call (the turn was stopped), so it did not run.'
-          }
-    )
+    pending.resolve(approvalAnswer(decision))
   }
 
   private expireApprovals(task: Task): void {
     for (const requestId of task.approvals.keys()) this.settleApproval(task, requestId, 'expired')
   }
 
-  /** Why a `delegate` call cannot start, or undefined when it can. */
-  private delegateRefusal(task: Task | undefined, tasks: SubagentTask[] | undefined): string | undefined {
-    if (!task?.running || task.cancelled) return 'No Chat turn is running for this task.'
-    if (!tasks) return 'Describe each task for the subagents.'
-    const unknown = tasks.find((item) => !isAiProvider(item.provider))
-    if (unknown) return `Unknown provider: ${unknown.provider}. Use one of ${AI_PROVIDERS.join(', ')}.`
-    const loose = task.request.mode !== 'plan' && !canConfine() && tasks.find((item) => needsFarolSandbox(item.provider as AiProvider, openRouterAgent()))
-    if (loose) return `Farol can confine a ${loose.provider} subagent that writes only on macOS. Use Claude or Codex, or Plan mode.`
-    if (tasks.length > MAX_PARALLEL_SUBAGENTS) {
-      return `At most ${MAX_PARALLEL_SUBAGENTS} subagents run at the same time. Send the rest in a later call.`
-    }
-    if (task.delegating) return 'Subagents are already running. Wait for them to finish.'
-    return undefined
-  }
 
   /** Routes a subagent's output to its card and records what it wrote and said. */
   private delegateSink(task: Task, run: SubagentRun, autoApproves: boolean, shared: boolean): AgentSink {
@@ -1552,8 +1524,10 @@ export class AgentController {
       plan
         ? `This is read-only: inspect and report, but do not change project files or modify external systems.`
         : `You may change files as the task needs.`,
-      `Never run Git or GitHub commands, directly or through scripts, code, external tools, or other agents. Do not edit Git metadata. Ask the calling agent for Farol Git actions.`,
-      `Do not run tests, builds, installs or other commands to check your work: Farol validates after you finish. Report any command that must run to the calling agent.`,
+      plan
+        ? `You have no shell: do not run commands. Report any command that must run to the calling agent.`
+        : `You may run shell commands in your folder (never in .git or .farol), with network. Farol still validates your work after you finish.`,
+      `Never run Git or GitHub commands, directly or through scripts, code, external tools, or other agents. Do not edit Git metadata. The calling agent commits your work through Farol Git actions.`,
       `You cannot ask the user anything. If something is unclear, make the most reasonable choice and say so, or stop and report what you need.`,
       `Do not run Farol pipelines and do not print Farol control lines (lines starting with FAROL_). The agent that called you decides on validation.`,
       `Finish with a short summary: what you did, what you found, and anything left open. If the task or this environment looks broken (a file the task names is missing, a tool fails without an error, access is refused), say so under Problems, with no secrets or file contents.`,
@@ -1904,7 +1878,7 @@ export class AgentController {
 
   private cycleSink(task: Task, scan: CycleScan): AgentSink {
     const check = (): void => {
-      const agentStop = blockedMarker(scan.assistant)
+      const agentStop = blockedReason(scan.control)
       const reason = agentStop ?? providerFailure(scan.noise)
       if (!scan.blocked && reason) {
         scan.blocked = reason
@@ -2120,11 +2094,8 @@ export class AgentController {
    * The card goes first so a finished plan message stays closed and Execute plan stays.
    */
   private checkTodos(task: Task, message: string): CycleAttemptResult | null {
-    if (task.todoClosing !== undefined || task.cancelled || task.disposeWhenIdle || !task.todos.length) return null
-    const running = task.todos.some(
-      (todo) => todo.status === 'in_progress' && todo.source?.chatId === task.request.id
-    )
-    if (task.todoEndOk && !running) return null
+    if (task.todoClosing !== undefined || task.cancelled || task.disposeWhenIdle) return null
+    if (!needsClosingTurn(task.todos, task.request.id, task.todoEndOk)) return null
     task.todoClosing = message
     this.emit({
       kind: 'tool',
@@ -2403,16 +2374,15 @@ export class AgentController {
    */
   private async runGitRequest(task: Task, request: GitAction, scope: GitScope): Promise<GitActionResult> {
     const git = this.gitActions
-    if (!git || !task.gitEnabled) {
-      return { ok: false, refused: true, message: 'Git actions are turned off. Do not use another route.' }
-    }
     const turn = task.turn
-    if (!turn) return { ok: false, refused: true, message: 'No Git turn is active.' }
-    if (turn.mode === 'plan' && !isGitReadAction(request)) {
-      return { ok: false, refused: true, message: 'Plan permits only Git read actions.' }
-    }
+    const refusal = gitActionRefusal(request, {
+      enabled: !!git && task.gitEnabled,
+      running: !!turn,
+      plan: turn?.mode === 'plan',
+      shared: task.sharedCheckout
+    })
+    if (refusal || !git || !turn) return refusal ?? { ok: false, refused: true, message: 'No Git turn is active.' }
     if (request.action !== 'commit') return git.run(turn.cwd, request, scope)
-    if (task.sharedCheckout) return SHARED_CHECKOUT
     return git.run(turn.cwd, { ...request, files: [...task.turnFiles] }, scope)
   }
 
@@ -2487,9 +2457,9 @@ export class AgentController {
 
   /**
    * Resolve the turn's tool policy. Build asks Jev for a focus among all
-   * host-prepared foci; uncertainty restores edit/web within the execution limit.
+   * host-prepared foci; uncertainty restores every Build family (edit, web, shell).
    * Plan asks Jev only among read-only foci (`inspect` / `answer`) and soft-fails
-   * to inspect. The managed launch keeps the execution barrier under every focus. `toolPolicyFor` rejects stale or unknown foci before apply.
+   * to inspect, so Plan never has a shell. `toolPolicyFor` rejects stale or unknown foci before apply.
    */
   private async resolveToolPolicy(
     task: Task,
@@ -2497,7 +2467,7 @@ export class AgentController {
     attempt: number
   ): Promise<ToolPolicy> {
     const mode = task.request.mode === 'plan' ? 'plan' : 'build'
-    // Build keeps every managed tool (files and web; never a shell). A focus picked before the turn
+    // Build keeps every managed tool (files, web and the sandboxed shell). A focus picked before the turn
     // could take away the edits the task turned out to need.
     if (mode === 'build') {
       task.toolSelection = { kind: 'fallback-full', reason: 'build' }
@@ -2773,6 +2743,8 @@ export class AgentController {
     this.observeTools(task, policy, scan.toolNames, attempt)
     await this.drainTodos(task, scan)
     await this.drainBoard(task, scan)
+    // The drains flushed a last line that had no newline; it may be the agent's stop.
+    scan.blocked ??= blockedReason(scan.control)
     if (task.askEpoch !== epoch) return { kind: 'done' }
     await this.noteTreeChange(task, scan, before)
     return await this.cycleAfterRun(task, attempt, scan, code, opening)
@@ -2963,7 +2935,7 @@ export class AgentController {
       `Handoff note: another agent may take the next turn of this chat without seeing this conversation. When the work's state changed this turn, put one line ${HANDOFF_MARKER} "<JSON string>" just before your final marker: what is done, decisions made, dead ends, and the next step, in at most ${MAX_HANDOFF_CHARS} characters. It replaces the previous note; omit it when nothing changed.`,
       plan ? `Do not run validation pipelines in Plan mode.` : '',
       this.managed
-        ? `Subagents: hand work to subagents with the farol-chat tools. They run on Claude, or on Codex, Cursor, OpenCode, OMP, Antigravity or OpenRouter when a task names that provider. A subagent pays off for large parts of the work that are independent of each other and can run at the same time, or when the user asks for subagents or names a provider. Do work you can finish in a handful of reads and edits yourself, and do not delegate review or checking of your own work: Farol's pipelines check it. Use delegate for one task, and delegate_many for two or three at once (at most ${MAX_PARALLEL_SUBAGENTS}), each a different and complete task with the provider the user asked for, if any; in Build mode each subagent of a delegate_many call works in a private copy of the project that Farol merges when all have finished. Farol stops subagents that run longer than ${SUBAGENT_DEADLINE_HOURS} hours. A subagent on a provider other than Claude cannot run commands freely, so do not ask it to. Never call delegate again for a task that has finished.`
+        ? `Subagents: hand work to subagents with the farol-chat tools. They run on Claude, or on Codex, Cursor, OpenCode, OMP, Antigravity or OpenRouter when a task names that provider. A subagent pays off for large parts of the work that are independent of each other and can run at the same time, or when the user asks for subagents or names a provider. Do work you can finish in a handful of reads and edits yourself, and do not delegate review or checking of your own work: Farol's pipelines check it. Use delegate for one task, and delegate_many for two or three at once (at most ${MAX_PARALLEL_SUBAGENTS}), each a different and complete task with the provider the user asked for, if any; in Build mode each subagent of a delegate_many call works in a private copy of the project that Farol merges when all have finished. Farol stops subagents that run longer than ${SUBAGENT_DEADLINE_HOURS} hours. In Build mode every subagent, on any provider, has a shell confined to its folder, with network; subagents never use Git: you commit their merged work. Never call delegate again for a task that has finished.`
         : '',
       `When you propose or complete a change, include a Mermaid diagram in a \`\`\`mermaid fenced block so Chat can render it. Prefer flowchart TD or sequenceDiagram with 4–12 well-defined steps — detailed but not crowded. In Plan mode, diagram the intended approach. After changing files in Build mode, diagram what changed and why. Keep node labels short; put extra detail in the surrounding prose. Skip a diagram for questions-only or status-only replies.`,
       plan
@@ -2995,12 +2967,13 @@ export class AgentController {
 
   /** The Git rule stays on even when actions are off or the turn is read-only. */
   private gitContext(task: Task): string {
-    const rule = `Git: use only Farol Git actions. Never run git or gh, directly or through a shell, script, code, external tool, or another agent. Do not edit Git metadata. Shell and code execution are disabled.`
-    if (!task.gitEnabled) return `${rule} Git actions are off. Report this limit; do not use another route.`
+    const rule = `Git: use Farol Git actions. Never edit Git metadata directly, and never ask a subagent to use Git.`
+    if (!task.gitEnabled) return `${rule} No git or gh in the shell either. Git actions are off. Report this limit; do not use another route.`
     const reads = `For each Git read, put one line ${GIT_MARKER} followed by one JSON object before the final marker. Use {"action":"status"}, {"action":"diff"}, {"action":"log"}, or {"action":"show","ref":"HEAD"}. Diff compares tracked files with HEAD; log lists up to 50 commits; show takes HEAD, HEAD~<number>, or a commit hash. Farol answers every read of one reply together and returns the results for you to read and continue; it stops the message after ${MAX_GIT_READS} replies that ask for reads.`
-    if (task.request.mode === 'plan') return `${rule} ${reads} Plan permits only Git read actions.`
+    if (task.request.mode === 'plan') return `${rule} ${reads} Plan permits only Git read actions and has no shell.`
     return [
       rule,
+      GIT_FALLBACK_RULE,
       reads,
       `When this turn changed files, put one line ${GIT_MARKER} {"action":"commit","message":"<the full commit message>"} just before your final marker. Once validation passes, Farol commits exactly the files this turn changed.`,
       `Only when the developer asked for it, add ${GIT_MARKER} {"action":"push"} and then ${GIT_MARKER} {"action":"create_pr","base":"<branch>","title":"<title>","body":"<description>"} (base, title and body are optional) after the commit line. Farol performs them in order and stops at the first that fails.`,

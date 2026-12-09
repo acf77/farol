@@ -6,6 +6,12 @@ Models of Farol's core rules, with proofs that Dafny checks by machine. Each is 
 |---|---|---|
 | `FarolPipeline.dfy` | How a pipeline runs (`electron/runner.ts`, `shared/graph.ts`) | Compiled to `farol-pipeline.gen.js`: the runner keeps its step state in a `VerifiedRun` (`pipeline-core.ts`) |
 | `FarolMandatory.dfy` | The mandatory validation gate (`shared/mandatory.ts`, `mandatoryOutstanding` in `electron/agent-controller.ts`) | Not compiled. `mandatory-properties.test.ts` checks `mergeWithMandatory` and `mandatoryOptOutError` against theorems 1, 2 and 5. The flag's transitions in `agent-controller.ts` are tied by review only |
+| `FarolControl.dfy` | Control lines (`shared/control-line.ts`, `blockedReason`, `isFinishedPlan`) | Not compiled. `control-properties.test.ts` checks every theorem on raw text, including random chunk splits |
+| `FarolTodos.dfy` | The todo list (`mergeTodos`, `needsClosingTurn` in `shared/todos.ts`) | Not compiled. `todos-properties.test.ts` checks every theorem. `checkTodos`' once-per-message flag is tied by review only |
+| `FarolApproval.dfy` | Tool approvals and Git action policy (`shared/approval.ts`, `gitActionRefusal`, the approvals map and Git queue in `agent-controller.ts`) | Not compiled. `approval-properties.test.ts` checks theorems 1, 6 and 7. The approvals map (2 to 5) and the Git queue (8) are tied by review only |
+| `FarolDelegate.dfy` | Subagents (`shared/delegate-policy.ts`, `applyOnTurn`/`applyRuns`/`applyRun`) | Not compiled. `delegate-properties.test.ts` checks theorems 1 and 2 and `applyStep`. The apply loop (3 to 5) is tied by review only |
+| `FarolTurn.dfy` | What follows each agent run of a message (`runAttempts`, `cycleAfterRun`, `finish(Plan)CycleAttempt`, `completeCycle`) | Not yet tied: to be compiled to `farol-turn.gen.js` and run through a `VerifiedTurn` wrapper. Until then, review only |
+| `FarolCapabilities.dfy` | The rules for shell, Git and harnesses that the launches (`managedAiCommand`, `subagentCommand`, `managedToolRefusal`), `delegateRefusal` and `gitActionRefusal` must meet: see [Managed Chat capabilities](#managed-chat-capabilities-requirements) | Not compiled. `capabilities-properties.test.ts` reads what each real launch allows and fails where it breaks a rule. `fallback-properties.test.ts` checks `gitFallbackRefusal` (`shared/capabilities.ts`) against theorems 5 to 7; nothing calls it yet |
 
 ## Pipeline runner: what is proved
 
@@ -57,6 +63,59 @@ Assumed, not proved (the model has no event for these; each is listed in the fil
 - No other chat writes to the same checkout while this one is validated.
 - Build mode only: a Plan-mode turn completes without the gate (`finishPlanCycleAttempt`) and leaves the flag as it was.
 
+## Managed Chat: what is proved
+
+Each file's header lists its theorems, how they reach the code, and what is assumed. In short:
+
+| Model | Theorems |
+|---|---|
+| `FarolControl.dfy` | `StreamMatchesWhole`: streaming keeps the control lines a whole read keeps. `FencedLineIgnored`: a line inside a fence changes no marker's values. `StripLeavesNoInstruction`: a stripped reply has no control line and keeps its prose. `FinishedPlanIsLastPlanLine`: a finished plan's last plan value is `finished`. The model works on classified lines; the classification (line splitting, fence and marker regexes) is checked by the property test only |
+| `FarolTodos.dfy` | `MergeKeepsAgentFields`, `MergeIgnoresAgentStamps`, `MergeStamps`: the agent decides text, status and priority, Farol decides source and change time, by fixed rules. `RepeatChangesNothing`: the same list again changes nothing. `ClosingTurnAtMostOnce` |
+| `FarolApproval.dfy` | `SettleAnswers`, `SettledOnce`, `AllowedOnlyGrows`, `ExpireLeavesNothingPending`, `NoApprovalOutsideTurn`, `AutoApprovesExactly` (Plan always auto-approves), `GitRefusedExactly` (Plan runs only Git reads), `GitQueueStops` |
+| `FarolDelegate.dfy` | `RefusedExactly`, `CopiesExactly` (Plan never copies), `AppliedOnlyWhenSafe`, `NothingAfterStop`, `HeldMeansNoFit` |
+| `FarolTurn.dfy` | `StepDecreases` and `RunTurn`: every retry lowers a lexicographic measure, so a message takes finitely many agent runs. `AgentStopNeverFallsBack`, `PlanIgnoresValidation`, `OnlyRepairsCostAttempts`, `ClosingTurnOnce` |
+| `FarolCapabilities.dfy` | `UniformOrRefused`, `SameRulesOnEveryHarness`, `BuildFailsClosed`, `ShellOnlyInBuild`, `GitOnlyForChatAgent`, `FallbackOnlyAfterFailure`, `FallbackNoWiderThanAction`, `FallbackKeepsGate` |
+
+`blockedReason` reads the agent's blocked line by the same line rules as every other marker: one quoted mid-sentence or inside a fenced example no longer stops a run. Over a subagent's output the rules apply to its last `SCAN_WINDOW` characters, so a fence opened before that window is not seen.
+
+## Managed Chat capabilities: requirements
+
+The rules Farol must apply to what a managed Chat run may do. `FarolCapabilities.dfy` proves they are consistent and fail closed. `capabilities-properties.test.ts` checks Farol's real code against them: it reads the flags, tool lists and permission rules each launch passes its CLI, in both modes, for a subagent on every harness and for the chat agent on Claude (the only harness the chat agent runs on), and calls the real `managedToolRefusal`, `delegateRefusal` and `gitActionRefusal`. It checks the shell, not edits. It reads network only from the flags that close it (Codex's `network_access=false`, a read-only sandbox), not from Claude's sandbox settings. **A failing test there is a place where the code breaks a rule.** The list under "Wiring still to do" is what the test cannot see yet.
+
+How the code meets them:
+
+| Rule | Code |
+|---|---|
+| R1/R3 shell in Build, with network (Claude's shell has no network yet: see Wiring) | The chat agent runs only on Claude; subagents run on every harness below. Claude (chat agent and subagents): `Bash` in `--tools`, run in Claude Code's sandbox (`managedClaudeSettings`: writes only in the working folder, never `.git` or `.farol`, no unsandboxed retry; with Ask first on, each command still goes to Farol's approval). Codex: `workspace-write` with `network_access=true`. OpenCode: no shell rule in Build. OMP and Pi: `bash` in `--tools`. Cursor and Antigravity: unchanged. The tool policy admits the shell under the `implement` focus and the full fallback |
+| R1 no shell in Plan | Every CLI's read-only mode. Codex also gets `features.shell_tool=false`, since its `read-only` sandbox still runs commands; the test reads a Codex launch as having a shell unless that flag is there |
+| R3 fail closed | `delegateRefusal` and `launchRefusal`, unchanged |
+| R4 Git | `gitActionRefusal`; Claude subagents have no Farol Git tool; the subagent prompt forbids Git |
+| R5 git/gh fallback | The chat agent's Build shell admits git and gh; the Git prompt (`GIT_FALLBACK_RULE`) states R5's conditions. Nothing enforces them yet: see Wiring |
+
+| # | Requirement | Theorems |
+|---|---|---|
+| R1 | **Shell.** In Build, the chat agent and every subagent may run shell commands. A command is confined to the run's folder (the checkout, or a subagent's private copy) and may never write `.git` or `.farol`. It has network access. What it changes must be validated: a shell command is not a write tool, so its changes reach the mandatory validation flag through the tree snapshot (`turnChangedFiles`), with that snapshot's limits (see the mandatory gate's assumptions above). Running a catalog pipeline's command by hand is still a repair. Plan has no shell. | `ShellOnlyInBuild`, `BuildFailsClosed`. The test ties their shell half to the launches, not the edit half. The `.git`, `.farol` and network parts are requirements on the launch; the model has no paths or network (an assumption in its header) |
+| R2 | **Subagents on every harness:** Claude, Codex, Cursor, OpenCode, OMP, Antigravity and OpenRouter (on OpenCode or Pi). Gemini and Grok are models chosen within a harness, such as Grok on Cursor or OpenRouter. | Not proved here. `FarolDelegate.dfy`'s `RefusedExactly` decides when a delegate call starts |
+| R3 | **The same rules on every harness.** Each mode and role has exactly one rule set. A harness can only refuse a run, never widen or narrow the rules (a turn's tool focus may narrow them; see below). It refuses a Build run when it cannot confine it. Claude and Codex confine with their own sandbox. Every other CLI needs Farol's, which only macOS has. Plan uses each CLI's read-only mode, so no Plan run is refused. | `UniformOrRefused`, `SameRulesOnEveryHarness`, `BuildFailsClosed` |
+| R4 | **Git in Build.** The chat agent uses every Farol Git action (status, diff, log, show, commit, push, create_pr) under `gitActionRefusal`. Subagents never use Git. The chat agent commits their merged work. | `GitOnlyForChatAgent` |
+| R5 | **git and gh as a fallback.** Only the chat agent, only in Build, and only after the Farol Git action for the same operation failed with a tool error. gh may also open a pull request when Farol has no GitHub sign-in. Never after the action was refused, a hook blocked it, or Farol held it on purpose (the branch moved, files changed after validation, the turn was stopped). Only the seven operations a Git action does, so no force push, reset or rebase (this needs the command classifier to put every such command in `Unsupported`, an assumption in the model's header). The same refusals as the action apply (Git switch off, a commit in a shared checkout). A write runs only when no change is waiting for validation. | `FallbackOnlyAfterFailure`, `FallbackNoWiderThanAction`, `FallbackKeepsGate` |
+
+What the model takes as given is listed in the file's header. In particular, Farol must see and classify every git or gh command a shell runs, and a Git action's result must say why it did not succeed. R5's conditions (theorems 5 to 7) are in `gitFallbackRefusal` (`shared/capabilities.ts`), which `fallback-properties.test.ts` checks against them. Nothing calls it yet: the classifier that would is not built, so in the running app R5 is a prompt rule only.
+
+The rules are a ceiling. The tool policy picks a focus for each chat-agent turn: in Build, `inspect` and `answer` drop the shell and edits, and only `implement` or the full fallback keep them; in Plan, `inspect` adds web fetch and search, which the model does not express. A focus never adds what the rules withhold, and it depends on the turn, not the harness (an assumption in the model's header).
+
+### Decisions
+
+- **No runtime git/gh guard for now.** git and gh stay available in every Build shell, the chat agent's and subagents'. The prompt puts Farol's Git actions first and states R4 and R5 (`GIT_FALLBACK_RULE`, the subagent prompt). Nothing stops a shell from running `git push --force`, `git clean` or a `gh` mutation, and any shell can delete uncommitted work in its folder. `gitFallbackRefusal` is the rule a guard would apply.
+- **A lone Claude subagent works in the live checkout.** Its Build shell is held to the checkout, and out of `.git` and `.farol`, by Claude's sandbox only. Its changes do not go through the apply step that copied subagents' changes do. `needsCopies` and `FarolDelegate.dfy` stay as they are.
+
+### Wiring still to do
+
+- **Claude shell network:** network stays on for every Build shell (confirmed: a shell can then send its folder's files to any host, Codex's included). Claude Code's sandbox lets a command reach only the domains in `sandbox.network.allowedDomains`, which is empty here, and a headless run cannot answer its prompt. Until a domain list (or an allow-all rule) is chosen, the chat agent's shell has no network in practice, though the launch test cannot see it.
+- **Git action outcomes:** `GitActionResult` must tell `held` (`branchMoved`, `staleFilesMessage`, a stopped turn) apart from `failed`, and `createPullRequest` must report a missing sign-in. Today both come back as `ok: false`.
+- **Classifying shell commands:** map a git or gh command to a `GitAction` or to none, and allow it exactly when `gitFallbackRefusal` does. This covers subagents' commands too. Until then, R4 for subagents and R5's conditions rest on the prompts alone.
+- **Open design point:** the confined shell cannot write `.git`, so a fallback `git commit` or `push` run from it fails. Either Farol runs the checked fallback command itself (as an argv, with no shell), which keeps `.git` closed to every other command, or the sandbox opens `.git` for the turn, which lets any command rewrite history. The first is safer. The model holds either way.
+
 ## Files
 
 - `FarolPipeline.dfy`: the runner model, its transitions and the proofs.
@@ -67,6 +126,8 @@ Assumed, not proved (the model has no event for these; each is listed in the fil
 - `pipeline-core.test.ts`: scenarios shaped like the Full Check pipeline.
 - `graph-oracle.test.ts`: property tests that drive `graph.ts` through a set bookkeeping (the one `runner.ts` used before `VerifiedRun`) and compare every step with the verified model. They check `graph.ts`, not the runner.
 - `mandatory-properties.test.ts`: property tests that check `shared/mandatory.ts` against the theorems of `FarolMandatory.dfy`.
+- `FarolControl.dfy`, `FarolTodos.dfy`, `FarolApproval.dfy`, `FarolDelegate.dfy`, `FarolTurn.dfy`, `FarolCapabilities.dfy`: the managed Chat models.
+- `control-properties.test.ts`, `todos-properties.test.ts`, `approval-properties.test.ts`, `delegate-properties.test.ts`, `capabilities-properties.test.ts`, `fallback-properties.test.ts`: property tests that check the TypeScript against them.
 
 ## Commands (in `app/`)
 

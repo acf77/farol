@@ -891,28 +891,30 @@ async function checkoutOf(projectPath: string): Promise<string> {
   return path.resolve(owningWorktree(resolved, info.worktrees ?? [])?.path ?? resolved)
 }
 
+/** Save the open projects, and forget the todo lists of checkouts no open project uses any more. */
+async function saveOpenProjectList(paths: string[], activePath: string | null): Promise<void> {
+  const next = Array.isArray(paths) ? paths : []
+  const previous = (await loadOpenProjects()).paths
+  await saveOpenProjects(next, activePath)
+  const closed = closedProjects(previous, next)
+  if (!closed.length) return
+  // Todos are keyed by the checkout a chat resolves to, not the opened path —
+  // a subdirectory project still shares its repo root's list. Only forget a
+  // checkout once no remaining project points at it.
+  const openCheckouts = new Set(await Promise.all(next.map(checkoutOf)))
+  await Promise.all(
+    closed.map(async (projectPath) => {
+      const checkout = await checkoutOf(projectPath)
+      if (!openCheckouts.has(checkout)) await todos.forget(checkout)
+    })
+  )
+}
+
 function registerSessionIpc(): void {
   ipcMain.handle('session:last', () => lastProjectPath())
   ipcMain.handle('session:openProjects', () => loadOpenProjects())
-  ipcMain.handle(
-    'session:saveOpenProjects',
-    async (_e, paths: string[], activePath: string | null) => {
-      const next = Array.isArray(paths) ? paths : []
-      const previous = (await loadOpenProjects()).paths
-      await saveOpenProjects(next, activePath)
-      const closed = closedProjects(previous, next)
-      if (!closed.length) return
-      // Todos are keyed by the checkout a chat resolves to, not the opened path —
-      // a subdirectory project still shares its repo root's list. Only forget a
-      // checkout once no remaining project points at it.
-      const openCheckouts = new Set(await Promise.all(next.map(checkoutOf)))
-      await Promise.all(
-        closed.map(async (projectPath) => {
-          const checkout = await checkoutOf(projectPath)
-          if (!openCheckouts.has(checkout)) await todos.forget(checkout)
-        })
-      )
-    }
+  ipcMain.handle('session:saveOpenProjects', (_e, paths: string[], activePath: string | null) =>
+    saveOpenProjectList(paths, activePath)
   )
   ipcMain.handle('session:load', async (_e, projectPath: string) => {
     const session = await loadProjectSession(projectPath, projectPath)
@@ -928,6 +930,9 @@ function registerSessionIpc(): void {
     )
   })
   ipcMain.handle('session:clearLast', () => clearLastProject())
+}
+
+function registerTodosIpc(): void {
   ipcMain.handle('todos:load', async (_e, projectPath: unknown) => {
     if (typeof projectPath !== 'string' || !projectPath.trim()) {
       throw new Error('Invalid project path')
@@ -948,6 +953,59 @@ function registerSessionIpc(): void {
     if (!checkouts.includes(key)) throw new Error('Not an open checkout')
     await todos.save(key, mergeTodos(previous, next, undefined, Date.now()), previous)
   })
+}
+
+/** The checkout an open project is, or a refusal: the board is changed only for open checkouts. */
+async function openCheckout(projectPath: unknown): Promise<string> {
+  if (typeof projectPath !== 'string' || !projectPath.trim()) throw new Error('Invalid project path')
+  const checkout = await checkoutOf(projectPath)
+  const { paths } = await loadOpenProjects()
+  const checkouts = await Promise.all(paths.map(checkoutOf))
+  if (!checkouts.includes(checkout)) throw new Error('Not an open checkout')
+  return checkout
+}
+
+/** The import panel's filter, from whatever the renderer sent. */
+function issueFilterFrom(filter: unknown): Parameters<typeof issues.list>[1] {
+  const value = filter && typeof filter === 'object' ? (filter as Record<string, unknown>) : {}
+  const label = typeof value.label === 'string' && value.label.length <= 100 ? value.label : undefined
+  return { scope: value.scope === 'all' ? 'all' : 'mine', ...(label ? { label } : {}) }
+}
+
+const isIssueNumbers = (numbers: unknown): numbers is number[] =>
+  Array.isArray(numbers) && numbers.length <= MAX_IMPORT && numbers.every((n) => Number.isInteger(n) && n > 0 && n < 1e9)
+
+function registerBoardIpc(): void {
+  ipcMain.handle('board:load', async (_e, projectPath: unknown) => {
+    if (typeof projectPath !== 'string' || !projectPath.trim()) throw new Error('Invalid project path')
+    return boards.load(await checkoutOf(projectPath))
+  })
+  ipcMain.handle('board:apply', async (_e, projectPath: unknown, value: unknown) => {
+    const checkout = await openCheckout(projectPath)
+    const parsed = boardOpsFrom(value)
+    if ('error' in parsed) return { ok: false, error: parsed.error }
+    return boards.apply(checkout, parsed.ops, { kind: 'developer' })
+  })
+}
+
+function registerIssuesIpc(): void {
+  ipcMain.handle('board:issues', async (_e, projectPath: unknown, filter: unknown) =>
+    issues.list(await openCheckout(projectPath), issueFilterFrom(filter))
+  )
+  ipcMain.handle('board:importIssues', async (_e, projectPath: unknown, numbers: unknown) => {
+    const checkout = await openCheckout(projectPath)
+    if (!isIssueNumbers(numbers)) throw new Error('Invalid issue numbers')
+    return issues.import(checkout, numbers)
+  })
+  ipcMain.handle('board:syncIssues', async (_e, projectPath: unknown) => issues.sync(await openCheckout(projectPath)))
+  ipcMain.handle('board:refreshIssue', async (_e, projectPath: unknown, ticketId: unknown) => {
+    const checkout = await openCheckout(projectPath)
+    if (typeof ticketId !== 'string' || !/^T-\d{1,6}$/.test(ticketId)) throw new Error('Invalid ticket id')
+    return issues.refresh(checkout, ticketId)
+  })
+}
+
+function registerPipelinesIpc(): void {
   ipcMain.handle('pipelines:load', async (_e, projectPath: string) => {
     void pipelineFiles.watch(projectPath)
     const pipelines = await loadPipelines(projectPath)
@@ -957,47 +1015,6 @@ function registerSessionIpc(): void {
   ipcMain.handle('pipelines:save', (_e, projectPath: string, pipelines: Pipeline[]) =>
     savePipelines(projectPath, pipelines)
   )
-}
-
-function registerBoardIpc(): void {
-  ipcMain.handle('board:load', async (_e, projectPath: unknown) => {
-    if (typeof projectPath !== 'string' || !projectPath.trim()) throw new Error('Invalid project path')
-    return boards.load(await checkoutOf(projectPath))
-  })
-  /** The checkout an open project is, or a refusal: the board is changed only for open checkouts. */
-  const openCheckout = async (projectPath: unknown): Promise<string> => {
-    if (typeof projectPath !== 'string' || !projectPath.trim()) throw new Error('Invalid project path')
-    const checkout = await checkoutOf(projectPath)
-    const { paths } = await loadOpenProjects()
-    const checkouts = await Promise.all(paths.map(checkoutOf))
-    if (!checkouts.includes(checkout)) throw new Error('Not an open checkout')
-    return checkout
-  }
-  ipcMain.handle('board:apply', async (_e, projectPath: unknown, value: unknown) => {
-    const checkout = await openCheckout(projectPath)
-    const parsed = boardOpsFrom(value)
-    if ('error' in parsed) return { ok: false, error: parsed.error }
-    return boards.apply(checkout, parsed.ops, { kind: 'developer' })
-  })
-  ipcMain.handle('board:issues', async (_e, projectPath: unknown, filter: unknown) => {
-    const checkout = await openCheckout(projectPath)
-    const value = filter && typeof filter === 'object' ? (filter as Record<string, unknown>) : {}
-    const label = typeof value.label === 'string' && value.label.length <= 100 ? value.label : undefined
-    return issues.list(checkout, { scope: value.scope === 'all' ? 'all' : 'mine', ...(label ? { label } : {}) })
-  })
-  ipcMain.handle('board:importIssues', async (_e, projectPath: unknown, numbers: unknown) => {
-    const checkout = await openCheckout(projectPath)
-    if (!Array.isArray(numbers) || numbers.length > MAX_IMPORT || !numbers.every((n) => Number.isInteger(n) && n > 0 && n < 1e9)) {
-      throw new Error('Invalid issue numbers')
-    }
-    return issues.import(checkout, numbers as number[])
-  })
-  ipcMain.handle('board:syncIssues', async (_e, projectPath: unknown) => issues.sync(await openCheckout(projectPath)))
-  ipcMain.handle('board:refreshIssue', async (_e, projectPath: unknown, ticketId: unknown) => {
-    const checkout = await openCheckout(projectPath)
-    if (typeof ticketId !== 'string' || !/^T-\d{1,6}$/.test(ticketId)) throw new Error('Invalid ticket id')
-    return issues.refresh(checkout, ticketId)
-  })
 }
 
 function registerShellIpc(): void {
@@ -1337,7 +1354,10 @@ function registerKeyIpc(): void {
 function registerIpc(): void {
   registerProjectIpc()
   registerSessionIpc()
+  registerTodosIpc()
   registerBoardIpc()
+  registerIssuesIpc()
+  registerPipelinesIpc()
   registerShellIpc()
   registerGitIpc()
   registerWorktreeIpc()

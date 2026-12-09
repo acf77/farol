@@ -326,10 +326,7 @@ async function issuePages(ref: IssueRepo, query: URLSearchParams, pages: number)
     if (!res.ok) throw listingError(ref, res, body)
     serverTime ??= date
     if (!Array.isArray(body)) throw badReply()
-    for (const entry of body as unknown[]) {
-      const issue = issueFromApi(entry, ref)
-      if (issue) issues.push(issue)
-    }
+    issues.push(...(body as unknown[]).flatMap((entry) => issueFromApi(entry, ref) ?? []))
     if ((body as unknown[]).length < 100) break
   }
   return { issues, ...(serverTime !== undefined ? { serverTime } : {}) }
