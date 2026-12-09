@@ -402,9 +402,19 @@ export function aiCommand(
     case 'antigravity':
       return {
         bins: ['agy'],
-        // Plan mode is read-only; the timeout stops a headless run that prints nothing.
+        // Plan mode blocks edits. Headless `agy` denies any command it would ask about and then ends with no
+        // output, so commands are approved, inside its OS sandbox. The timeout stops a run that prints nothing.
         args: antigravityArgv(
-          ['--mode', 'plan', '--output-format', 'text', '--print-timeout', ANTIGRAVITY_TIMEOUT],
+          [
+            '--mode',
+            'plan',
+            '--sandbox',
+            '--dangerously-skip-permissions',
+            '--output-format',
+            'text',
+            '--print-timeout',
+            ANTIGRAVITY_TIMEOUT
+          ],
           prompt,
           passed
         ),

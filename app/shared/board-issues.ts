@@ -10,6 +10,7 @@ import {
   MAX_TICKET_TITLE,
   type Board,
   type BoardChange,
+  type BoardColumn,
   type BoardGitHub,
   type BoardResult,
   type Ticket,
@@ -125,34 +126,28 @@ export function importIssues(board: Board, repo: IssueRepo, issues: GitHubIssue[
   return { ok: true, board: { ...board, next, tickets, github }, changes }
 }
 
-/** A ticket after a sync: whether it moves to the top of its new column, and what changed on it. */
-interface SyncedTicket {
-  ticket: Ticket
-  moved: boolean
-  changes: BoardChange[]
-}
+const replaceTicket = (tickets: Ticket[], ticket: Ticket): Ticket[] => tickets.map((t) => (t.id === ticket.id ? ticket : t))
 
-/** A ticket whose issue GitHub no longer has here: it stays, unlinked. */
-function unlinked(current: Ticket, number: number, now: number): SyncedTicket {
-  const ticket: Ticket = { ...current, lostIssue: number, changedAt: now }
-  delete ticket.issue
-  return { ticket, moved: false, changes: [{ kind: 'update', id: current.id }] }
+/** A ticket whose issue GitHub no longer has: it stays, unlinked, remembering the number. */
+function unlinked(current: Ticket, number: number, now: number): Ticket {
+  const local: Ticket = { ...current, lostIssue: number, changedAt: now }
+  delete local.issue
+  return local
 }
 
 /** Closed on GitHub moves an open ticket to Done; reopened moves a Done ticket to To do. */
-function syncedColumn(current: Ticket, closing: boolean, reopening: boolean): 'done' | 'todo' | undefined {
-  if (closing && current.column !== 'done') return 'done'
-  if (reopening && current.column === 'done') return 'todo'
-  return undefined
+function issueMove(current: Ticket, link: TicketIssue, issue: GitHubIssue): BoardColumn | undefined {
+  if (issue.state === link.state) return undefined
+  if (issue.state === 'closed') return current.column === 'done' ? undefined : 'done'
+  return current.column === 'done' ? 'todo' : undefined
 }
 
-/** A linked ticket in line with its issue. */
-function syncedTicket(current: Ticket, link: TicketIssue, issue: GitHubIssue, now: number): SyncedTicket {
+/** A linked ticket as GitHub has it now, whether it changed column, and what to report. */
+function syncedTicket(current: Ticket, link: TicketIssue, issue: GitHubIssue, now: number): { ticket: Ticket; moved: boolean; changes: BoardChange[] } {
   const title = titleOf(issue)
   const description = textOf(issue)
   const textChanged = title !== current.title || description !== current.description
-  const closing = issue.state === 'closed' && link.state === 'open'
-  const reopening = issue.state === 'open' && link.state === 'closed'
+  const stateChanged = issue.state !== link.state
   const closedAt = issue.state === 'closed' ? issue.closedAt : undefined
   const ticket: Ticket = {
     ...current,
@@ -160,34 +155,14 @@ function syncedTicket(current: Ticket, link: TicketIssue, issue: GitHubIssue, no
     description,
     issue: { number: link.number, url: issue.url || link.url, state: issue.state, ...(closedAt !== undefined ? { closedAt } : {}), syncedAt: now }
   }
-  const update: BoardChange[] = [{ kind: 'update', id: current.id }]
-  const column = syncedColumn(current, closing, reopening)
-  if (column) {
-    ticket.column = column
-    if (column === 'done') delete ticket.claim
-    ticket.changedAt = now
-    return { ticket, moved: true, changes: [{ kind: 'move', id: current.id, column }, ...(textChanged ? update : [])] }
-  }
-  if (!textChanged && !closing && !reopening) return { ticket, moved: false, changes: [] }
-  ticket.changedAt = now
-  return { ticket, moved: false, changes: update }
+  const move = issueMove(current, link, issue)
+  const update: BoardChange[] = textChanged || (stateChanged && !move) ? [{ kind: 'update', id: current.id }] : []
+  if (textChanged || stateChanged) ticket.changedAt = now
+  if (!move) return { ticket, moved: false, changes: update }
+  ticket.column = move
+  if (move === 'done') delete ticket.claim
+  return { ticket, moved: true, changes: [{ kind: 'move', id: current.id, column: move }, ...update] }
 }
-
-/** One linked ticket after a sync, and whether GitHub confirmed its link; undefined when GitHub said nothing about it. */
-function syncOne(
-  current: Ticket,
-  byNumber: Map<number, GitHubIssue>,
-  gone: number[],
-  now: number
-): (SyncedTicket & { confirmed: boolean }) | undefined {
-  const link = current.issue
-  if (!link) return undefined
-  if (gone.includes(link.number)) return { ...unlinked(current, link.number, now), confirmed: false }
-  const issue = byNumber.get(link.number)
-  return issue && { ...syncedTicket(current, link, issue, now), confirmed: true }
-}
-
-const replaced = (tickets: Ticket[], ticket: Ticket): Ticket[] => tickets.map((t) => (t.id === ticket.id ? ticket : t))
 
 /**
  * Bring linked tickets in line with GitHub. Closed on GitHub moves an open ticket to Done and
@@ -209,10 +184,18 @@ export function syncIssues(
   let touched = false
 
   for (const current of board.tickets) {
-    const synced = syncOne(current, byNumber, gone, now)
-    if (!synced) continue
-    touched ||= synced.confirmed
-    tickets = synced.moved ? placeFirst(tickets, synced.ticket) : replaced(tickets, synced.ticket)
+    const link = current.issue
+    if (!link) continue
+    if (gone.includes(link.number)) {
+      tickets = replaceTicket(tickets, unlinked(current, link.number, now))
+      changes.push({ kind: 'update', id: current.id })
+      continue
+    }
+    const issue = byNumber.get(link.number)
+    if (!issue) continue
+    touched = true
+    const synced = syncedTicket(current, link, issue, now)
+    tickets = synced.moved ? placeFirst(tickets, synced.ticket) : replaceTicket(tickets, synced.ticket)
     changes.push(...synced.changes)
   }
 

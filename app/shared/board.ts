@@ -130,6 +130,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value)
 }
 
+/** `value` without its undefined fields, so an optional field is absent rather than present and undefined. */
+function present<T extends object>(value: T): T {
+  return Object.fromEntries(Object.entries(value).filter(([, field]) => field !== undefined)) as T
+}
+
 const isColumn = (value: unknown): value is BoardColumn => BOARD_COLUMNS.includes(value as BoardColumn)
 const isPriority = (value: unknown): value is TicketPriority => TICKET_PRIORITIES.includes(value as TicketPriority)
 
@@ -194,21 +199,9 @@ function githubFrom(value: unknown): BoardGitHub | undefined {
   return { owner: value.owner, repo: value.repo, ...(syncedAt !== undefined ? { syncedAt } : {}) }
 }
 
-/** The fields a ticket may lack: who added and holds it, its branch, and its issue link. */
-function ticketExtras(value: Record<string, unknown>, column: BoardColumn): Pick<Ticket, 'source' | 'claim' | 'branch' | 'issue' | 'lostIssue'> {
-  const source = chatFrom(value.source)
-  const claimChat = column === 'in_progress' ? chatFrom(value.claim) : undefined
-  const claimBranch = isRecord(value.claim) ? branchFrom(value.claim.branch) : undefined
-  const branch = branchFrom(value.branch)
-  const issue = issueFrom(value.issue)
-  const lostIssue = issue ? undefined : issueNumber(value.lostIssue)
-  return {
-    ...(source ? { source } : {}),
-    ...(claimChat ? { claim: { ...claimChat, ...(claimBranch ? { branch: claimBranch } : {}) } } : {}),
-    ...(branch ? { branch } : {}),
-    ...(issue ? { issue } : {}),
-    ...(lostIssue ? { lostIssue } : {})
-  }
+function claimFrom(value: unknown): TicketClaim | undefined {
+  const chat = chatFrom(value)
+  return chat && present({ ...chat, branch: isRecord(value) ? branchFrom(value.branch) : undefined })
 }
 
 function ticketFrom(value: unknown, now: number): Ticket | null {
@@ -217,21 +210,27 @@ function ticketFrom(value: unknown, now: number): Ticket | null {
   const title = typeof value.title === 'string' ? titleFrom(value.title) : ''
   const column = columnFrom(value.column)
   if (!id || !title || !column) return null
+  const issue = issueFrom(value.issue)
   const time = (raw: unknown): number => (typeof raw === 'number' && Number.isFinite(raw) ? raw : now)
-  return {
+  return present({
     id,
     title,
     description: typeof value.description === 'string' ? descriptionFrom(value.description) : '',
     column,
     priority: isPriority(value.priority) ? value.priority : 'medium',
-    ...ticketExtras(value, column),
+    source: chatFrom(value.source),
+    claim: column === 'in_progress' ? claimFrom(value.claim) : undefined,
+    branch: branchFrom(value.branch),
+    issue,
+    lostIssue: issue ? undefined : issueNumber(value.lostIssue),
     createdAt: time(value.createdAt),
     changedAt: time(value.changedAt)
-  }
+  })
 }
 
-/** The readable tickets, without repeated ids. One issue links to one ticket: a second link is dropped, the ticket kept. */
-function readTickets(entries: unknown[], now: number): Ticket[] {
+/** A board read from disk or IPC: malformed tickets and repeated ids are dropped, never the board. */
+/** Valid tickets with repeated ids dropped; one issue links to one ticket, so a second link is dropped, the ticket kept. */
+function uniqueTickets(entries: unknown[], now: number): Ticket[] {
   const seen = new Set<string>()
   const linked = new Set<number>()
   const tickets: Ticket[] = []
@@ -239,19 +238,17 @@ function readTickets(entries: unknown[], now: number): Ticket[] {
     const ticket = ticketFrom(entry, now)
     if (!ticket || seen.has(ticket.id)) continue
     seen.add(ticket.id)
-    if (ticket.issue) {
-      if (linked.has(ticket.issue.number)) delete ticket.issue
-      else linked.add(ticket.issue.number)
-    }
+    const number = ticket.issue?.number
+    if (number !== undefined && linked.has(number)) delete ticket.issue
+    if (number !== undefined) linked.add(number)
     tickets.push(ticket)
   }
   return tickets
 }
 
-/** A board read from disk or IPC: malformed tickets and repeated ids are dropped, never the board. */
 export function sanitizeBoard(raw: unknown, now = Date.now()): Board {
   if (!isRecord(raw) || !Array.isArray(raw.tickets)) return emptyBoard()
-  const tickets = readTickets(raw.tickets.slice(0, MAX_TICKETS), now)
+  const tickets = uniqueTickets(raw.tickets.slice(0, MAX_TICKETS), now)
   const highest = tickets.reduce((max, ticket) => Math.max(max, ticketNumber(ticket.id)), 0)
   const next = typeof raw.next === 'number' && Number.isInteger(raw.next) ? raw.next : 1
   const github = githubFrom(raw.github)
@@ -260,42 +257,37 @@ export function sanitizeBoard(raw: unknown, now = Date.now()): Board {
   return { next: Math.max(next, highest + 1), tickets, ...(github ? { github } : {}) }
 }
 
+/** The words an operation may be named by. A Map, so a name like "constructor" is not an operation. */
+const OP_NAMES = new Map<string, BoardOp['op']>([
+  ['add', 'add'],
+  ['create', 'add'],
+  ['update', 'update'],
+  ['edit', 'update'],
+  ['move', 'move'],
+  ['remove', 'remove'],
+  ['delete', 'remove']
+])
+
+type OpFields = { priority?: TicketPriority; column?: BoardColumn; branch?: string }
+
 const textField = (value: Record<string, unknown>, key: string): string | undefined =>
   typeof value[key] === 'string' ? (value[key] as string) : undefined
 
-/** An optional field: absent, read, or null when it is there but wrong. */
-const optional = <T>(raw: unknown, read: (raw: unknown) => T | undefined): T | undefined | null =>
-  raw === undefined ? undefined : (read(raw) ?? null)
-
-interface OpFields {
-  priority?: TicketPriority
-  column?: BoardColumn
-  branch?: string
-}
-
 /** The fields any operation may carry, checked; a string says which one is wrong. */
 function opFields(value: Record<string, unknown>): OpFields | string {
-  const priority = optional(value.priority, (raw) => (isPriority(raw) ? raw : undefined))
-  if (priority === null) return `Unknown priority ${JSON.stringify(value.priority)}. Use high, medium or low.`
-  const column = optional(value.column, columnFrom)
-  if (column === null) return `Unknown column ${JSON.stringify(value.column)}. Use backlog, todo, in_progress or done.`
-  const branch = optional(value.branch, branchFrom)
-  if (branch === null) return `${JSON.stringify(value.branch)} is not a branch name.`
-  return { ...(priority ? { priority } : {}), ...(column ? { column } : {}), ...(branch ? { branch } : {}) }
+  if (value.priority !== undefined && !isPriority(value.priority)) return `Unknown priority ${JSON.stringify(value.priority)}. Use high, medium or low.`
+  const column = columnFrom(value.column)
+  if (value.column !== undefined && !column) return `Unknown column ${JSON.stringify(value.column)}. Use backlog, todo, in_progress or done.`
+  const branch = branchFrom(value.branch)
+  if (value.branch !== undefined && !branch) return `${JSON.stringify(value.branch)} is not a branch name.`
+  return { priority: isPriority(value.priority) ? value.priority : undefined, column, branch }
 }
 
-function addOpFrom(value: Record<string, unknown>, { priority, column, branch }: OpFields): BoardOp | string {
+function addOpFrom(value: Record<string, unknown>, fields: OpFields): BoardOp | string {
   const title = titleFrom(textField(value, 'title') ?? '')
   if (!title) return 'A new ticket needs a title.'
   const description = textField(value, 'description')
-  return {
-    op: 'add',
-    title,
-    ...(description !== undefined ? { description: descriptionFrom(description) } : {}),
-    ...(column ? { column } : {}),
-    ...(priority ? { priority } : {}),
-    ...(branch ? { branch } : {})
-  }
+  return present({ op: 'add' as const, title, description: description === undefined ? undefined : descriptionFrom(description), ...fields })
 }
 
 /** A column here is applied as a move after the update; see boardOpsFrom. */
@@ -303,22 +295,24 @@ function updateOpFrom(value: Record<string, unknown>, id: string, { priority, co
   const title = textField(value, 'title')
   const description = textField(value, 'description')
   if (title !== undefined && !titleFrom(title)) return `${id} needs a title.`
-  if (title === undefined && description === undefined && !priority && !column && !branch) return `Nothing to update on ${id}.`
-  return {
-    op: 'update',
+  const nothing = title === undefined && description === undefined && !priority && !column && !branch
+  if (nothing) return `Nothing to update on ${id}.`
+  return present({
+    op: 'update' as const,
     id,
-    ...(title !== undefined ? { title: titleFrom(title) } : {}),
-    ...(description !== undefined ? { description: descriptionFrom(description) } : {}),
-    ...(priority ? { priority } : {}),
-    ...(branch ? { branch } : {})
-  }
+    title: title === undefined ? undefined : titleFrom(title),
+    description: description === undefined ? undefined : descriptionFrom(description),
+    priority,
+    branch
+  })
 }
 
 function moveOpFrom(value: Record<string, unknown>, id: string, column: BoardColumn | undefined): BoardOp | string {
   if (!column) return `Moving ${id} needs a column.`
   if (value.before === undefined || value.before === null) return { op: 'move', id, column }
   const before = ticketIdFrom(value.before)
-  return before ? { op: 'move', id, column, before } : `"before" must name a ticket such as "T-3".`
+  if (!before) return `"before" must name a ticket such as "T-3".`
+  return { op: 'move', id, column, before }
 }
 
 /** One operation, checked; a string says what is wrong with it. */
@@ -326,13 +320,14 @@ function opFrom(value: unknown): BoardOp | string {
   if (!isRecord(value)) return 'Each board change must be a JSON object.'
   const fields = opFields(value)
   if (typeof fields === 'string') return fields
-  const op = typeof value.op === 'string' ? value.op.trim().toLowerCase() : ''
-  if (op === 'add' || op === 'create') return addOpFrom(value, fields)
+  const name = typeof value.op === 'string' ? value.op.trim().toLowerCase() : ''
+  const op = OP_NAMES.get(name)
+  if (op === 'add') return addOpFrom(value, fields)
   const id = ticketIdFrom(value.id)
-  if (!id) return `${op ? `"${op}"` : 'A change'} needs a ticket id such as "T-3".`
-  if (op === 'update' || op === 'edit') return updateOpFrom(value, id, fields)
+  if (!id) return `${name ? `"${name}"` : 'A change'} needs a ticket id such as "T-3".`
+  if (op === 'update') return updateOpFrom(value, id, fields)
   if (op === 'move') return moveOpFrom(value, id, fields.column)
-  if (op === 'remove' || op === 'delete') return { op: 'remove', id }
+  if (op === 'remove') return { op: 'remove', id }
   return `Unknown board change ${JSON.stringify(value.op)}. Use add, update, move or remove.`
 }
 
@@ -391,8 +386,8 @@ function place(tickets: Ticket[], ticket: Ticket, before?: string): Ticket[] {
   return [...rest.slice(0, last + 1), ticket, ...rest.slice(last + 1)]
 }
 
-/** The board while operations apply to it, one at a time. */
-interface Applying {
+/** The board as a batch of operations builds it up; an operation that cannot apply leaves it half-built and the batch is dropped. */
+interface BoardDraft {
   tickets: Ticket[]
   next: number
   changes: BoardChange[]
@@ -400,61 +395,60 @@ interface Applying {
 
 type OpOf<K extends BoardOp['op']> = Extract<BoardOp, { op: K }>
 
-const ticketOrder = (tickets: Ticket[]): string => tickets.map((t) => t.id).join()
+const idOrder = (tickets: Ticket[]): string => tickets.map((t) => t.id).join()
+const ticketById = (tickets: Ticket[], id: string): Ticket | undefined => tickets.find((t) => t.id === id)
 
-function addTicket(state: Applying, op: OpOf<'add'>, actor: BoardActor, now: number): Applying | string {
-  if (state.tickets.length >= MAX_TICKETS) return `The board holds at most ${MAX_TICKETS} tickets.`
+function addTicket(draft: BoardDraft, op: OpOf<'add'>, actor: BoardActor, now: number): string | undefined {
+  if (draft.tickets.length >= MAX_TICKETS) return `The board holds at most ${MAX_TICKETS} tickets.`
   const column = op.column ?? 'todo'
   const claim = claimFor(actor, column)
-  const branch = op.branch ?? claim?.branch
-  const ticket: Ticket = {
-    id: `T-${state.next}`,
+  const ticket: Ticket = present({
+    id: `T-${draft.next}`,
     title: op.title,
     description: op.description ?? '',
     column,
     priority: op.priority ?? 'medium',
-    ...(actor.kind === 'agent' ? { source: actor.chat } : {}),
-    ...(claim ? { claim } : {}),
-    ...(branch ? { branch } : {}),
+    source: actor.kind === 'agent' ? actor.chat : undefined,
+    claim,
+    branch: (op.branch ?? claim?.branch) || undefined,
     createdAt: now,
     changedAt: now
-  }
-  return { tickets: place(state.tickets, ticket), next: state.next + 1, changes: [...state.changes, { kind: 'add', id: ticket.id, column }] }
-}
-
-/** What GitHub owns on a linked ticket that the update would change, if anything. */
-function issueOwned(current: Ticket, op: OpOf<'update'>): 'title' | 'text' | undefined {
-  if (!current.issue) return undefined
-  if (op.title !== undefined && op.title !== current.title) return 'title'
-  if (op.description !== undefined && op.description !== current.description) return 'text'
+  })
+  draft.next += 1
+  draft.tickets = place(draft.tickets, ticket)
+  draft.changes.push({ kind: 'add', id: ticket.id, column })
   return undefined
 }
 
-function updateTicket(state: Applying, current: Ticket, op: OpOf<'update'>, now: number): Applying | string {
-  const owned = issueOwned(current, op)
-  if (owned) return `${current.id} takes its ${owned} from #${current.issue?.number}. Change it on GitHub.`
-  const updated: Ticket = {
-    ...current,
-    ...(op.title !== undefined ? { title: op.title } : {}),
-    ...(op.description !== undefined ? { description: op.description } : {}),
-    ...(op.priority ? { priority: op.priority } : {}),
-    ...(op.branch ? { branch: op.branch } : {})
-  }
-  const same =
-    updated.title === current.title &&
-    updated.description === current.description &&
-    updated.priority === current.priority &&
-    updated.branch === current.branch
-  if (same) return state
-  return {
-    ...state,
-    tickets: state.tickets.map((t) => (t.id === op.id ? { ...updated, changedAt: now } : t)),
-    changes: [...state.changes, { kind: 'update', id: op.id }]
-  }
+/** Why `op` cannot change a linked ticket: GitHub owns its title and text. */
+function issueOwnedError(current: Ticket, op: OpOf<'update'>): string | undefined {
+  if (!current.issue) return undefined
+  const titleChanged = op.title !== undefined && op.title !== current.title
+  const textChanged = op.description !== undefined && op.description !== current.description
+  const owned = titleChanged ? 'title' : textChanged ? 'text' : null
+  return owned ? `${current.id} takes its ${owned} from #${current.issue.number}. Change it on GitHub.` : undefined
 }
 
-/** The ticket in its new column, with the claim the move leaves on it. */
-function movedTicket(current: Ticket, op: OpOf<'move'>, actor: BoardActor, now: number): Ticket {
+function updateTicket(draft: BoardDraft, current: Ticket, op: OpOf<'update'>, now: number): string | undefined {
+  const error = issueOwnedError(current, op)
+  if (error) return error
+  const updated: Ticket = present({
+    ...current,
+    title: op.title ?? current.title,
+    description: op.description ?? current.description,
+    priority: op.priority || current.priority,
+    branch: op.branch || current.branch
+  })
+  const same = (['title', 'description', 'priority', 'branch'] as const).every((key) => updated[key] === current[key])
+  if (same) return undefined
+  draft.tickets = draft.tickets.map((t) => (t.id === op.id ? { ...updated, changedAt: now } : t))
+  draft.changes.push({ kind: 'update', id: op.id })
+  return undefined
+}
+
+function moveTicket(draft: BoardDraft, current: Ticket, op: OpOf<'move'>, actor: BoardActor, now: number): string | undefined {
+  if (op.before === op.id) return `${op.id} cannot be placed before itself.`
+  if (op.before && !ticketById(draft.tickets, op.before)) return `No ticket ${op.before}.`
   const columnChanged = current.column !== op.column
   // An agent keeps its claim on a ticket it reorders within In progress; anyone else moving it in takes it over.
   const keepClaim = !columnChanged && current.claim
@@ -464,36 +458,33 @@ function movedTicket(current: Ticket, op: OpOf<'move'>, actor: BoardActor, now: 
   else delete moved.claim
   // Taken on a branch, the ticket now belongs to that branch's worktree.
   if (!keepClaim && claim?.branch) moved.branch = claim.branch
-  return moved
+  const order = idOrder(draft.tickets)
+  draft.tickets = place(draft.tickets, moved, op.before)
+  if (columnChanged) draft.changes.push({ kind: 'move', id: op.id, column: op.column })
+  else if (idOrder(draft.tickets) !== order) draft.changes.push({ kind: 'reorder', id: op.id })
+  return undefined
 }
 
-function moveTicket(state: Applying, current: Ticket, op: OpOf<'move'>, actor: BoardActor, now: number): Applying | string {
-  if (op.before === op.id) return `${op.id} cannot be placed before itself.`
-  if (op.before && !state.tickets.some((t) => t.id === op.before)) return `No ticket ${op.before}.`
-  const tickets = place(state.tickets, movedTicket(current, op, actor, now), op.before)
-  if (current.column !== op.column) return { ...state, tickets, changes: [...state.changes, { kind: 'move', id: op.id, column: op.column }] }
-  if (ticketOrder(tickets) === ticketOrder(state.tickets)) return { ...state, tickets }
-  return { ...state, tickets, changes: [...state.changes, { kind: 'reorder', id: op.id }] }
-}
-
-function applyOp(state: Applying, op: BoardOp, actor: BoardActor, now: number): Applying | string {
-  if (op.op === 'add') return addTicket(state, op, actor, now)
-  const current = state.tickets.find((t) => t.id === op.id)
+/** Apply one operation to `draft`; a string says why it cannot apply. */
+function applyBoardOp(draft: BoardDraft, op: BoardOp, actor: BoardActor, now: number): string | undefined {
+  if (op.op === 'add') return addTicket(draft, op, actor, now)
+  const current = ticketById(draft.tickets, op.id)
   if (!current) return `No ticket ${op.id}.`
-  if (op.op === 'update') return updateTicket(state, current, op, now)
-  if (op.op === 'move') return moveTicket(state, current, op, actor, now)
-  return { ...state, tickets: state.tickets.filter((t) => t.id !== op.id), changes: [...state.changes, { kind: 'remove', id: op.id }] }
+  if (op.op === 'update') return updateTicket(draft, current, op, now)
+  if (op.op === 'move') return moveTicket(draft, current, op, actor, now)
+  draft.tickets = draft.tickets.filter((t) => t.id !== op.id)
+  draft.changes.push({ kind: 'remove', id: op.id })
+  return undefined
 }
 
 /** Apply every operation in order, or none: the first that cannot apply rejects them all. */
 export function applyBoardOps(board: Board, ops: BoardOp[], actor: BoardActor, now: number): BoardResult {
-  let state: Applying = { tickets: board.tickets, next: board.next, changes: [] }
+  const draft: BoardDraft = { tickets: board.tickets, next: board.next, changes: [] }
   for (const op of ops) {
-    const applied = applyOp(state, op, actor, now)
-    if (typeof applied === 'string') return { ok: false, error: applied }
-    state = applied
+    const error = applyBoardOp(draft, op, actor, now)
+    if (error) return { ok: false, error }
   }
-  return { ok: true, board: { ...board, next: state.next, tickets: state.tickets }, changes: state.changes }
+  return { ok: true, board: { ...board, next: draft.next, tickets: draft.tickets }, changes: draft.changes }
 }
 
 /** Tickets of one column, in board order. */

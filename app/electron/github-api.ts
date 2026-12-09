@@ -310,6 +310,11 @@ export function issueFromApi(value: unknown, ref: IssueRepo): GitHubIssue | null
 
 const issuesPath = (ref: IssueRepo): string => `/repos/${encodeURIComponent(ref.owner)}/${encodeURIComponent(ref.repo)}/issues`
 
+/** Why an issue listing failed; a 404 means a missing repository or one this sign-in cannot see. */
+function listingError(ref: IssueRepo, res: Response, body: ApiBody): GitHubReply {
+  return res.status === 404 ? new GitHubReply(`GitHub could not find ${ref.owner}/${ref.repo}, or this sign-in has no access to it.`) : refusal(res, body)
+}
+
 /** Every page of an issue listing, up to `pages`, with GitHub's clock at the first answer. */
 async function issuePages(ref: IssueRepo, query: URLSearchParams, pages: number): Promise<{ issues: GitHubIssue[]; serverTime?: number }> {
   const issues: GitHubIssue[] = []
@@ -318,8 +323,7 @@ async function issuePages(ref: IssueRepo, query: URLSearchParams, pages: number)
     query.set('per_page', '100')
     query.set('page', String(page))
     const { res, body, date } = await request(`${issuesPath(ref)}?${query}`)
-    if (res.status === 404) throw new GitHubReply(`GitHub could not find ${ref.owner}/${ref.repo}, or this sign-in has no access to it.`)
-    if (!res.ok) throw refusal(res, body)
+    if (!res.ok) throw listingError(ref, res, body)
     serverTime ??= date
     if (!Array.isArray(body)) throw badReply()
     issues.push(...(body as unknown[]).flatMap((entry) => issueFromApi(entry, ref) ?? []))
