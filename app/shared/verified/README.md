@@ -6,6 +6,11 @@ Models of Farol's core rules, with proofs that Dafny checks by machine. Each is 
 |---|---|---|
 | `FarolPipeline.dfy` | How a pipeline runs (`electron/runner.ts`, `shared/graph.ts`) | Compiled to `farol-pipeline.gen.js`: the runner keeps its step state in a `VerifiedRun` (`pipeline-core.ts`) |
 | `FarolMandatory.dfy` | The mandatory validation gate (`shared/mandatory.ts`, `mandatoryOutstanding` in `electron/agent-controller.ts`) | Not compiled. `mandatory-properties.test.ts` checks `mergeWithMandatory` and `mandatoryOptOutError` against theorems 1, 2 and 5. The flag's transitions in `agent-controller.ts` are tied by review only |
+| `FarolControl.dfy` | Control lines (`shared/control-line.ts`, `blockedReason`, `isFinishedPlan`) | Not compiled. `control-properties.test.ts` checks every theorem on raw text, including random chunk splits |
+| `FarolTodos.dfy` | The todo list (`mergeTodos`, `needsClosingTurn` in `shared/todos.ts`) | Not compiled. `todos-properties.test.ts` checks every theorem. `checkTodos`' once-per-message flag is tied by review only |
+| `FarolApproval.dfy` | Tool approvals and Git action policy (`shared/approval.ts`, `gitActionRefusal`, the approvals map and Git queue in `agent-controller.ts`) | Not compiled. `approval-properties.test.ts` checks theorems 1, 6 and 7. The approvals map (2 to 5) and the Git queue (8) are tied by review only |
+| `FarolDelegate.dfy` | Subagents (`shared/delegate-policy.ts`, `applyOnTurn`/`applyRuns`/`applyRun`) | Not compiled. `delegate-properties.test.ts` checks theorems 1 and 2 and `applyStep`. The apply loop (3 to 5) is tied by review only |
+| `FarolTurn.dfy` | What follows each agent run of a message (`runAttempts`, `cycleAfterRun`, `finish(Plan)CycleAttempt`, `completeCycle`) | Not yet tied: to be compiled to `farol-turn.gen.js` and run through a `VerifiedTurn` wrapper. Until then, review only |
 
 ## Pipeline runner: what is proved
 
@@ -57,6 +62,20 @@ Assumed, not proved (the model has no event for these; each is listed in the fil
 - No other chat writes to the same checkout while this one is validated.
 - Build mode only: a Plan-mode turn completes without the gate (`finishPlanCycleAttempt`) and leaves the flag as it was.
 
+## Managed Chat: what is proved
+
+Each file's header lists its theorems, how they reach the code, and what is assumed. In short:
+
+| Model | Theorems |
+|---|---|
+| `FarolControl.dfy` | `StreamMatchesWhole`: streaming keeps the control lines a whole read keeps. `FencedLineIgnored`: a line inside a fence changes no marker's values. `StripLeavesNoInstruction`: a stripped reply has no control line and keeps its prose. `FinishedPlanIsLastPlanLine`: a finished plan's last plan value is `finished`. The model works on classified lines; the classification (line splitting, fence and marker regexes) is checked by the property test only |
+| `FarolTodos.dfy` | `MergeKeepsAgentFields`, `MergeIgnoresAgentStamps`, `MergeStamps`: the agent decides text, status and priority, Farol decides source and change time, by fixed rules. `RepeatChangesNothing`: the same list again changes nothing. `ClosingTurnAtMostOnce` |
+| `FarolApproval.dfy` | `SettleAnswers`, `SettledOnce`, `AllowedOnlyGrows`, `ExpireLeavesNothingPending`, `NoApprovalOutsideTurn`, `AutoApprovesExactly` (Plan always auto-approves), `GitRefusedExactly` (Plan runs only Git reads), `GitQueueStops` |
+| `FarolDelegate.dfy` | `RefusedExactly`, `CopiesExactly` (Plan never copies), `AppliedOnlyWhenSafe`, `NothingAfterStop`, `HeldMeansNoFit` |
+| `FarolTurn.dfy` | `StepDecreases` and `RunTurn`: every retry lowers a lexicographic measure, so a message takes finitely many agent runs. `AgentStopNeverFallsBack`, `PlanIgnoresValidation`, `OnlyRepairsCostAttempts`, `ClosingTurnOnce` |
+
+`blockedReason` reads the agent's blocked line by the same line rules as every other marker: one quoted mid-sentence or inside a fenced example no longer stops a run. Over a subagent's output the rules apply to its last `SCAN_WINDOW` characters, so a fence opened before that window is not seen.
+
 ## Files
 
 - `FarolPipeline.dfy`: the runner model, its transitions and the proofs.
@@ -67,6 +86,8 @@ Assumed, not proved (the model has no event for these; each is listed in the fil
 - `pipeline-core.test.ts`: scenarios shaped like the Full Check pipeline.
 - `graph-oracle.test.ts`: property tests that drive `graph.ts` through a set bookkeeping (the one `runner.ts` used before `VerifiedRun`) and compare every step with the verified model. They check `graph.ts`, not the runner.
 - `mandatory-properties.test.ts`: property tests that check `shared/mandatory.ts` against the theorems of `FarolMandatory.dfy`.
+- `FarolControl.dfy`, `FarolTodos.dfy`, `FarolApproval.dfy`, `FarolDelegate.dfy`, `FarolTurn.dfy`: the managed Chat models.
+- `control-properties.test.ts`, `todos-properties.test.ts`, `approval-properties.test.ts`, `delegate-properties.test.ts`: property tests that check the TypeScript against them.
 
 ## Commands (in `app/`)
 

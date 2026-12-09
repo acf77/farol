@@ -14,7 +14,6 @@ import type {
   TurnInfo
 } from '../shared/types'
 import {
-  AI_PROVIDERS,
   aiSelectionLabel,
   canAskApproval,
   cliFor,
@@ -32,6 +31,8 @@ import {
   type AgentEffort
 } from '../shared/ai'
 import { applyOpencodeConfig } from '../shared/opencode-config'
+import { approvalAnswer, autoApproves } from '../shared/approval'
+import { applyStep, delegateRefusal, needsCopies } from '../shared/delegate-policy'
 import {
   isDelegateToolName,
   MANAGED_TOOL_TIMEOUT_SEC,
@@ -87,12 +88,13 @@ import {
   GIT_MARKER,
   allControlLines,
   appendControlLines,
+  blockedReason,
   flushControlLines,
   lastControlLine,
   stripControlMarkerLines,
   type ControlLineState
 } from '../shared/control-line'
-import { formatGitResult, gitActionsFrom, isGitReadAction, GIT_ACTION_NAMES, type GitAction, type GitActionResult } from '../shared/git-action'
+import { formatGitResult, gitActionRefusal, gitActionsFrom, isGitReadAction, GIT_ACTION_NAMES, type GitAction, type GitActionResult } from '../shared/git-action'
 import { alone, repoRoot, type GitScope } from './git'
 import { isInside, realPath } from './confine'
 import { execCli } from './exec-cli'
@@ -118,6 +120,7 @@ import {
   formatTodos,
   isAgentTodoToolName,
   mergeTodos,
+  needsClosingTurn,
   parseTodosValue,
   todoSummary,
   type Todo,
@@ -187,13 +190,6 @@ export interface GitActions {
   run(cwd: string, action: GitAction, scope: GitScope): Promise<GitActionResult>
 }
 
-/** What the agent is told when another chat shared its checkout: the turn's files are in doubt. */
-const SHARED_CHECKOUT: GitActionResult = {
-  ok: false,
-  refused: true,
-  message:
-    "Another chat worked in this checkout during this turn, so Farol cannot tell which files are this turn's. Commit them from the Git panel, or give each chat its own worktree."
-}
 
 export type AgentToolReport = {
   toolId: string
@@ -434,21 +430,6 @@ const SUBAGENT_DEADLINE_MS = SUBAGENT_DEADLINE_HOURS * 60 * 60 * 1000
 /** Cap pipeline activity retained for prompt context. */
 const MAX_PIPELINE_RUNS = 40
 
-/**
- * Give agents an explicit marker for task-ending blockers. Scanned over what
- * the agent said, never over tool output — a grep that happens to print the
- * marker must not end the task.
- */
-function blockedMarker(assistant: string): string | null {
-  const marker = assistant.lastIndexOf(BLOCK_MARKER)
-  if (marker < 0) return null
-  const reason = assistant
-    .slice(marker + BLOCK_MARKER.length)
-    .split(/\r?\n/, 1)[0]
-    .trim()
-  return reason || 'The agent reported that it is blocked.'
-}
-
 import { providerFailure } from '../shared/provider-failure'
 import { CHECKOUT_LOCKED, checkoutLocked, insideCheckout, repositoryOf, trackWork } from './checkout-lock'
 import { waitUntil } from './wait-until'
@@ -617,7 +598,7 @@ function streamConsumer(
 function delegateFailure(label: string, run: SubagentRun, stopped: boolean): string | undefined {
   if (stopped) return 'Stopped before it finished.'
   // Its own words say why it could not go on; the summary drops that control line.
-  const blocked = blockedMarker(run.said)
+  const blocked = blockedReason(run.said)
   if (blocked) return `${label} stopped: ${blocked}`
   if (run.code === 0) return undefined
   const tail = run.diagnostics.trim().slice(-2000)
@@ -729,11 +710,6 @@ function delegateTasks(raw: unknown): SubagentTask[] | undefined {
     }
   })
   return tasks.every((item) => item.task) ? tasks : undefined
-}
-
-/** Several writers each need a copy of their own, and so does one on a CLI that can run commands; read-only runs share the checkout. */
-function needsCopies(mode: AgentTaskRequest['mode'], tasks: SubagentTask[]): boolean {
-  return mode !== 'plan' && (tasks.length > 1 || tasks.some((item) => item.provider !== 'claude'))
 }
 
 function delegateCard(
@@ -1083,7 +1059,16 @@ export class AgentController {
     const task = this.tasks.get(taskId)
     const parentToolId = task?.delegateToolIds.shift()
     const tasks = delegateTasks(ask.tasks)
-    const refusal = this.delegateRefusal(task, tasks)
+    const refusal = delegateRefusal(
+      {
+        running: !!task?.running && !task.cancelled,
+        plan: task?.request.mode === 'plan',
+        delegating: !!task?.delegating,
+        canConfine: canConfine()
+      },
+      tasks?.map((item) => item.provider),
+      (provider) => needsFarolSandbox(provider, openRouterAgent())
+    )
     if (refusal || !task || !tasks) return { ok: false, message: refusal ?? 'Unavailable.' }
 
     task.delegating = true
@@ -1104,7 +1089,7 @@ export class AgentController {
     const cwd = task.request.cwd
     const before = await captureTree(cwd, false, signal).catch(() => undefined)
     if (signal.aborted) return { ok: false, message: 'Stopped before the subagents began.' }
-    const copies = needsCopies(task.request.mode, tasks)
+    const copies = needsCopies(task.request.mode === 'plan', tasks.map((item) => item.provider))
     if (copies && !before) {
       return {
         ok: false,
@@ -1275,11 +1260,11 @@ export class AgentController {
    */
   private async applyRuns(cwd: string, before: string, runs: SubagentRun[], stopped: () => boolean): Promise<void> {
     for (const run of runs) {
-      const { after } = run
-      if (stopped()) run.message = run.message ?? 'Stopped before its changes were applied.'
-      else if (run.message) run.message += '\nNothing it changed was applied to the checkout.'
-      else if (!after || !run.diffStat) run.applied = true
-      else await this.applyRun(cwd, before, run, after, stopped)
+      const step = applyStep(run, stopped())
+      if (step === 'stopped') run.message ??= 'Stopped before its changes were applied.'
+      else if (step === 'failed') run.message = `${run.message}\nNothing it changed was applied to the checkout.`
+      else if (step === 'apply' && run.after) await this.applyRun(cwd, before, run, run.after, stopped)
+      else run.applied = true
     }
   }
 
@@ -1386,7 +1371,12 @@ export class AgentController {
    * where there is something to approve, with the managed server to ask through).
    */
   private autoApproves(task: Task, provider: AiProvider): boolean {
-    return !(canAskApproval(provider) && this.managed && task.request.autoApprove === false && task.request.mode !== 'plan')
+    return autoApproves({
+      canAsk: canAskApproval(provider),
+      managed: this.managed !== undefined,
+      autoApprove: task.request.autoApprove,
+      plan: task.request.mode === 'plan'
+    })
   }
 
   /** Turn auto-approve on or off; the next run picks it up, a running one keeps its own. */
@@ -1475,37 +1465,13 @@ export class AgentController {
     task.approvals.delete(requestId)
     if (decision === 'chat') task.allowedTools.add(pending.event.toolName)
     this.emit({ ...pending.event, decision })
-    pending.resolve(
-      decision === 'once' || decision === 'chat'
-        ? { allow: true }
-        : {
-            allow: false,
-            message:
-              decision === 'deny'
-                ? 'The developer declined this tool call. Do not retry it; ask or take another approach.'
-                : 'Nobody could approve this tool call (the turn was stopped), so it did not run.'
-          }
-    )
+    pending.resolve(approvalAnswer(decision))
   }
 
   private expireApprovals(task: Task): void {
     for (const requestId of task.approvals.keys()) this.settleApproval(task, requestId, 'expired')
   }
 
-  /** Why a `delegate` call cannot start, or undefined when it can. */
-  private delegateRefusal(task: Task | undefined, tasks: SubagentTask[] | undefined): string | undefined {
-    if (!task?.running || task.cancelled) return 'No Chat turn is running for this task.'
-    if (!tasks) return 'Describe each task for the subagents.'
-    const unknown = tasks.find((item) => !isAiProvider(item.provider))
-    if (unknown) return `Unknown provider: ${unknown.provider}. Use one of ${AI_PROVIDERS.join(', ')}.`
-    const loose = task.request.mode !== 'plan' && !canConfine() && tasks.find((item) => needsFarolSandbox(item.provider as AiProvider, openRouterAgent()))
-    if (loose) return `Farol can confine a ${loose.provider} subagent that writes only on macOS. Use Claude or Codex, or Plan mode.`
-    if (tasks.length > MAX_PARALLEL_SUBAGENTS) {
-      return `At most ${MAX_PARALLEL_SUBAGENTS} subagents run at the same time. Send the rest in a later call.`
-    }
-    if (task.delegating) return 'Subagents are already running. Wait for them to finish.'
-    return undefined
-  }
 
   /** Routes a subagent's output to its card and records what it wrote and said. */
   private delegateSink(task: Task, run: SubagentRun, autoApproves: boolean, shared: boolean): AgentSink {
@@ -1904,7 +1870,7 @@ export class AgentController {
 
   private cycleSink(task: Task, scan: CycleScan): AgentSink {
     const check = (): void => {
-      const agentStop = blockedMarker(scan.assistant)
+      const agentStop = blockedReason(scan.control)
       const reason = agentStop ?? providerFailure(scan.noise)
       if (!scan.blocked && reason) {
         scan.blocked = reason
@@ -2120,11 +2086,8 @@ export class AgentController {
    * The card goes first so a finished plan message stays closed and Execute plan stays.
    */
   private checkTodos(task: Task, message: string): CycleAttemptResult | null {
-    if (task.todoClosing !== undefined || task.cancelled || task.disposeWhenIdle || !task.todos.length) return null
-    const running = task.todos.some(
-      (todo) => todo.status === 'in_progress' && todo.source?.chatId === task.request.id
-    )
-    if (task.todoEndOk && !running) return null
+    if (task.todoClosing !== undefined || task.cancelled || task.disposeWhenIdle) return null
+    if (!needsClosingTurn(task.todos, task.request.id, task.todoEndOk)) return null
     task.todoClosing = message
     this.emit({
       kind: 'tool',
@@ -2403,16 +2366,15 @@ export class AgentController {
    */
   private async runGitRequest(task: Task, request: GitAction, scope: GitScope): Promise<GitActionResult> {
     const git = this.gitActions
-    if (!git || !task.gitEnabled) {
-      return { ok: false, refused: true, message: 'Git actions are turned off. Do not use another route.' }
-    }
     const turn = task.turn
-    if (!turn) return { ok: false, refused: true, message: 'No Git turn is active.' }
-    if (turn.mode === 'plan' && !isGitReadAction(request)) {
-      return { ok: false, refused: true, message: 'Plan permits only Git read actions.' }
-    }
+    const refusal = gitActionRefusal(request, {
+      enabled: !!git && task.gitEnabled,
+      running: !!turn,
+      plan: turn?.mode === 'plan',
+      shared: task.sharedCheckout
+    })
+    if (refusal || !git || !turn) return refusal ?? { ok: false, refused: true, message: 'No Git turn is active.' }
     if (request.action !== 'commit') return git.run(turn.cwd, request, scope)
-    if (task.sharedCheckout) return SHARED_CHECKOUT
     return git.run(turn.cwd, { ...request, files: [...task.turnFiles] }, scope)
   }
 
@@ -2773,6 +2735,8 @@ export class AgentController {
     this.observeTools(task, policy, scan.toolNames, attempt)
     await this.drainTodos(task, scan)
     await this.drainBoard(task, scan)
+    // The drains flushed a last line that had no newline; it may be the agent's stop.
+    scan.blocked ??= blockedReason(scan.control)
     if (task.askEpoch !== epoch) return { kind: 'done' }
     await this.noteTreeChange(task, scan, before)
     return await this.cycleAfterRun(task, attempt, scan, code, opening)
