@@ -482,10 +482,12 @@ describe('antigravity', () => {
     expect(effortSupported('antigravity')).toBe(true)
   })
 
-  it('runs a pipeline review in plan mode with plain text, the prompt right after -p', () => {
+  it('runs a pipeline review in sandboxed plan mode that never waits on a permission prompt', () => {
     expect(aiCommand('antigravity', 'review').args).toEqual([
       '--mode',
       'plan',
+      '--sandbox',
+      '--dangerously-skip-permissions',
       '--output-format',
       'text',
       '--print-timeout',

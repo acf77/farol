@@ -348,15 +348,15 @@ function SectionAction({ children, onClick }: { children: ReactNode; onClick: ()
   )
 }
 
-/** With `scroll`, the header stays put and only the rows scroll once the column runs out of room. */
-function FileSection({ label, conflict, action, scroll, children }: { label: string; conflict?: boolean; action?: ReactNode; scroll?: boolean; children: ReactNode }) {
+/** Never shrinks below its rows, so sections stack inside the shared scroll; the header sticks while its rows scroll by. */
+function FileSection({ label, conflict, action, children }: { label: string; conflict?: boolean; action?: ReactNode; children: ReactNode }) {
   return (
-    <section aria-label={label} style={{ ...col(0), padding: '0 8px', boxSizing: 'border-box', minHeight: 0 }}>
-      <div style={{ ...between, ...caps, flex: 'none', boxSizing: 'border-box', padding: '8px 8px 4px', color: conflict ? C.red : C.faint }}>
+    <section aria-label={label} style={{ ...col(0), flex: 'none', padding: '0 8px', boxSizing: 'border-box' }}>
+      <div style={{ ...between, ...caps, position: 'sticky', top: 0, zIndex: 1, background: C.app, boxSizing: 'border-box', padding: '8px 8px 4px', color: conflict ? C.red : C.faint }}>
         <span>{label}</span>
         {action}
       </div>
-      {scroll ? <div style={{ ...col(0), flex: '1 1 auto', minHeight: 0, overflowX: 'hidden', overflowY: 'auto' }}>{children}</div> : children}
+      {children}
     </section>
   )
 }
@@ -365,7 +365,7 @@ function ChangeSection({ files, selectedFiles, onSelected, onSelectAll }: { file
   const selected = new Set(selectedFiles)
   const all = files.every((file) => selected.has(file.path))
   return (
-    <FileSection label="Changes" scroll action={<SectionAction onClick={() => onSelectAll(all ? [] : files.map((file) => file.path))}>{all ? 'Unstage all' : 'Stage all'}</SectionAction>}>
+    <FileSection label="Changes" action={<SectionAction onClick={() => onSelectAll(all ? [] : files.map((file) => file.path))}>{all ? 'Unstage all' : 'Stage all'}</SectionAction>}>
       {files.map((file) => (
         <ChangeRow key={file.path} file={file} on={selected.has(file.path)} onSelected={(on) => onSelected(file.path, on)} />
       ))}
@@ -576,7 +576,7 @@ function ChangesView({ status, selectedFiles, commits, ahead, onSelected, onSele
     <>
       <div style={{ ...col(0), flex: 1, minHeight: 0 }}>
         {(!status || conflicts.length > 0 || files.length > 0) && (
-          <div style={{ ...col(0), flex: '0 1 auto', maxHeight: '50%', minHeight: 96, borderBottom: `1px solid ${C.hair}` }}>
+          <div role="region" aria-label="Working changes" style={{ ...col(0), flex: '0 1 auto', maxHeight: '50%', minHeight: 96, overflowX: 'hidden', overflowY: 'auto', borderBottom: `1px solid ${C.hair}` }}>
             {!status && <span style={{ ...ui13, padding: '8px 16px', color: C.textMuted }}>Reading working changes…</span>}
             {conflicts.length > 0 && (
               <FileSection label={plural(conflicts.length, 'conflict', 'conflicts')} conflict>
