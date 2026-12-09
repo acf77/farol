@@ -3,7 +3,7 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { PipelineMsgCard, ToolCard } from './cards'
+import { BoardCard, PipelineMsgCard, ToolCard } from './cards'
 
 afterEach(cleanup)
 
@@ -24,6 +24,23 @@ describe('ToolCard', () => {
     render(<ToolCard tool={{ toolId: 't2', name: 'Bash', state: 'running' }} tight={false} />)
     expect(screen.queryByRole('button')).toBeNull()
     expect(screen.getByText('Bash').className).toBe('bf-shimmer')
+  })
+})
+
+describe('BoardCard', () => {
+  it('says what the turn changed and opens the board', () => {
+    const open = vi.fn()
+    render(<BoardCard tool={{ toolId: 'b1', name: 'board', detail: 'added T-8, T-9 · moved T-9 to In progress', state: 'done' }} tight={false} onOpenBoard={open} />)
+    expect(screen.getByText('Board')).toBeTruthy()
+    expect(screen.getByText('added T-8, T-9 · moved T-9 to In progress')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Open board' }))
+    expect(open).toHaveBeenCalled()
+  })
+
+  it('says the board did not change, and why, for a refused line', () => {
+    render(<BoardCard tool={{ toolId: 'b2', name: 'board', detail: 'Board not changed: No ticket T-99.', state: 'error' }} tight={false} onOpenBoard={() => undefined} />)
+    expect(screen.getByText('Board not changed')).toBeTruthy()
+    expect(screen.getByText('No ticket T-99.')).toBeTruthy()
   })
 })
 

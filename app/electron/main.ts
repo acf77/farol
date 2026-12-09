@@ -65,8 +65,12 @@ import { resolvePipeline, topoSort, validateRunnable } from '../shared/graph'
 import { appendTail, plainText } from '../shared/terminal'
 import { AgentController } from './agent-controller'
 import { createTodoStore } from './todos'
+import { createBoardStore } from './board'
+import { createIssueService, MAX_IMPORT, NoGitHubRemote } from './board-issues'
+import { fetchIssue, GitHubUnavailable, issuesChangedSince, listIssueLabels, listOpenIssues, repoRef } from './github-api'
 import { createCustomPromptStore } from './custom-prompts'
 import { mergeTodos, parseTodos } from '../shared/todos'
+import { boardOpsFrom } from '../shared/board'
 import { closedProjects } from '../shared/session'
 import { owningWorktree } from '../shared/worktree'
 import { CHECKOUT_LOCKED, awaitIdle, checkoutLocked, lockCheckout, unlockCheckout } from './checkout-lock'
@@ -133,6 +137,27 @@ const todos = createTodoStore(
   (event) => send('todos:changed', event)
 )
 const prompts = createCustomPromptStore(() => app.getPath('userData'), pipelineStoreRootFor)
+// One board per repository: linked worktrees resolve to the primary checkout, like pipelines.
+const boards = createBoardStore(
+  () => app.getPath('userData'),
+  pipelineStoreRootFor,
+  (event) => send('board:changed', event)
+)
+// Linked tickets read their issues from the repository pull requests go to.
+const issues = createIssueService(boards, {
+  repoOf: async (checkout) => {
+    try {
+      const ref = await repoRef(checkout)
+      return { owner: ref.owner, repo: ref.repo }
+    } catch (error) {
+      throw error instanceof GitHubUnavailable ? new NoGitHubRemote(error.message) : error
+    }
+  },
+  listOpen: listOpenIssues,
+  labels: listIssueLabels,
+  changedSince: issuesChangedSince,
+  fetch: fetchIssue
+})
 const agents = new AgentController(
   runner,
   (event) => send('agent:event', event),
@@ -146,7 +171,8 @@ const agents = new AgentController(
       }
     : undefined,
   procs,
-  { enabled: async () => (await loadSettings()).gitActions, branch: managedBranch, run: runManagedGitAction }
+  { enabled: async () => (await loadSettings()).gitActions, branch: managedBranch, run: runManagedGitAction },
+  boards
 )
 const head = new HeadWatcher(async (cwd) =>
   send('git:changed', { projectPath: cwd, info: await gitInfo(cwd) })
@@ -921,6 +947,44 @@ function registerSessionIpc(): void {
     const checkouts = await Promise.all(paths.map(checkoutOf))
     if (!checkouts.includes(key)) throw new Error('Not an open checkout')
     await todos.save(key, mergeTodos(previous, next, undefined, Date.now()), previous)
+  })
+  ipcMain.handle('board:load', async (_e, projectPath: unknown) => {
+    if (typeof projectPath !== 'string' || !projectPath.trim()) throw new Error('Invalid project path')
+    return boards.load(await checkoutOf(projectPath))
+  })
+  /** The checkout an open project is, or a refusal: the board is changed only for open checkouts. */
+  const openCheckout = async (projectPath: unknown): Promise<string> => {
+    if (typeof projectPath !== 'string' || !projectPath.trim()) throw new Error('Invalid project path')
+    const checkout = await checkoutOf(projectPath)
+    const { paths } = await loadOpenProjects()
+    const checkouts = await Promise.all(paths.map(checkoutOf))
+    if (!checkouts.includes(checkout)) throw new Error('Not an open checkout')
+    return checkout
+  }
+  ipcMain.handle('board:apply', async (_e, projectPath: unknown, value: unknown) => {
+    const checkout = await openCheckout(projectPath)
+    const parsed = boardOpsFrom(value)
+    if ('error' in parsed) return { ok: false, error: parsed.error }
+    return boards.apply(checkout, parsed.ops, { kind: 'developer' })
+  })
+  ipcMain.handle('board:issues', async (_e, projectPath: unknown, filter: unknown) => {
+    const checkout = await openCheckout(projectPath)
+    const value = filter && typeof filter === 'object' ? (filter as Record<string, unknown>) : {}
+    const label = typeof value.label === 'string' && value.label.length <= 100 ? value.label : undefined
+    return issues.list(checkout, { scope: value.scope === 'all' ? 'all' : 'mine', ...(label ? { label } : {}) })
+  })
+  ipcMain.handle('board:importIssues', async (_e, projectPath: unknown, numbers: unknown) => {
+    const checkout = await openCheckout(projectPath)
+    if (!Array.isArray(numbers) || numbers.length > MAX_IMPORT || !numbers.every((n) => Number.isInteger(n) && n > 0 && n < 1e9)) {
+      throw new Error('Invalid issue numbers')
+    }
+    return issues.import(checkout, numbers as number[])
+  })
+  ipcMain.handle('board:syncIssues', async (_e, projectPath: unknown) => issues.sync(await openCheckout(projectPath)))
+  ipcMain.handle('board:refreshIssue', async (_e, projectPath: unknown, ticketId: unknown) => {
+    const checkout = await openCheckout(projectPath)
+    if (typeof ticketId !== 'string' || !/^T-\d{1,6}$/.test(ticketId)) throw new Error('Invalid ticket id')
+    return issues.refresh(checkout, ticketId)
   })
   ipcMain.handle('pipelines:load', async (_e, projectPath: string) => {
     void pipelineFiles.watch(projectPath)

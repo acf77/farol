@@ -85,6 +85,14 @@ import WorkspaceGrid from './components/WorkspaceGrid'
 import BrowserPane from './components/BrowserPane'
 import ProjectRail, { remoteRowStatus } from './components/ProjectRail'
 import Sidebar from './components/Sidebar'
+import BoardPane from './components/BoardPane'
+import TicketPanel from './components/TicketPanel'
+import ImportIssuesPanel from './components/ImportIssuesPanel'
+import { useBoard, useLiveChats } from './hooks/useBoard'
+import { useBoardFilter } from './hooks/useBoardFilter'
+import { ticketPlace } from './board-view'
+import { ticketTask, type Ticket } from '@shared/board'
+import type { IssueFilter } from '@shared/board-issues'
 import GitPane from './components/GitPane'
 import type { SidebarTab } from './components/SidebarTabs'
 import { gitRailState, withGitState, type GitRailState } from './git-rail'
@@ -140,6 +148,7 @@ const MAX_MESSAGE_CHARS = 40_000
 /** Per-message ceiling on what a restored session carries back. */
 const MAX_SAVED_CHARS = 4_000
 const NO_GIT: GitInfo = { isRepo: false, branch: '', branches: [] }
+const NO_HANDOFF = { text: '', nonce: 0 } as const
 /** Stable empty list so palette memoization does not churn before files load. */
 const NO_CODE_FILES: string[] = []
 
@@ -924,7 +933,11 @@ interface ProjectWorkspaceProps {
   /** Report this checkout's git state to the project rail; null when it is not a repository. */
   onGitStateChange: (projectPath: string, state: GitRailState | null) => void
   onOpenProject: () => void
-  onOpenPath: (path: string) => void
+  /** Open or focus a checkout; `chat` is a first message for its chat, sent once it has loaded. */
+  onOpenPath: (path: string, chat?: string) => void
+  /** A message another checkout handed to this one's chat (a ticket started here); nonce 0 when none. */
+  chatHandoff: { text: string; nonce: number }
+  onChatHandoffDone: (nonce: number) => void
   usage: ProviderUsage[]
   onRefreshUsage: () => void
   /** Tell the project rail when this checkout's agent is working. */
@@ -945,6 +958,8 @@ export function ProjectWorkspace({
   onGitStateChange,
   onOpenProject,
   onOpenPath,
+  chatHandoff,
+  onChatHandoffDone,
   usage,
   onRefreshUsage,
   onAgentBusyChange,
@@ -982,6 +997,45 @@ export function ProjectWorkspace({
   const [pipesCollapsed, setPipesCollapsed] = useState(false)
   /** The right column's tab: the Pipelines list, or the checkout's Changes. */
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>('pipelines')
+  /** The repository's board, and the ticket open in the right column while the board is on screen. */
+  const board = useBoard(project.path)
+  const [ticketId, setTicketId] = useState<string | null>(null)
+  /** The import panel, in the right column in place of a ticket. */
+  const [importOpen, setImportOpen] = useState(false)
+  const boardOnScreen = surfaces.includes('board')
+  useEffect(() => {
+    if (!boardOnScreen) {
+      setTicketId(null)
+      setImportOpen(false)
+    }
+  }, [boardOnScreen])
+  const openTicket = ticketId ? (board.board.tickets.find((t) => t.id === ticketId) ?? null) : null
+  const selectTicket = useCallback((id: string | null) => {
+    setTicketId(id)
+    if (id) setImportOpen(false)
+  }, [])
+  const hasLinkedIssues = board.board.tickets.some((ticket) => ticket.issue)
+  // Linked tickets follow GitHub while the board is in sight: on showing it, on coming back to the
+  // window, and every two minutes. Never in the background.
+  useEffect(() => {
+    if (!visible || !boardOnScreen || !hasLinkedIssues) return
+    const sync = (): void => void api.board.syncIssues(project.path).catch(() => {})
+    sync()
+    const timer = window.setInterval(sync, 2 * 60_000)
+    window.addEventListener('focus', sync)
+    return () => {
+      window.clearInterval(timer)
+      window.removeEventListener('focus', sync)
+    }
+  }, [visible, boardOnScreen, hasLinkedIssues, project.path])
+  // An opened linked ticket is read again: the only way to learn its issue was deleted or moved.
+  const openIssueTicket = openTicket?.issue ? openTicket.id : null
+  useEffect(() => {
+    if (openIssueTicket) void api.board.refreshIssue(project.path, openIssueTicket).catch(() => {})
+  }, [openIssueTicket, project.path])
+  const [boardFilter, setBoardFilter] = useBoardFilter(project.path)
+  /** Set once the session, git state and pipelines are in, so a handed-over message can start a chat. */
+  const [projectLoaded, setProjectLoaded] = useState(false)
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [clearChatConfirm, setClearChatConfirm] = useState(false)
@@ -1473,6 +1527,7 @@ export function ProjectWorkspace({
       if (cancelled) return
       await loadProject()
       persistEnabled.current = true
+      if (!cancelled) setProjectLoaded(true)
       // Live CLI catalogs — fail soft so a missing binary never blocks startup.
       void api.agentModels.refresh().then((result) => {
         if (!cancelled && result.settings.catalogs) {
@@ -2353,6 +2408,12 @@ export function ProjectWorkspace({
         run: () => workspace.show('terminal')
       },
       {
+        id: 'view-board',
+        label: 'Board view',
+        group: 'View',
+        run: () => workspace.show('board')
+      },
+      {
         id: 'view-chat-browser',
         label: 'Chat · Browser',
         detail: 'view',
@@ -2475,6 +2536,85 @@ export function ProjectWorkspace({
     [project.path, git.worktrees]
   )
 
+  /** Chats with an agent at work: any open project's, from events, and this one's own panes. */
+  const liveFromEvents = useLiveChats()
+  const liveChats = useMemo(() => {
+    const live = new Set(liveFromEvents)
+    for (const tab of tabs) {
+      for (const pane of Object.values(tab.panes)) {
+        if (pane.kind === 'agent' && AGENT_LIVE.has(pane.status)) live.add(pane.taskId)
+      }
+    }
+    return live
+  }, [liveFromEvents, tabs])
+
+  /** Hand a ticket to this checkout's chat, and put Chat beside the board to watch it move. */
+  const workOnTicket = (ticket: Ticket): void => {
+    sendAgentMessage(ticketTask(ticket))
+    setTicketId(null)
+    reveal('chat')
+  }
+
+  /**
+   * Start a ticket in a worktree of its own: make (or reuse) the branch's worktree from this
+   * checkout, mark the ticket with the branch, and hand the ticket to that worktree's chat.
+   * Resolves to git's refusal, or null once the ticket is on its way.
+   */
+  const startTicketWorktree = async (ticket: Ticket, branch: string): Promise<string | null> => {
+    if (worktreeBusy.current) return 'Another worktree is still being made.'
+    worktreeBusy.current = true
+    setCreating(true)
+    try {
+      const base = git.bare || git.detached || !git.branch ? undefined : git.branch
+      const res = await api.git.worktree(project.path, { branch, ...(base ? { base } : {}) })
+      if (!res.ok || !res.path) return res.message || 'Could not make the worktree.'
+      // Marked even if the ticket changed meanwhile: the agent's claim sets the branch again.
+      await board.apply([{ op: 'update', id: ticket.id, branch }])
+      void loadGit(project.path)
+      const task = ticketTask(ticket)
+      setTicketId(null)
+      if (normPath(res.path) === normPath(project.path)) {
+        sendAgentMessage(task)
+        reveal('chat')
+      } else {
+        onOpenPath(res.path, task)
+      }
+      return null
+    } finally {
+      worktreeBusy.current = false
+      setCreating(false)
+    }
+  }
+
+  /** Go to the worktree that has the ticket's branch out. */
+  const openTicketWorktree = (ticket: Ticket): void => {
+    const tree = git.worktrees?.find((worktree) => worktree.branch === ticket.branch)
+    if (tree) onOpenPath(tree.path)
+    else void loadGit(project.path)
+  }
+
+  // A ticket another checkout started here: its chat takes it once this checkout has loaded.
+  const handoffSeen = useRef(0)
+  useEffect(() => {
+    if (!visible || !projectLoaded || !chatHandoff.nonce || chatHandoff.nonce === handoffSeen.current) return
+    handoffSeen.current = chatHandoff.nonce
+    sendAgentMessage(chatHandoff.text)
+    reveal('chat')
+    onChatHandoffDone(chatHandoff.nonce)
+  }, [visible, projectLoaded, chatHandoff, sendAgentMessage, reveal, onChatHandoffDone])
+
+  const loadIssues = useCallback((filter: IssueFilter) => api.board.issues(project.path, filter), [project.path])
+
+  const ticketWorktree =
+    openTicket && git.isRepo
+      ? {
+          place: ticketPlace(openTicket, git.detached ? null : git.branch || null, git.worktrees ?? []),
+          base: git.branch,
+          onStart: startTicketWorktree,
+          onOpen: openTicketWorktree
+        }
+      : undefined
+
   return (
     <div
       style={{
@@ -2562,6 +2702,7 @@ export function ProjectWorkspace({
                     }
                     onOpenPipeline={showTerminal}
                     onViewDiff={() => workspace.show('code')}
+                    onOpenBoard={() => reveal('board')}
                     onNewChat={requestNewChat}
                     clearChatConfirm={clearChatConfirm}
                     onConfirmClearChat={() => clearChat(true)}
@@ -2605,6 +2746,34 @@ export function ProjectWorkspace({
                   />
                 </ErrorBoundary>
               ),
+              board: (
+                <ErrorBoundary compact>
+                  <BoardPane
+                    repoName={worktreeRepoName}
+                    board={board.board}
+                    loaded={board.loaded}
+                    error={board.error}
+                    checkouts={git.worktrees?.length ?? 1}
+                    selectedId={openTicket?.id ?? null}
+                    liveChats={liveChats}
+                    onSelect={selectTicket}
+                    onApply={board.apply}
+                    onWorkInChat={workOnTicket}
+                    onImportIssues={
+                      git.isRepo
+                        ? () => {
+                            setTicketId(null)
+                            setImportOpen((open) => !open)
+                          }
+                        : undefined
+                    }
+                    importing={importOpen}
+                    branch={git.isRepo && !git.detached && !git.bare ? git.branch || null : null}
+                    filter={boardFilter}
+                    onFilter={setBoardFilter}
+                  />
+                </ErrorBoundary>
+              ),
               terminal: (
                 <TerminalPane
                   key={project.path}
@@ -2636,6 +2805,27 @@ export function ProjectWorkspace({
           />
         </div>
 
+        {!openTicket && importOpen && boardOnScreen && (
+          <ImportIssuesPanel
+            board={board.board}
+            load={loadIssues}
+            onImport={(numbers) => api.board.importIssues(project.path, numbers)}
+            onSignIn={() => remoteAccount.signIn()}
+            onClose={() => setImportOpen(false)}
+          />
+        )}
+        {openTicket && (
+          <TicketPanel
+            key={openTicket.id}
+            ticket={openTicket}
+            onApply={board.apply}
+            onClose={() => setTicketId(null)}
+            onWorkInChat={workOnTicket}
+            worktree={ticketWorktree}
+          />
+        )}
+        {/* Kept mounted under an open ticket, so its rows stay as they were left. */}
+        <div style={{ display: openTicket || (importOpen && boardOnScreen) ? 'none' : 'contents' }}>
         <Sidebar
           pipelines={pipelines}
           runs={branchRuns}
@@ -2686,6 +2876,7 @@ export function ProjectWorkspace({
             ) : undefined
           }
         />
+        </div>
       </div>
 
       <CommandPalette open={paletteOpen} items={paletteItems} onClose={() => setPaletteOpen(false)} />
@@ -2804,15 +2995,22 @@ export default function App() {
     if (project) activateProject(project)
   }, [activateProject])
 
+  /** A first message for a checkout's chat, delivered by that checkout's workspace once it has loaded. */
+  const [chatHandoff, setChatHandoff] = useState<{ path: string; text: string; nonce: number } | null>(null)
+  const handoffSeq = useRef(0)
+  const clearChatHandoff = useCallback(
+    (nonce: number) => setChatHandoff((prev) => (prev?.nonce === nonce ? null : prev)),
+    []
+  )
+
   const openPath = useCallback(
-    async (projectPath: string) => {
+    async (projectPath: string, chat?: string) => {
       const existing = projects.find((item) => normPath(item.path) === normPath(projectPath))
-      if (existing) {
-        setActivePath(existing.path)
-        return
-      }
-      const project = await api.project.openPath(projectPath)
-      if (project) activateProject(project)
+      const project = existing ?? (await api.project.openPath(projectPath))
+      if (!project) return
+      if (chat) setChatHandoff({ path: project.path, text: chat, nonce: ++handoffSeq.current })
+      if (existing) setActivePath(existing.path)
+      else activateProject(project)
     },
     [projects, activateProject]
   )
@@ -3034,7 +3232,13 @@ export default function App() {
                 }
                 onGitStateChange={setGitState}
                 onOpenProject={openProject}
-                onOpenPath={(path) => void openPath(path)}
+                onOpenPath={(path, chat) => void openPath(path, chat)}
+                chatHandoff={
+                  chatHandoff && normPath(chatHandoff.path) === normPath(project.path)
+                    ? { text: chatHandoff.text, nonce: chatHandoff.nonce }
+                    : NO_HANDOFF
+                }
+                onChatHandoffDone={clearChatHandoff}
                 usage={usage}
                 onRefreshUsage={refreshUsage}
                 onAgentBusyChange={setAgentBusy}

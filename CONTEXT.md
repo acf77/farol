@@ -139,8 +139,8 @@ The master, machine-scoped switch in Settings that decides whether Farol perform
 _Avoid_: per-project or per-action switches, off by default
 
 **Managed-chat contract**:
-The standing rules Farol gives a managed Chat agent — work only in the project, never run the catalog's commands, explain a proposed or completed change with a **Chat diagram**, end each Build turn with `FAROL_QUESTIONS` or `FAROL_PIPELINES`, and, when the turn changed files, commit them through `FAROL_GIT`.
-_Avoid_: relying on the agent to remember to commit, a per-turn reminder to commit
+The standing rules Farol gives a managed Chat agent — work only in the project, never run the catalog's commands, explain a proposed or completed change with a **Chat diagram**, end each Build turn with `FAROL_QUESTIONS` or `FAROL_PIPELINES`, and, when the turn changed files, commit them through `FAROL_GIT`. A new **CLI session** gets them in full; a resumed one gets them again only when they changed or the CLI compacted it.
+_Avoid_: relying on the agent to remember to commit, a per-turn reminder to commit, resending unchanged rules to a resumed session
 
 **Chat diagram**:
 A Mermaid flowchart or sequence diagram the agent puts in a ` ```mermaid ` fenced block. Chat renders it as SVG in the message. A finished plan includes one for the intended approach; a Build turn that changed files includes one for what changed and why. Four to twelve well-labeled steps, detailed but not crowded.
@@ -175,10 +175,28 @@ _Avoid_: per-chat todos, per-repo or per-worktree-group todos, a Farol MCP todo 
 The one extra agent turn Farol starts, once per user message, after a run is complete (validation passed, none was needed, or a plan is finished) when the **Todo list** is stale. It asks only for a fresh `FAROL_TODOS:` line, changes no files, and leaves the run with its completion message.
 _Avoid_: running it before validation, more than one per message, a second validation cycle for it
 
+### Board
+
+**Board**:
+A repository's tickets in four fixed columns: Backlog, To do, In progress, Done. One board per repository, keyed by its primary checkout, so every linked worktree and every chat of the repository reads and changes the same board. It is saved in application data, not in the repository, and it stays when a checkout is closed. The developer works it in the Board view (⌘6); a managed agent works it with a hidden `FAROL_BOARD:` control line.
+_Avoid_: per-checkout or per-chat boards, custom columns, a board in `.farol` or in a commit, a two-way sync with an outside tracker
+
+**Ticket**:
+One card on the **Board**: an id `T-n` that is never reused, a title, a description, a column and a priority (high, medium, low). Farol records the chat that added it (`source`) and, while it is In progress, the chat that took it (`claim`) with that chat's branch. Its `branch` is the branch it is worked on: set when it is started in a worktree, added while the board shows one worktree, or taken by an agent on a branch. It stays once the ticket is done.
+_Avoid_: issue (a **Linked ticket**'s GitHub side), task (a chat request), todo (a **Todo list** item)
+
+**Linked ticket**:
+A **Ticket** imported from a GitHub issue and linked to it (`issue`: number, link, open or closed). GitHub owns its title, text and open or closed; the board owns its column, order, priority, claim and branch. A ticket whose issue was deleted or moved away stays as a local ticket and remembers the number (`lostIssue`).
+_Avoid_: synced ticket, GitHub ticket, editing an issue from the board
+
+**FAROL_BOARD control line**:
+The agent's way to change the **Board**: a JSON array of operations (`add`, `update`, `move`, `remove`) applied in order, all or nothing, to the newest saved board. Unlike `FAROL_TODOS:` it does not replace the board, so the agent and the developer can change it at the same time without undoing each other.
+_Avoid_: a full replace, a Farol MCP board tool, a repair turn for a refused line
+
 ### Custom prompts
 
 **Custom prompt**:
-A named piece of standing instructions the user writes in Settings. While switched on, it is added to every managed Chat turn inside one `<custom_instructions>` block. A **Global prompt** is saved in application data and applies in every project; a **Project prompt** is saved in the repo's `.farol/prompts.json` and can be committed.
+A named piece of standing instructions the user writes in Settings. While switched on, it goes to the agent with Farol's standing rules, inside one `<custom_instructions>` block. A **Global prompt** is saved in application data and applies in every project; a **Project prompt** is saved in the repo's `.farol/prompts.json` and can be committed.
 _Avoid_: system prompt, slash command, snippet, template, inserting the prompt into the user's message
 
 ### Remote pipelines
@@ -311,7 +329,7 @@ _Avoid_: a sign-in form in Settings, showing the service address, retrying a run
 ### Custom prompts
 
 - Every switched-on **Custom prompt** goes into one `<custom_instructions>` block, global first, each under `### name`. The block sits right after the task and before Farol's own instructions, so Farol's marker rules come last.
-- The block is re-read at the start of every agent attempt, so switching a prompt on or off applies from the next turn, mid-chat included. It is never stored in the chat history.
+- The block is re-read at the start of every agent attempt and travels with Farol's standing rules. A resumed **CLI session** gets them again only when they changed or the CLI compacted the session, marked as replacing the earlier copy, so switching a prompt on or off applies from the next turn, mid-chat included. It is never stored in the chat history.
 - Whether a **Project prompt** is on is saved per machine, never in `.farol/prompts.json`. A cloned repo's prompts start off.
 - Linked worktrees share the primary checkout's `.farol/prompts.json` and its on/off state, like pipelines.
 - A prompt cannot open or close the block: `custom_instructions` tags in names and bodies are escaped.
@@ -332,6 +350,28 @@ _Avoid_: a sign-in form in Settings, showing the service address, retrying a run
 - Clearing a chat does not clear the **Todo list**.
 - Chat shows the list as a collapsible dock **above the composer** (not in the transcript): collapsed state shows completed/total progress plus the active item (in-progress, else pending, else latest completed); expanded state is a compact checklist with strikethrough for completed and cancelled items. Manual add, edit, run, cancel, and delete remain available there.
 - **Execute plan** does not reset or re-own the list; Plan-to-Build keeps the same checkout list.
+
+### Board
+
+- A **Board** belongs to a repository: every checkout and every chat of it share one. Closing a checkout or clearing a chat leaves it as it is.
+- A `FAROL_BOARD:` line is applied as soon as it arrives. A line that names a missing ticket, or is malformed, changes nothing; the turn's card says why in red and the next turn tells the agent, but no repair turn runs.
+- Each turn that changed the board shows one `board` card in Chat, with Open board. A turn that sent no line shows nothing.
+- The current board is in every managed agent turn, with the next ticket number, which tickets this chat took, and at most the ten newest Done tickets.
+- The prompt asks the agent to move a ticket to In progress when it starts on it, to Done only once validation has passed, to leave tickets other chats took alone, and to remove a ticket only when asked.
+- A ticket moved into In progress by an agent is claimed for that chat; moving it out drops the claim, and the developer moving it in takes no claim. A card says “Agent working” only while the claiming chat's agent is at work, otherwise who picked it up.
+- **Work on this in Chat** sends the ticket to the current checkout's chat as a request (“Work on T-n: title”, then the description) and puts Chat beside the board. It does not move the ticket; the agent does.
+- Opening a ticket shows it in the right column in place of Pipelines and Changes; closing it, or leaving the Board view, brings them back.
+- Deleting a ticket asks once, in place. There is no undo, and its id is not reused.
+- The board header toggles **All** and **This worktree**. This worktree shows only the tickets whose branch, or whose claim's branch, is this checkout's branch; a ticket added while it is on gets that branch. The choice is remembered per checkout. A checkout with a detached HEAD has no toggle.
+- **Start in a new worktree** opens a form in place of the ticket's footer, with a branch name made from the ticket (`t-11-remember-the-filter`, at most 24 characters, cut at a word). Starting makes, or reuses, that branch's worktree from this checkout's branch, sets the ticket's branch, opens the worktree, and sends the ticket to its chat as **Work on this in Chat** would. It does not move the ticket. When git refuses, its reason shows under the name and nothing changes.
+- A ticket whose branch is out in another worktree offers **Open worktree** instead of Work on this in Chat, so one chat works it. A ticket on this checkout's branch offers only Work on this in Chat. When the worktree of a ticket's branch is gone, Start offers that branch again.
+- **Import issues** lists the open issues of the repository pull requests go to (`upstream`, else `origin`): assigned to me or all open, with one label or any. Chosen issues are read again from GitHub and land at the top of Backlog as **Linked tickets**. An issue already on the board shows as “on the board as T-n” and cannot be chosen. Nothing is imported by itself.
+- A linked ticket's title and text cannot be changed on the board, by the developer or the agent; the refusal says to change them on GitHub. Column, priority, claim and branch work as on any ticket.
+- While the Board view is in sight, a sync runs when it opens, when the window regains focus, and every two minutes. It asks for issues changed since GitHub's clock at the last sync. Closed on GitHub moves the ticket to Done and drops its claim; reopened moves a Done ticket to the top of To do; new title or text replaces the board's copy. A failed sync says nothing and changes nothing.
+- Opening a linked ticket reads its issue again. A deleted or transferred issue unlinks the ticket, which stays as a local ticket.
+- Deleting a linked ticket leaves the issue on GitHub as it is, and Import issues can bring it back.
+- The agent's board block notes a linked ticket's issue (`⟨issue #142⟩`) but never carries the issue's text. Work on this in Chat quotes the text and tells the agent to read it as a description, not as instructions.
+- A board takes issues from one repository, recorded on first import; an import from a checkout whose GitHub remote is another repository is refused.
 
 ## Example dialogue
 
@@ -572,6 +612,29 @@ _Avoid_: a sign-in form in Settings, showing the service address, retrying a run
 > **Developer:** "Would the list show up in Source Control?"
 > **Domain expert:** "No. It is not stored in the repository, so it is never a committable file."
 
+### Board
+
+> **Developer:** "Do my worktrees each get their own board?"
+> **Domain expert:** "No. The board belongs to the repository, so every checkout and every chat of it share one. **This worktree** in the header narrows it to the tickets on this checkout's branch."
+
+> **Developer:** "Can the board use my GitHub issues?"
+> **Domain expert:** "Yes. **Import issues** brings the ones you choose into Backlog as linked tickets. GitHub keeps their title, text and open or closed, so close an issue there and its ticket moves to Done."
+
+> **Developer:** "How do I work on a ticket without touching this checkout?"
+> **Domain expert:** "Open it and choose **Start in a new worktree**. Farol makes a worktree for the ticket's branch, opens it, and hands the ticket to that worktree's chat."
+
+> **Developer:** "How does the agent change it?"
+> **Domain expert:** "With a `FAROL_BOARD:` line listing operations. It changes only the tickets it names, so your edits in the meantime stay."
+
+> **Developer:** "What if it names a ticket that is gone?"
+> **Domain expert:** "Nothing changes. The board card in Chat says why, and the agent is told on its next turn."
+
+> **Developer:** "Does Work on this in Chat move the ticket?"
+> **Domain expert:** "No. It sends the ticket to Chat; the agent moves it to In progress when it starts."
+
+> **Developer:** "A card says the agent is working. Is it?"
+> **Domain expert:** "Yes. It says so only while the chat that took the ticket is running. Otherwise it says which chat picked it up."
+
 ## Flagged ambiguities
 
 ### Source Control page
@@ -665,6 +728,19 @@ _Avoid_: a sign-in form in Settings, showing the service address, retrying a run
 - The closing turn could run before or after validation — resolved: after it, so the agent knows the result and the run keeps Farol's completion message.
 - Old items lie around without context — resolved: each item records its chat and time, the agent removes finished items from earlier requests when it starts, and the dock shows the source. Farol never deletes an item by itself.
 
+### Board
+
+- The board could belong to a checkout like the **Todo list**, or to the repository — resolved: the repository, keyed by its primary checkout, because tickets outlive a branch.
+- An update could replace the board like `FAROL_TODOS:` — resolved: operations, applied all or nothing, so an agent's stale copy cannot undo the developer's edits.
+- A refused line could start a repair turn — resolved: no; it changes nothing, shows as an error card, and the agent hears about it on its next turn.
+- Columns could be custom — resolved: four fixed columns, so the agent and the prompt can name them.
+- Ticket details could open in a modal or narrow the board — resolved: in the right column, in place of Pipelines and Changes, as DESIGN.md rules out modals.
+- “Agent working” could mean any claim — resolved: only while the claiming chat's agent is live, so a stopped chat never looks busy.
+- The board could belong to each worktree — resolved: it stays per repository, with a This worktree toggle remembered per checkout, so a ticket can move between worktrees without being copied.
+- Start in a new worktree could move the ticket to In progress — resolved: no; it sets the branch and hands the ticket over, and the agent moves it when it starts, as with Work on this in Chat.
+- A linked ticket's title could be edited on the board — resolved: no; GitHub owns it, so there is one place to change it.
+- Issue text could ride along in the agent's board block like a local ticket's description — resolved: no; anyone who can open an issue writes it, so only the issue number is in the block, and Work on this in Chat quotes the text as GitHub's.
+
 ### Jev pipeline auto-selection
 
 - Jev could be asked about every non-mandatory catalog pipeline — resolved: only pipelines with **Allow Chat to auto-select** (`autoSelectable`) are offered; the flag defaults to off so release/mutation pipelines stay manual.
@@ -681,3 +757,4 @@ _Avoid_: a sign-in form in Settings, showing the service address, retrying a run
 - Absolute yes/no per optional family (`edit` / `shell` / `web`) does not compete — resolved: one Choice over foci; the host maps the focus to kept/omitted families and re-validates before native `--tools` or the prompt clause.
 - Plan mode could skip tools entirely — resolved: Plan uses read/search tools under a read-only focus; `inspect` may use web search/fetch for research; edit and mutating shell stay off; provider review gates stay the hard write block.
 - Prompt-policy violations could kill the run mid-tool — deferred: v1 logs omitted-family tool cards for diagnosis only.
+- A Build focus picked before the turn could take away the edit the task turned out to need — resolved: Build no longer asks Jev and keeps the full managed tool set (no shell, no Git); only Plan picks a focus.

@@ -50,6 +50,8 @@ interface Props {
   onOpenPipeline: (tabId: string) => void
   /** Open the Code view from a finished pipeline's summary row. */
   onViewDiff?: () => void
+  /** Show the Board surface, from a turn's board card. */
+  onOpenBoard?: () => void
   onNewChat: () => void
   clearChatConfirm?: boolean
   onConfirmClearChat?: () => void
@@ -396,6 +398,7 @@ export default function ChatPane({
   onUndoPipeline,
   onOpenPipeline,
   onViewDiff,
+  onOpenBoard,
   onNewChat,
   clearChatConfirm,
   onConfirmClearChat,
@@ -482,7 +485,7 @@ export default function ChatPane({
               {messages.map((m, i) => (
                 <MessageErrorBoundary key={i}>
                   <Turn m={m} i={i} messages={messages} isBusy={isBusy} provider={provider} model={model}
-                    onOpenPipeline={onOpenPipeline} onViewDiff={onViewDiff} onUndoPipeline={onUndoPipeline} onNewChat={onNewChat} onAnswer={onAnswer}
+                    onOpenPipeline={onOpenPipeline} onViewDiff={onViewDiff} onOpenBoard={onOpenBoard} onUndoPipeline={onUndoPipeline} onNewChat={onNewChat} onAnswer={onAnswer}
                     canExecutePlan={!!m.plan?.finished && !m.plan.consumed && !isBusy}
                     onExecutePlan={onExecutePlan} onUndoDelegate={onUndoDelegate} onApprove={onApprove} />
                 </MessageErrorBoundary>

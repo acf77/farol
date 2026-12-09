@@ -1,5 +1,7 @@
 /** Marker AI pipeline steps emit so Farol can read pass/fail from prose. */
 export const VERDICT_MARKER = 'FAROL_VERDICT:'
+/** A step's note that its task or environment looks broken. It stays in the run log for a person to read. */
+export const REPORT_MARKER = 'FAROL_REPORT:'
 
 export type StepVerdict = 'pass' | 'fail'
 
@@ -27,7 +29,8 @@ export function verdictPromptSuffix(): string {
     '',
     `When your review is complete, end with exactly one line:`,
     `${VERDICT_MARKER} pass — if the check passed, or ${VERDICT_MARKER} fail if it did not.`,
-    'Use those exact words (`pass` or `fail`) after the marker.'
+    'Use those exact words (`pass` or `fail`) after the marker.',
+    `If the task or its environment looks broken (a file the prompt names is missing, a tool fails without an error, a credential is refused), add one line before the verdict: ${REPORT_MARKER} <what is broken>, with no secrets or file contents. Nobody answers it during the run.`
   ].join('\n')
 }
 

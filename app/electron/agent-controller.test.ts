@@ -358,8 +358,8 @@ describe('AgentController', () => {
     expect(store.load).toHaveBeenCalledWith(request.checkout)
     const prompt: string = execute.mock.calls[0][1]
     expect(prompt).toContain('- [pending] (low) Existing')
-    expect(prompt).toContain('at the start of your reply')
-    expect(prompt).toContain('just before your final marker')
+    expect(prompt).toContain('send the line before other work')
+    expect(prompt).toContain('Just before your final marker')
   })
 
   it('adds the active custom instructions after the task and before Farol\'s instructions', async () => {
@@ -634,8 +634,7 @@ describe('AgentController', () => {
     expect(execute.mock.calls[0][1]).toContain('Validate [id: validate]')
     expect(execute.mock.calls[0][1]).toContain('Lint [id: lint]')
     expect(execute.mock.calls[0][1]).toContain('npm run lint')
-    expect(execute.mock.calls[0][1]).toContain('Never call the Farol MCP pipeline tools (list_pipelines, run_pipeline)')
-    expect(execute.mock.calls[0][1]).toContain('Never run the catalog\'s shell commands yourself')
+    expect(execute.mock.calls[0][1]).toContain('select every relevant validation pipeline from the catalog below')
     expect(execute.mock.calls[0][1]).toContain('```mermaid')
     expect(execute.mock.calls[0][1]).toContain('After changing files in Build mode')
     expect(run.mock.calls.map((call) => call[0].id)).toEqual(['validate', 'lint'])
@@ -715,7 +714,7 @@ describe('AgentController', () => {
     expect(execute).toHaveBeenCalledTimes(2)
     expect(run).toHaveBeenCalledTimes(2)
     expect(execute.mock.calls[1][1]).toContain('one test failed')
-    expect(execute.mock.calls[1][1]).toContain('Do not re-run the failing shell commands yourself')
+    expect(execute.mock.calls[1][1]).toContain('Farol validation attempt 1 of 3 failed')
     expect(execute.mock.calls[1][1]).toContain('Farol pipeline activity for this chat:')
     expect(execute.mock.calls[1][1]).toMatch(
       /Validate \(validate\) started at .*; finished at .*; status FAILED; duration \d+ms; run id run-false\./
@@ -1757,15 +1756,8 @@ describe('AgentController', () => {
     expect(execute.mock.calls[0][1]).toMatch(/Allowed capability families:.*web/i)
   })
 
-  it('asks Jev for a tool focus in Build mode and appends the policy clause', async () => {
+  it('keeps every managed tool in Build mode without asking Jev, and still no shell', async () => {
     selectTools.mockClear()
-    selectTools.mockResolvedValueOnce({
-      kind: 'selected',
-      focus: 'implement',
-      kept: ['edit'],
-      omitted: ['web'],
-      candidatesFingerprint: 'answer\0implement\0inspect'
-    })
     const events: AgentTaskEvent[] = []
     const execute = selecting()
     const controller = new AgentController({ run: vi.fn() }, (event) => events.push(event), execute)
@@ -1775,28 +1767,10 @@ describe('AgentController', () => {
       expect(events.some((event) => event.kind === 'status' && event.status === 'completed')).toBe(true)
     )
 
-    expect(selectTools).toHaveBeenCalledTimes(1)
-    expect(selectTools.mock.calls[0][0]).toContain('Mode: build')
-    expect(execute.mock.calls[0][1]).toMatch(/Focus "implement"/i)
-    expect(execute.mock.calls[0][1]).toMatch(/Do not use:.*web fetch\/search/i)
-    expect(execute.mock.calls[0][1]).not.toMatch(/mutating shell/i)
-  })
-
-  it('keeps the command limit when Jev tool selection is unavailable', async () => {
-    selectTools.mockClear()
-    selectTools.mockResolvedValueOnce(null)
-    const events: AgentTaskEvent[] = []
-    const execute = selecting()
-    const controller = new AgentController({ run: vi.fn() }, (event) => events.push(event), execute)
-
-    controller.start(request)
-    await vi.waitFor(() =>
-      expect(events.some((event) => event.kind === 'status' && event.status === 'completed')).toBe(true)
-    )
-
-    expect(selectTools).toHaveBeenCalledTimes(1)
-    expect(execute.mock.calls[0][1]).toMatch(/Tool policy/)
+    expect(selectTools).not.toHaveBeenCalled()
+    expect(execute.mock.calls[0][1]).toMatch(/Focus "full"/)
     expect(execute.mock.calls[0][1]).toContain('all shell commands and code execution')
+    expect(execute.mock.calls[0][1]).not.toMatch(/Do not use:.*web fetch\/search/i)
   })
 
   it('does not treat CreateGoal as a code change', async () => {

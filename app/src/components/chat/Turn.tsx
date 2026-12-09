@@ -3,7 +3,7 @@ import type { AgentMessage } from '../../types'
 import { C } from '../../theme'
 import { MarkdownBody, stripControlMarkers } from '../../markdown'
 import { Button } from '../controls'
-import { ApprovalCard, AssistantFooter, DelegateCard, PipelineMsgCard, QuestionCard, ToolCard, type UndoResult } from './cards'
+import { ApprovalCard, AssistantFooter, BoardCard, DelegateCard, PipelineMsgCard, QuestionCard, ToolCard, type UndoResult } from './cards'
 
 /**
  * An assistant message that says nothing once Farol's control lines are gone, such as a todo line sent
@@ -21,6 +21,7 @@ export function Turn({
   model,
   onOpenPipeline,
   onViewDiff,
+  onOpenBoard,
   onUndoPipeline,
   onNewChat,
   onAnswer,
@@ -37,6 +38,8 @@ export function Turn({
   model?: string
   onOpenPipeline: (tabId: string) => void
   onViewDiff?: (() => void) | undefined
+  /** Show the Board surface, from the card of a turn that changed the board. */
+  onOpenBoard?: (() => void) | undefined
   /** Undo the file changes of a turn, from the card of a pipeline run that validated it. */
   onUndoPipeline?: ((turn: number) => Promise<UndoResult>) | undefined
   onNewChat: () => void
@@ -74,6 +77,7 @@ export function Turn({
     const { requestId } = m.approval
     return <ApprovalCard card={m.approval} {...(onApprove ? { onDecide: (d) => onApprove(requestId, d) } : {})} />
   }
+  if (m.tool?.name === 'board') return <BoardCard tool={m.tool} tight={!!messages[i - 1]?.tool} onOpenBoard={onOpenBoard} />
   if (m.tool) return <ToolCard tool={m.tool} tight={!!messages[i - 1]?.tool} />
   if (m.delegate) return <DelegateTurn card={m.delegate} i={i} messages={messages} busy={isBusy} onUndo={onUndoDelegate} />
 

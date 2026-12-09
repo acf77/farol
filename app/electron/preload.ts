@@ -57,6 +57,15 @@ const api: FarolApi = {
     save: (checkout, todos, expected) => ipcRenderer.invoke('todos:save', checkout, todos, expected),
     onChanged: (cb) => on('todos:changed', cb)
   },
+  board: {
+    load: (projectPath) => ipcRenderer.invoke('board:load', projectPath),
+    apply: (projectPath, ops) => ipcRenderer.invoke('board:apply', projectPath, ops),
+    issues: (projectPath, filter) => ipcRenderer.invoke('board:issues', projectPath, filter),
+    importIssues: (projectPath, numbers) => ipcRenderer.invoke('board:importIssues', projectPath, numbers),
+    syncIssues: (projectPath) => ipcRenderer.invoke('board:syncIssues', projectPath),
+    refreshIssue: (projectPath, ticketId) => ipcRenderer.invoke('board:refreshIssue', projectPath, ticketId),
+    onChanged: (cb) => on('board:changed', cb)
+  },
   pipelines: {
     load: (projectPath: string) => ipcRenderer.invoke('pipelines:load', projectPath),
     save: (projectPath: string, pipelines: Pipeline[]) =>

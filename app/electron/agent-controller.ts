@@ -37,6 +37,7 @@ import {
   MANAGED_TOOL_TIMEOUT_SEC,
   managedToolsFor,
   MAX_PARALLEL_SUBAGENTS,
+  SUBAGENT_DEADLINE_HOURS,
   type ManagedTool,
   type McpServerEntry
 } from '../shared/mcp-config'
@@ -84,6 +85,7 @@ import {
 } from '../shared/agent-context'
 import {
   GIT_MARKER,
+  allControlLines,
   appendControlLines,
   flushControlLines,
   lastControlLine,
@@ -121,6 +123,17 @@ import {
   type Todo,
   type TodoStore
 } from '../shared/todos'
+import {
+  BOARD_MARKER,
+  BOARD_COLUMNS,
+  boardSummary,
+  emptyBoard,
+  formatBoard,
+  parseBoardOps,
+  type Board,
+  type BoardChange,
+  type BoardStore
+} from '../shared/board'
 import type { CustomPromptStore } from './custom-prompts'
 import {
   isWriteToolName,
@@ -285,6 +298,11 @@ interface Task {
   guidance: string[]
   pipelineRuns: PipelineActivity[]
   todos: Todo[]
+  /** The repository's board as of the attempt's start; refreshed after each saved change. */
+  board: Board
+  boardSeq: number
+  /** Why the agent's last board line was refused; told to it on the next turn, then cleared. */
+  boardRefusal?: string
   /** The `<custom_instructions>` block, re-read every attempt; never stored in the chat. */
   customInstructions: string
   /** The chat so far, and the CLI session that already holds it. */
@@ -312,6 +330,8 @@ interface Task {
    */
   toolSelection?: ToolSelection
   toolSelectionAttempt?: number
+  /** The standing rules last sent into this chat's CLI session, so a resumed turn does not repeat them. */
+  rulesSent?: string
   /** Bumped when a follow-up starts so a dying cycle cannot clobber it. */
   askEpoch: number
   questionSeq: number
@@ -362,6 +382,14 @@ type CycleScan = ControlLineState & {
   todoAt?: number
   /** Why the last todo save failed. */
   todoFailure?: string
+  /** How much of `control` the board scan has read, so a line is applied once. */
+  boardSeen: number
+  /** Board changes in the order their lines came; the turn waits for them. */
+  boardSaves: Promise<void>
+  /** What this run's board lines changed, for the one card the run shows. */
+  boardChanges: BoardChange[]
+  /** Why board lines of this run were refused. */
+  boardErrors: string[]
   questions?: AgentQuestion[]
   questionId?: string
 }
@@ -385,6 +413,10 @@ type CycleAttemptResult =
   | { kind: 'retry'; opening: Opening; rewindAttempt?: boolean; gitRead?: true }
 
 const DEFAULT_MAX_ATTEMPTS = 5
+
+function maxAttemptsFor(request: { maxAttempts?: number }): number {
+  return Math.max(1, Math.min(20, request.maxAttempts ?? DEFAULT_MAX_ATTEMPTS))
+}
 /**
  * Extra tries on the same provider/model after an error before Farol steps
  * down the fallback chain. A rate limit or a flaky exit often clears on its
@@ -392,11 +424,13 @@ const DEFAULT_MAX_ATTEMPTS = 5
  * on transient errors, leaving chats "needs-attention" too early.
  */
 const SAME_MODEL_RETRIES = 3
+/** Replies with Git reads one message may make before Farol stops the turn. */
+const MAX_GIT_READS = 32
 /** How much trailing output the marker and failure scans keep in memory. */
 const SCAN_WINDOW = 16_384
 
 /** The longest one delegate call may run its subagents before Farol kills their process groups. */
-const SUBAGENT_DEADLINE_MS = 2 * 60 * 60 * 1000
+const SUBAGENT_DEADLINE_MS = SUBAGENT_DEADLINE_HOURS * 60 * 60 * 1000
 /** Cap pipeline activity retained for prompt context. */
 const MAX_PIPELINE_RUNS = 40
 
@@ -432,12 +466,13 @@ function failureContext(pipeline: Pipeline, result: PipelineRunResult): string {
 
 function repairPromptOpening(
   attempt: number,
+  maxAttempts: number,
   failures: { pipeline: Pipeline; result: PipelineRunResult }[],
   guidance: string
 ): string {
   return [
-    `Farol validation attempt ${attempt} failed. Fix the code, then finish so Farol can validate again.`,
-    `Do not re-run the failing shell commands yourself. Follow the failure report's Verify section: select the same pipelines again via ${PIPELINES_MARKER} so Farol re-runs them.`,
+    `Farol validation attempt ${attempt} of ${maxAttempts} failed. Fix the code, then finish so Farol can validate again. ${maxAttempts - attempt} attempt${maxAttempts - attempt === 1 ? '' : 's'} left; if validation still fails after that, Farol stops and hands the chat back to the developer.`,
+    `Follow the failure report's Verify section: select the same pipelines again via ${PIPELINES_MARKER} so Farol re-runs them.`,
     ...failures.flatMap(({ pipeline, result }) => [
       result.reportPath ? `Read the full failure report at ${result.reportPath}.` : '',
       failureContext(pipeline, result)
@@ -829,7 +864,9 @@ export class AgentController {
     /** Each agent run reports here, so the memory it and its children use is counted. */
     private procs?: ProcRegistry,
     /** Without it, `FAROL_GIT` lines are not offered or acted on. */
-    private gitActions?: GitActions
+    private gitActions?: GitActions,
+    /** Without it, the board is not offered and `FAROL_BOARD` lines are ignored. */
+    private boardStore?: BoardStore
   ) {}
 
   /** A new message in a chat that already has a task: it follows up unless the chat is busy. */
@@ -890,6 +927,8 @@ export class AgentController {
       guidance: [],
       pipelineRuns: [],
       todos: [],
+      board: emptyBoard(),
+      boardSeq: 0,
       customInstructions: '',
       context: newAgentContext(clean),
       resumeAbandoned: false,
@@ -1517,7 +1556,8 @@ export class AgentController {
       `Do not run tests, builds, installs or other commands to check your work: Farol validates after you finish. Report any command that must run to the calling agent.`,
       `You cannot ask the user anything. If something is unclear, make the most reasonable choice and say so, or stop and report what you need.`,
       `Do not run Farol pipelines and do not print Farol control lines (lines starting with FAROL_). The agent that called you decides on validation.`,
-      `Finish with a short summary: what you did, what you found, and anything left open.`,
+      `Finish with a short summary: what you did, what you found, and anything left open. If the task or this environment looks broken (a file the task names is missing, a tool fails without an error, access is refused), say so under Problems, with no secrets or file contents.`,
+      `Farol stops a subagent that runs longer than ${SUBAGENT_DEADLINE_HOURS} hours.`,
       handoff ? `\nWhere the chat stands (the calling agent's handoff note):\n${handoff}` : '',
       context ? `\nContext from the calling agent:\n${context}` : '',
       `\nTask:\n${work}`
@@ -1879,6 +1919,7 @@ export class AgentController {
         scan.output = (scan.output + chunk).slice(-SCAN_WINDOW)
         appendControlLines(scan, chunk)
         this.noteTodoLine(task, scan)
+        this.noteBoardLines(task, scan)
         check()
       },
       turn: (text) => {
@@ -1887,6 +1928,7 @@ export class AgentController {
         scan.output = (`${scan.output}\n${text}`).slice(-SCAN_WINDOW)
         appendControlLines(scan, `${text}\n`)
         this.noteTodoLine(task, scan)
+        this.noteBoardLines(task, scan)
         check()
       },
       tool: (event) => {
@@ -1932,6 +1974,76 @@ export class AgentController {
   private async loadTodos(task: Task): Promise<void> {
     if (!this.todoStore) return
     task.todos = await this.todoStore.load(task.request.checkout).catch(() => task.todos)
+  }
+
+  private async loadBoard(task: Task): Promise<void> {
+    if (!this.boardStore) return
+    task.board = await this.boardStore
+      .load(task.request.checkout)
+      .then(({ board }) => board)
+      .catch(() => task.board)
+  }
+
+  /**
+   * Apply each new board line the moment it is complete, in order, so the board follows the run. A
+   * line still queued when the chat is stopped or cleared is dropped; the one already saving finishes.
+   */
+  private noteBoardLines(task: Task, scan: CycleScan): void {
+    if (!this.boardStore) return
+    const lines = allControlLines(scan.control.slice(scan.boardSeen), BOARD_MARKER)
+    scan.boardSeen = scan.control.length
+    if (task.disposeWhenIdle) return
+    for (const line of lines) scan.boardSaves = scan.boardSaves.then(() => this.saveBoardLine(task, scan, line))
+  }
+
+  private async saveBoardLine(task: Task, scan: CycleScan, line: string): Promise<void> {
+    if (task.cancelled || task.disposeWhenIdle || !this.boardStore) return
+    const parsed = parseBoardOps(line)
+    if ('error' in parsed) {
+      scan.boardErrors.push(parsed.error)
+      return
+    }
+    const chat = { chatId: task.request.id, title: turnPreview(task.context.task) }
+    const branch = task.turnBranch
+    try {
+      const result = await this.boardStore.apply(task.request.checkout, parsed.ops, {
+        kind: 'agent',
+        chat,
+        ...(branch ? { branch } : {})
+      })
+      if (!result.ok) {
+        scan.boardErrors.push(result.error)
+        return
+      }
+      task.board = result.board
+      scan.boardChanges.push(...result.changes)
+    } catch (error) {
+      scan.boardErrors.push(error instanceof Error ? error.message : 'Could not save the board')
+    }
+  }
+
+  /** Read the last lines and wait for the run's board changes, so none is still writing when the turn settles. */
+  private async drainBoard(task: Task, scan: CycleScan): Promise<void> {
+    flushControlLines(scan)
+    this.noteBoardLines(task, scan)
+    await scan.boardSaves
+  }
+
+  /** One card for the run's board lines: what changed, or why a line was refused. */
+  private endBoard(task: Task, scan: CycleScan): void {
+    if (task.disposeWhenIdle) return
+    const refused = scan.boardErrors.length ? `Board not changed: ${scan.boardErrors.join(' ')}` : undefined
+    task.boardRefusal = refused
+    if (!scan.boardChanges.length && !refused) return
+    const summary = scan.boardChanges.length ? boardSummary(scan.boardChanges) : ''
+    this.emit({
+      kind: 'tool',
+      taskId: task.request.id,
+      toolId: `${task.request.id}:board:${++task.boardSeq}`,
+      name: 'board',
+      detail: [summary, refused].filter(Boolean).join(' · '),
+      state: refused ? 'error' : 'done'
+    })
   }
 
   private async loadGitEnabled(task: Task): Promise<void> {
@@ -2070,6 +2182,9 @@ export class AgentController {
       reading.window ?? (cli === 'claude' ? claudeCatalogWindow(model) : undefined) ?? knownContextWindow(cli, model)
     const usage: ContextUsage = { tokens: reading.tokens, ...(window ? { window } : {}) }
     if (task.usage?.tokens === usage.tokens && task.usage.window === usage.window) return
+    // A smaller reading than the last means the CLI compacted its session, which can summarize away the
+    // standing rules an earlier turn sent: send them in full on the next turn.
+    if (task.usage && usage.tokens < task.usage.tokens) task.rulesSent = undefined
     task.usage = usage
     this.emit({ kind: 'usage', taskId: task.request.id, usage })
   }
@@ -2335,7 +2450,7 @@ export class AgentController {
     if (outcome.failures.some(({ pipeline }) => pipeline.mandatory === true)) task.mandatoryOutstanding = true
     return {
       kind: 'retry',
-      opening: continued(repairPromptOpening(attempt, outcome.failures, ''))
+      opening: continued(repairPromptOpening(attempt, maxAttemptsFor(task.request), outcome.failures, ''))
     }
   }
 
@@ -2382,6 +2497,13 @@ export class AgentController {
     attempt: number
   ): Promise<ToolPolicy> {
     const mode = task.request.mode === 'plan' ? 'plan' : 'build'
+    // Build keeps every managed tool (files and web; never a shell). A focus picked before the turn
+    // could take away the edits the task turned out to need.
+    if (mode === 'build') {
+      task.toolSelection = { kind: 'fallback-full', reason: 'build' }
+      task.toolSelectionAttempt = attempt
+      return toolPolicyFor(task.toolSelection)
+    }
     if (task.toolSelection && task.toolSelectionAttempt === attempt) {
       return toolPolicyFor(task.toolSelection)
     }
@@ -2556,6 +2678,7 @@ export class AgentController {
       return { kind: 'done' }
     }
     this.endTodos(task, scan)
+    this.endBoard(task, scan)
     this.applyHandoff(task, scan.control)
     const asked = this.questionsAfterRun(task, attempt, scan)
     if (asked) return asked
@@ -2619,6 +2742,10 @@ export class AgentController {
       toolNames: [],
       controlSeen: 0,
       todoSaves: Promise.resolve(),
+      boardSeen: 0,
+      boardSaves: Promise.resolve(),
+      boardChanges: [],
+      boardErrors: [],
       workCalls: 0
     }
     const policy = await this.resolveToolPolicy(task, opening.text, attempt)
@@ -2645,6 +2772,7 @@ export class AgentController {
         })
     this.observeTools(task, policy, scan.toolNames, attempt)
     await this.drainTodos(task, scan)
+    await this.drainBoard(task, scan)
     if (task.askEpoch !== epoch) return { kind: 'done' }
     await this.noteTreeChange(task, scan, before)
     return await this.cycleAfterRun(task, attempt, scan, code, opening)
@@ -2766,7 +2894,7 @@ export class AgentController {
   }
 
   private async runAttempts(task: Task, first: Opening): Promise<void> {
-    const maxAttempts = Math.max(1, Math.min(20, task.request.maxAttempts ?? DEFAULT_MAX_ATTEMPTS))
+    const maxAttempts = maxAttemptsFor(task.request)
     let opening = first
     let attempt = 0
     let gitReads = 0
@@ -2778,12 +2906,13 @@ export class AgentController {
     try {
       for (attempt = 1; attempt <= maxAttempts && !task.cancelled; attempt++) {
         await this.loadTodos(task)
+        await this.loadBoard(task)
         await this.loadCustomInstructions(task)
         await this.loadGitEnabled(task)
         const result = await this.runCycleAttempt(task, opening, attempt)
         if (result.kind === 'done') return
         opening = result.opening
-        if (result.gitRead && ++gitReads > 32) {
+        if (result.gitRead && ++gitReads > MAX_GIT_READS) {
           this.finishOrContinue(task, attempt, 'needs-attention', 'Git read limit reached for this turn')
           return
         }
@@ -2822,34 +2951,43 @@ export class AgentController {
     const mandatoryNote = mandatoryIds.length
       ? `Mandatory pipelines (run only when files change, and after a failed mandatory run until they pass): ${mandatoryIds.join(', ')}. ${PIPELINES_MARKER} [] is only valid when you made no file changes and no mandatory pipeline is still waiting to pass.`
       : ''
-    return [
-      this.lead(task, opening, resuming),
+    const rules = [
       task.customInstructions ? `\n${task.customInstructions}` : '',
-      '',
       `Work only in ${task.request.cwd}.`,
-      this.pipelineHistory(task),
       `When you need a decision from the user, ask with ${QUESTIONS_MARKER} followed by a JSON array of questions on one line, and do not include ${PIPELINES_MARKER} on that turn. Each question: { "question": "complete question", "header": "short label", "options": [{ "label": "1-5 words", "description": "what this choice means" }], "multiple": false }. \`multiple: true\` allows more than one option. A custom free-text option is always offered — do not add "Other". Farol shows the questions in Chat and sends the answers back to you.`,
       plan
         ? `Plan mode is read-only. You may inspect the project, ask clarifying questions, and propose a plan, but must not change project files or modify external systems. A finished plan ends with exactly one final line: ${FINISHED_PLAN}. If you need a decision, end with ${QUESTIONS_MARKER}. For an ordinary non-final response, end with ${PIPELINES_MARKER} []. Do not emit ${FINISHED_PLAN} until the plan is complete and ready for the developer to execute. Farol will never run pipelines from a Plan response.`
         : `When the requested file change is complete, select every relevant validation pipeline from the catalog below. If you made no file changes, select none (\`[]\`). Farol will run your selections and return any failures for you to repair.`,
       plan ? '' : mandatoryNote,
       this.gitContext(task),
-      this.todoContext(task),
       `Handoff note: another agent may take the next turn of this chat without seeing this conversation. When the work's state changed this turn, put one line ${HANDOFF_MARKER} "<JSON string>" just before your final marker: what is done, decisions made, dead ends, and the next step, in at most ${MAX_HANDOFF_CHARS} characters. It replaces the previous note; omit it when nothing changed.`,
-      plan
-        ? `Do not run validation pipelines in Plan mode.`
-        : `Never run the catalog's shell commands yourself (lint, typecheck, tests, build, git push, or any other step cmd listed below). Always select pipelines via ${PIPELINES_MARKER} and let Farol execute them — including after a repair turn.`,
-      `Never call the Farol MCP pipeline tools (list_pipelines, run_pipeline) in this managed Chat session; select pipelines with ${PIPELINES_MARKER} and the harness runs them. Other MCP tools available to you may be used.`,
+      plan ? `Do not run validation pipelines in Plan mode.` : '',
       this.managed
-        ? `Subagents: hand work to subagents with the farol-chat tools. They run on Claude, or on Codex, Cursor, OpenCode, OMP, Antigravity or OpenRouter when a task names that provider. Use delegate for one task. When the user asks for several agents, call delegate_many one time, with one different and complete task for each (at most ${MAX_PARALLEL_SUBAGENTS}, each with the provider the user asked for); they run at the same time, and in Build mode each works in a private copy of the project that Farol merges when all have finished. A subagent on a provider other than Claude cannot run commands freely, so do not ask it to. Never call delegate again for a task that has finished.`
+        ? `Subagents: hand work to subagents with the farol-chat tools. They run on Claude, or on Codex, Cursor, OpenCode, OMP, Antigravity or OpenRouter when a task names that provider. A subagent pays off for large parts of the work that are independent of each other and can run at the same time, or when the user asks for subagents or names a provider. Do work you can finish in a handful of reads and edits yourself, and do not delegate review or checking of your own work: Farol's pipelines check it. Use delegate for one task, and delegate_many for two or three at once (at most ${MAX_PARALLEL_SUBAGENTS}), each a different and complete task with the provider the user asked for, if any; in Build mode each subagent of a delegate_many call works in a private copy of the project that Farol merges when all have finished. Farol stops subagents that run longer than ${SUBAGENT_DEADLINE_HOURS} hours. A subagent on a provider other than Claude cannot run commands freely, so do not ask it to. Never call delegate again for a task that has finished.`
         : '',
       `When you propose or complete a change, include a Mermaid diagram in a \`\`\`mermaid fenced block so Chat can render it. Prefer flowchart TD or sequenceDiagram with 4–12 well-defined steps — detailed but not crowded. In Plan mode, diagram the intended approach. After changing files in Build mode, diagram what changed and why. Keep node labels short; put extra detail in the surrounding prose. Skip a diagram for questions-only or status-only replies.`,
       plan
         ? `End every response with exactly one final line: ${QUESTIONS_MARKER} [...] when you need a decision, ${FINISHED_PLAN} when the plan is complete, or ${PIPELINES_MARKER} [] for an ordinary response.`
         : `End every response with exactly one final line: either ${QUESTIONS_MARKER} [...] when you need a user decision, or ${PIPELINES_MARKER} ["pipeline-id"] when the file-change work for this turn is done — ${PIPELINES_MARKER} [] if no validation is needed. Use a JSON array and only catalog ids for pipelines.`,
-      '',
       plan ? '' : `Available Farol pipelines:\n${pipelineCatalog(task.request.pipelines)}`,
-      `If a block or error prevents you from completing the task, stop immediately and end your response with “${BLOCK_MARKER} <reason>”. Do not keep trying.`
+      `If Farol refuses something the task cannot do without (Git actions are off, a tool or path is disabled, a subagent's provider cannot start), or the task needs access only the developer can give, stop and end your response with “${BLOCK_MARKER} <reason>”, and do not look for a way around the refusal. An ordinary error you can fix (a failed edit, a type error, a missing file you can create) is not a block: fix it and carry on. If part of the task genuinely cannot be done, finish the rest and say plainly what is missing and why.`
+    ]
+      .filter(Boolean)
+      .join('\n')
+    // A resumed CLI session already holds the rules an earlier turn of it was sent. Send them again only
+    // when they changed (mode, Git actions, catalog, custom instructions) or the session is new.
+    const sendRules = !resuming || task.rulesSent !== rules
+    task.rulesSent = rules
+    return [
+      this.lead(task, opening, resuming),
+      !sendRules
+        ? `Farol's standing rules for this chat are unchanged since your last request in this session.`
+        : resuming
+          ? `Farol's standing rules for this chat follow. They replace any earlier copy in this session.\n${rules}`
+          : rules,
+      this.pipelineHistory(task),
+      this.todoContext(task),
+      this.boardContext(task)
     ]
       .filter(Boolean)
       .join('\n')
@@ -2859,7 +2997,7 @@ export class AgentController {
   private gitContext(task: Task): string {
     const rule = `Git: use only Farol Git actions. Never run git or gh, directly or through a shell, script, code, external tool, or another agent. Do not edit Git metadata. Shell and code execution are disabled.`
     if (!task.gitEnabled) return `${rule} Git actions are off. Report this limit; do not use another route.`
-    const reads = `For each Git read, put one line ${GIT_MARKER} followed by one JSON object before the final marker. Use {"action":"status"}, {"action":"diff"}, {"action":"log"}, or {"action":"show","ref":"HEAD"}. Diff compares tracked files with HEAD; log lists up to 50 commits; show takes HEAD, HEAD~<number>, or a commit hash. Farol returns the result for you to read and continue.`
+    const reads = `For each Git read, put one line ${GIT_MARKER} followed by one JSON object before the final marker. Use {"action":"status"}, {"action":"diff"}, {"action":"log"}, or {"action":"show","ref":"HEAD"}. Diff compares tracked files with HEAD; log lists up to 50 commits; show takes HEAD, HEAD~<number>, or a commit hash. Farol answers every read of one reply together and returns the results for you to read and continue; it stops the message after ${MAX_GIT_READS} replies that ask for reads.`
     if (task.request.mode === 'plan') return `${rule} ${reads} Plan permits only Git read actions.`
     return [
       rule,
@@ -2867,7 +3005,6 @@ export class AgentController {
       `When this turn changed files, put one line ${GIT_MARKER} {"action":"commit","message":"<the full commit message>"} just before your final marker. Once validation passes, Farol commits exactly the files this turn changed.`,
       `Only when the developer asked for it, add ${GIT_MARKER} {"action":"push"} and then ${GIT_MARKER} {"action":"create_pr","base":"<branch>","title":"<title>","body":"<description>"} (base, title and body are optional) after the commit line. Farol performs them in order and stops at the first that fails.`,
       `A pipeline bound to a Git action runs first and can block it; its output comes back to you to fix.`,
-      `Never call the Farol MCP Git tools in this managed Chat session; use ${GIT_MARKER}.`
     ].join(' ')
   }
 
@@ -2875,10 +3012,24 @@ export class AgentController {
     const viewer = { chatId: task.request.id, now: Date.now(), since: task.requestStart }
     return [
       `Todo list (shared by every chat in this checkout). One line ${TODOS_MARKER} [{"content":"...","status":"pending|in_progress|completed|cancelled","priority":"high|medium|low"}] replaces the whole list; ${TODOS_MARKER} [] clears it.`,
-      `Check the list twice. First, at the start of your reply and before other work, send the line: remove finished items marked "earlier request", add the steps of this request, and keep open items of other chats as they are. Last, just before your final marker, send the line again with the true status of every item.`,
+      `The developer watches this list while you work, so send the line before other work: remove finished items marked "earlier request", add the steps of this request, and keep open items of other chats as they are. Just before your final marker, send it again with the true status of every item.`,
       `Keep one of your items in_progress while you work. When you stop, none of your items stays in_progress: completed, or pending if work remains. Add no items for validation that Farol runs. Each item below may end with a ⟨note⟩ that says where it came from; it is not part of content, so do not copy it. A one-step request on an empty list needs neither line.`,
       formatTodos(task.todos, viewer)
     ].join('\n')
+  }
+
+  private boardContext(task: Task): string {
+    if (!this.boardStore) return ''
+    const columns = BOARD_COLUMNS.join('|')
+    return [
+      `Board (one per repository, shared by every chat and checkout of it; the developer edits it too). Tickets hold work that outlives this request; the todo list holds the steps of this request.`,
+      `To change the board, put one line ${BOARD_MARKER} followed by a JSON array of changes before your final marker. Farol applies them in order, all or none: {"op":"add","title":"...","description":"...","column":"${columns}","priority":"high|medium|low"}, {"op":"update","id":"T-3","title":"...","description":"...","priority":"..."}, {"op":"move","id":"T-3","column":"done"}, {"op":"remove","id":"T-3"}. A new ticket goes to todo unless you name a column. Use only ids listed below, or ids your own earlier changes in the same line created (they are numbered from the board's next number, T-${task.board.next}).`,
+      `Add tickets when the developer asks you to plan work onto the board or to record follow-up work. When you start on a ticket, or the developer asks you to work on one, move it to in_progress with a board line before other work, so the developer and other chats can see it is taken; when its work is finished and validation passed, move it to done. Leave other chats' tickets alone, and remove a ticket only when the developer asks. A ticket may end with a ⟨note⟩ that says where it came from; it is not part of the title. Skip the line when nothing on the board changes.`,
+      task.boardRefusal ? `Your last ${BOARD_MARKER} line was refused, so nothing changed: ${task.boardRefusal.replace(/^Board not changed: /, '')}` : '',
+      formatBoard(task.board, { chatId: task.request.id, now: Date.now() })
+    ]
+      .filter(Boolean)
+      .join('\n')
   }
 
   private pipelineHistory(task: Task): string {

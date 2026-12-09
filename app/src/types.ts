@@ -197,7 +197,7 @@ export type RunsByBranch = Record<string, Record<string, RunState>>
  * The toolbar's layout presets. `chat-browser` is chat beside the browser and `split` is
  * chat beside terminal — not a split within a terminal tab.
  */
-export type View = 'chat' | 'code' | 'terminal' | 'browser' | 'chat-browser' | 'split'
+export type View = 'chat' | 'code' | 'terminal' | 'browser' | 'board' | 'chat-browser' | 'split'
 
 /** One line in the pipelines rail's live log block. */
 export interface DetailLog {

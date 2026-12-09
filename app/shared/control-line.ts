@@ -11,6 +11,7 @@ export const PLAN_MARKER = 'FAROL_PLAN:'
 export const TODOS_MARKER = 'FAROL_TODOS:'
 export const HANDOFF_MARKER = 'FAROL_HANDOFF:'
 export const GIT_MARKER = 'FAROL_GIT:'
+export const BOARD_MARKER = 'FAROL_BOARD:'
 export const FINISHED_PLAN = `${PLAN_MARKER} finished`
 
 export const CONTROL_MARKERS = [
@@ -20,7 +21,8 @@ export const CONTROL_MARKERS = [
   PLAN_MARKER,
   TODOS_MARKER,
   HANDOFF_MARKER,
-  GIT_MARKER
+  GIT_MARKER,
+  BOARD_MARKER
 ] as const
 
 type ControlMarker = (typeof CONTROL_MARKERS)[number]
