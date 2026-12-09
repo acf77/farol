@@ -948,6 +948,18 @@ function registerSessionIpc(): void {
     if (!checkouts.includes(key)) throw new Error('Not an open checkout')
     await todos.save(key, mergeTodos(previous, next, undefined, Date.now()), previous)
   })
+  ipcMain.handle('pipelines:load', async (_e, projectPath: string) => {
+    void pipelineFiles.watch(projectPath)
+    const pipelines = await loadPipelines(projectPath)
+    void syncProjectGitHooks(projectPath, projectPath, pipelines)
+    return pipelines
+  })
+  ipcMain.handle('pipelines:save', (_e, projectPath: string, pipelines: Pipeline[]) =>
+    savePipelines(projectPath, pipelines)
+  )
+}
+
+function registerBoardIpc(): void {
   ipcMain.handle('board:load', async (_e, projectPath: unknown) => {
     if (typeof projectPath !== 'string' || !projectPath.trim()) throw new Error('Invalid project path')
     return boards.load(await checkoutOf(projectPath))
@@ -986,15 +998,6 @@ function registerSessionIpc(): void {
     if (typeof ticketId !== 'string' || !/^T-\d{1,6}$/.test(ticketId)) throw new Error('Invalid ticket id')
     return issues.refresh(checkout, ticketId)
   })
-  ipcMain.handle('pipelines:load', async (_e, projectPath: string) => {
-    void pipelineFiles.watch(projectPath)
-    const pipelines = await loadPipelines(projectPath)
-    void syncProjectGitHooks(projectPath, projectPath, pipelines)
-    return pipelines
-  })
-  ipcMain.handle('pipelines:save', (_e, projectPath: string, pipelines: Pipeline[]) =>
-    savePipelines(projectPath, pipelines)
-  )
 }
 
 function registerShellIpc(): void {
@@ -1334,6 +1337,7 @@ function registerKeyIpc(): void {
 function registerIpc(): void {
   registerProjectIpc()
   registerSessionIpc()
+  registerBoardIpc()
   registerShellIpc()
   registerGitIpc()
   registerWorktreeIpc()
