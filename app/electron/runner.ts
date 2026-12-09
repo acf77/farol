@@ -20,15 +20,13 @@ import { parseVerdict, verdictPromptSuffix, type StepVerdict } from '../shared/v
 import {
   ancestors,
   ancestorVars,
-  descendants,
   expandWithin,
-  nodeGate,
   quoteShellArg,
-  readyIds,
   topoSort,
   validateRemoteGit,
   validateRunnable
 } from '../shared/graph'
+import { VerifiedRun } from '../shared/verified/pipeline-core'
 import { isSecretPath } from '../shared/git-status'
 import { gitArgs, gitArtifactPath, gitDeltaPath, gitNamesArgs, isDiffOp, type GitRange } from '../shared/git-step'
 import { listGitFiles, runGitToArtifact } from './git-artifact'
@@ -211,9 +209,8 @@ interface RunGraph {
   deltas: Record<string, string>
   /** The working copy as a tree, taken once when the first diff step needs it. */
   tree?: Promise<string | undefined>
-  done: Set<string>
-  skipped: Set<string>
-  started: Set<string>
+  /** Which steps wait, run, passed, failed or were skipped: the proved model in shared/verified. */
+  run: VerifiedRun
   stepResults: Map<string, PipelineStepResult>
   failedAt?: number
   failedNodeId?: string
@@ -451,9 +448,8 @@ export class PipelineRunner {
       outputs: {},
       artifacts: {},
       deltas: {},
-      done: new Set(),
-      skipped: new Set(),
-      started: new Set(),
+      // An invalid pipeline (a cycle, duplicate ids) runs no step, and VerifiedRun refuses it.
+      run: VerifiedRun.create(invalid ? [] : nodes),
       stepResults: new Map(),
       failedCode: 1
     }
@@ -679,11 +675,11 @@ export class PipelineRunner {
     return true
   }
 
-  private skipCone(state: Active, graph: RunGraph, fromId: string): void {
+  /** Steps a gated failure has skipped (its downstream cone) but not yet reported. */
+  private reportConeSkips(state: Active, graph: RunGraph): void {
     const { runId, branch, origin } = state
-    for (const id of descendants(graph.nodes, fromId)) {
-      if (graph.done.has(id) || graph.skipped.has(id) || graph.started.has(id)) continue
-      graph.skipped.add(id)
+    for (const { id } of graph.nodes) {
+      if (graph.run.status(id) !== 'skipped' || graph.stepResults.has(id)) continue
       graph.stepResults.set(id, { nodeId: id, ok: false, code: 0, skipped: true, output: '' })
       this.emit({
         kind: 'step-end',
@@ -746,19 +742,16 @@ export class PipelineRunner {
       durationMs,
       cancelled: state.cancelled || undefined
     })
-    if (state.cancelled) {
-      graph.skipped.add(node.id)
-      return
+    // After a cancel the step ends skipped, whatever it returned.
+    if (state.cancelled) graph.run.cancel()
+    graph.run.finish(node.id, ok)
+    if (state.cancelled || ok) return
+    if (graph.failedNodeId === undefined) {
+      graph.failedAt = index
+      graph.failedNodeId = node.id
+      graph.failedCode = code
     }
-    graph.done.add(node.id)
-    if (!ok) {
-      if (graph.failedNodeId === undefined) {
-        graph.failedAt = index
-        graph.failedNodeId = node.id
-        graph.failedCode = code
-      }
-      if (nodeGate(node)) this.skipCone(state, graph, node.id)
-    }
+    this.reportConeSkips(state, graph)
   }
 
   private pumpReady(
@@ -768,20 +761,21 @@ export class PipelineRunner {
     inflight: Map<string, Promise<void>>
   ): void {
     if (state.cancelled) return
-    for (const id of readyIds(graph.nodes, graph.done, graph.skipped, graph.started)) {
+    for (const id of graph.run.ready()) {
       const node = graph.byId.get(id)
       if (!node) continue
-      graph.started.add(id)
+      graph.run.start(id)
       const p = this.runGraphNode(cwd, state, graph, node).finally(() => inflight.delete(id))
       inflight.set(id, p)
     }
   }
 
+  /** Cancel skips every step that has not started; report each one not reported yet. */
   private markUnstartedCancelled(state: Active, graph: RunGraph): void {
     const { runId, branch, origin } = state
+    graph.run.cancel()
     for (const n of graph.nodes) {
-      if (graph.done.has(n.id) || graph.skipped.has(n.id) || graph.started.has(n.id)) continue
-      graph.skipped.add(n.id)
+      if (graph.run.status(n.id) !== 'skipped' || graph.stepResults.has(n.id)) continue
       graph.stepResults.set(n.id, {
         nodeId: n.id,
         ok: false,
@@ -809,6 +803,7 @@ export class PipelineRunner {
     const { runId, branch, origin } = state
     state.session?.kill()
     state.session = null
+    if (state.cancelled) graph.run.cancel()
     const reportPath =
       graph.failedNodeId !== undefined && !state.cancelled
         ? writeFailureReport(
@@ -827,7 +822,8 @@ export class PipelineRunner {
       pipelineId: graph.pipelineId,
       branch,
       origin,
-      ok: graph.failedAt === undefined && !state.cancelled,
+      // Proved: once the run is settled, green means every step ran and passed.
+      ok: graph.run.green,
       failedAt: graph.failedAt,
       failedNodeId: graph.failedNodeId,
       cancelled: state.cancelled || undefined,
@@ -849,8 +845,8 @@ export class PipelineRunner {
   /** Git steps wait on nothing but other git steps, so a remote run does them before the sandbox opens. */
   private async runGitFirst(cwd: string, state: Active, graph: RunGraph): Promise<void> {
     for (const node of graph.nodes) {
-      if (node.type !== 'git' || state.cancelled || graph.skipped.has(node.id)) continue
-      graph.started.add(node.id)
+      if (node.type !== 'git' || state.cancelled || graph.run.status(node.id) !== 'waiting') continue
+      graph.run.start(node.id)
       await this.runGraphNode(cwd, state, graph, node)
     }
   }

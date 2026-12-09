@@ -92,6 +92,10 @@ describe('topoSort / readyIds', () => {
   it('returns null on a cycle', () => {
     expect(topoSort([n('a', ['b']), n('b', ['a'])])).toBeNull()
   })
+
+  it('does not take a repeated parent for a cycle', () => {
+    expect(topoSort([n('a', []), n('b', ['a', 'a'])])?.map((x) => x.id)).toEqual(['a', 'b'])
+  })
 })
 
 describe('ancestors / descendants', () => {
@@ -183,6 +187,25 @@ describe('sanitizePipeline', () => {
     expect(p?.nodes[2].after).toEqual(['a'])
     expect(p?.nodes[1].gate).toBe(false)
     expect(p?.nodes[0].gate).toBe(true)
+  })
+
+  it('keeps the edges of a graph that lists a parent twice', () => {
+    const p = sanitizePipeline({
+      id: 'x',
+      name: 'X',
+      nodes: [
+        { id: 'report', name: 'Report', type: 'shell', cmd: 'r', after: ['build', 'build'], x: 0, y: 0 },
+        { id: 'build', name: 'Build', type: 'shell', cmd: 'b', after: [], x: 0, y: 1 },
+        { id: 'lint', name: 'Lint', type: 'shell', cmd: 'l', after: [], x: 0, y: 2 }
+      ]
+    })
+    // Before the fix this read as a cycle and became the chain report -> build -> lint.
+    expect(p?.nodes.map((node) => [node.id, node.after])).toEqual([
+      ['report', ['build', 'build']],
+      ['build', []],
+      ['lint', []]
+    ])
+    expect(validateRunnable(p?.nodes ?? [])).toBeNull()
   })
 
   it('keeps an AI step model id', () => {

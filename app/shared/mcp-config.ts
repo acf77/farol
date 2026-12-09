@@ -90,6 +90,9 @@ export type ManagedTool = (typeof MANAGED_MCP_TOOLS)[number]
 /** Most subagents one `delegate_many` call runs at the same time. */
 export const MAX_PARALLEL_SUBAGENTS = 3
 
+/** The longest one delegate call may run its subagents before Farol stops them. */
+export const SUBAGENT_DEADLINE_HOURS = 2
+
 /**
  * The tools one run's server offers: `delegate` and `delegate_many` for the
  * chat's own agent (never a subagent's), and `approve` only where Claude asks

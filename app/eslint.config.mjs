@@ -9,7 +9,9 @@ export default tseslint.config(
       '**/out/**',
       'node_modules/**',
       '**/*.d.ts',
-      'scripts/**'
+      'scripts/**',
+      // Compiled from the Dafny models in shared/verified by scripts/build-verified.mjs.
+      '**/*.gen.js'
     ]
   },
   eslint.configs.recommended,

@@ -27,6 +27,7 @@ import type { GitAction } from '../shared/git-action'
 import {
   DELEGATE_ENV,
   MAX_PARALLEL_SUBAGENTS,
+  SUBAGENT_DEADLINE_HOURS,
   servedTools,
   servesPipelineTools,
   TASK_ENV,
@@ -231,7 +232,7 @@ function registerDelegate(server: McpServer, taskId: string, token: string, tool
   const where =
     'It runs on Claude unless the task names another provider. On Claude it may work in this checkout. On any other provider it works in a private copy of the project, and Farol applies its changes to the checkout when it ends. A subagent that is not on Claude or Codex is confined by Farol, which works only on macOS: elsewhere, such a task can only read (Plan mode). Subagents cannot write to the checkout, its Git data or another copy, so do not ask one to run Git or other commands.'
   const limits =
-    'It cannot ask the user questions, run Farol pipelines, or delegate further. You still select validation pipelines yourself afterwards.'
+    `It cannot ask the user questions, run Farol pipelines, or delegate further. Farol stops subagents that run longer than ${SUBAGENT_DEADLINE_HOURS} hours. You still select validation pipelines yourself afterwards.`
 
   if (tools.includes('delegate')) {
     server.registerTool(
