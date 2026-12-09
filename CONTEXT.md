@@ -139,8 +139,8 @@ The master, machine-scoped switch in Settings that decides whether Farol perform
 _Avoid_: per-project or per-action switches, off by default
 
 **Managed-chat contract**:
-The standing rules Farol gives a managed Chat agent — work only in the project, never run the catalog's commands, explain a proposed or completed change with a **Chat diagram**, end each Build turn with `FAROL_QUESTIONS` or `FAROL_PIPELINES`, and, when the turn changed files, commit them through `FAROL_GIT`.
-_Avoid_: relying on the agent to remember to commit, a per-turn reminder to commit
+The standing rules Farol gives a managed Chat agent — work only in the project, never run the catalog's commands, explain a proposed or completed change with a **Chat diagram**, end each Build turn with `FAROL_QUESTIONS` or `FAROL_PIPELINES`, and, when the turn changed files, commit them through `FAROL_GIT`. A new **CLI session** gets them in full; a resumed one gets them again only when they changed or the CLI compacted it.
+_Avoid_: relying on the agent to remember to commit, a per-turn reminder to commit, resending unchanged rules to a resumed session
 
 **Chat diagram**:
 A Mermaid flowchart or sequence diagram the agent puts in a ` ```mermaid ` fenced block. Chat renders it as SVG in the message. A finished plan includes one for the intended approach; a Build turn that changed files includes one for what changed and why. Four to twelve well-labeled steps, detailed but not crowded.
@@ -196,7 +196,7 @@ _Avoid_: a full replace, a Farol MCP board tool, a repair turn for a refused lin
 ### Custom prompts
 
 **Custom prompt**:
-A named piece of standing instructions the user writes in Settings. While switched on, it is added to every managed Chat turn inside one `<custom_instructions>` block. A **Global prompt** is saved in application data and applies in every project; a **Project prompt** is saved in the repo's `.farol/prompts.json` and can be committed.
+A named piece of standing instructions the user writes in Settings. While switched on, it goes to the agent with Farol's standing rules, inside one `<custom_instructions>` block. A **Global prompt** is saved in application data and applies in every project; a **Project prompt** is saved in the repo's `.farol/prompts.json` and can be committed.
 _Avoid_: system prompt, slash command, snippet, template, inserting the prompt into the user's message
 
 ### Remote pipelines
@@ -329,7 +329,7 @@ _Avoid_: a sign-in form in Settings, showing the service address, retrying a run
 ### Custom prompts
 
 - Every switched-on **Custom prompt** goes into one `<custom_instructions>` block, global first, each under `### name`. The block sits right after the task and before Farol's own instructions, so Farol's marker rules come last.
-- The block is re-read at the start of every agent attempt, so switching a prompt on or off applies from the next turn, mid-chat included. It is never stored in the chat history.
+- The block is re-read at the start of every agent attempt and travels with Farol's standing rules. A resumed **CLI session** gets them again only when they changed or the CLI compacted the session, marked as replacing the earlier copy, so switching a prompt on or off applies from the next turn, mid-chat included. It is never stored in the chat history.
 - Whether a **Project prompt** is on is saved per machine, never in `.farol/prompts.json`. A cloned repo's prompts start off.
 - Linked worktrees share the primary checkout's `.farol/prompts.json` and its on/off state, like pipelines.
 - A prompt cannot open or close the block: `custom_instructions` tags in names and bodies are escaped.
@@ -757,3 +757,4 @@ _Avoid_: a sign-in form in Settings, showing the service address, retrying a run
 - Absolute yes/no per optional family (`edit` / `shell` / `web`) does not compete — resolved: one Choice over foci; the host maps the focus to kept/omitted families and re-validates before native `--tools` or the prompt clause.
 - Plan mode could skip tools entirely — resolved: Plan uses read/search tools under a read-only focus; `inspect` may use web search/fetch for research; edit and mutating shell stay off; provider review gates stay the hard write block.
 - Prompt-policy violations could kill the run mid-tool — deferred: v1 logs omitted-family tool cards for diagnosis only.
+- A Build focus picked before the turn could take away the edit the task turned out to need — resolved: Build no longer asks Jev and keeps the full managed tool set (no shell, no Git); only Plan picks a focus.
