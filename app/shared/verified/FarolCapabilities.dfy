@@ -47,8 +47,8 @@
 // reduced to what it enforces: can write, has a shell, who confines them, asks before tools. Plan is
 // each CLI's own read-only setting (Claude: permission mode plan and no Bash or edit tools; Codex:
 // read-only sandbox and features.shell_tool=false; Cursor: --mode=plan; Antigravity: --mode plan
-// without --dangerously-skip-permissions; OpenCode: the plan agent with every tool but reading denied;
-// OMP and Pi: a reading-only --tools list). Build subagents on Codex (approval_policy=never), Cursor
+// without --dangerously-skip-permissions; OpenCode: the plan agent with every tool but reading files and
+// the web denied; OMP and Pi: a --tools list of reading tools, plus web_search on OMP). Build subagents on Codex (approval_policy=never), Cursor
 // (--force), OpenCode (--auto), OMP (--auto-approve), Pi (never asks) and Antigravity
 // (--dangerously-skip-permissions) approve every call, and Claude does too (dontAsk) unless Ask first
 // is on. That is a declared full-access mode held to the run's folder by a sandbox (Codex's or Claude's
@@ -69,7 +69,8 @@
 // off) and checks that they equal the table; that a Build launch's own confinement is the table's
 // (Codex's workspace-write with no extra writable roots, Claude's sandbox with no unsandboxed retry),
 // and every other harness needs Farol's (needsFarolSandbox); and that OMP's and Pi's tool lists and
-// Claude's --tools hold nothing beyond reading, editing and the shell (Claude adds web fetch and search).
+// Claude's --tools hold nothing beyond reading, editing and the shell, plus web search (Claude, OMP) and
+// web fetch (Claude). Which abilities beyond writes and the shell each launch has is FarolParity.dfy's.
 //
 // capabilities-properties.test.ts reads what each real launch allows (the CLI flags, tool lists and
 // permission rules subagentCommand and managedAiCommand build) and checks the shell half of Rules
@@ -233,10 +234,10 @@ module FarolCapabilities {
       case HCodex => Some(Native(m == Build, m == Build, OwnSandbox, ApprovesAll))
       // Plan: --mode=plan. Build: --sandbox disabled. Both: --force.
       case HCursor => Some(Native(m == Build, m == Build, Unconfined, ApprovesAll))
-      // Plan: --agent plan with every tool but reading denied, the shell too. Build: the build agent, no
-      // rule. Both: --auto.
+      // Plan: --agent plan with every tool but reading files and the web denied, the shell too. Build: the
+      // build agent, no rule. Both: --auto.
       case HOpenCode => Some(Native(m == Build, m == Build, Unconfined, ApprovesAll))
-      // Plan: --tools read,glob,grep,lsp. Build: adds edit,write,notebook,bash. Both: --auto-approve.
+      // Plan: --tools read,glob,grep,lsp,web_search. Build: adds edit,write,notebook,bash. Both: --auto-approve.
       case HOmp => Some(Native(m == Build, m == Build, Unconfined, ApprovesAll))
       // Plan: --tools read,grep,find,ls. Build: adds edit,write,bash. Pi never asks.
       case HPi => Some(Native(m == Build, m == Build, Unconfined, ApprovesAll))

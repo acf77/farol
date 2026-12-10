@@ -3073,6 +3073,7 @@ export class AgentController {
       : managedAiCommand(provider, prompt, model, options)
     const env = aiEnv(provider, openRouterAgent())
     applyOpencodeConfig(env, spec.opencodeConfig)
+    Object.assign(env, spec.env)
     // Claude's limit on one MCP call; a `delegate` waits as long as its subagent runs.
     if (mcp) env.MCP_TOOL_TIMEOUT = String(MANAGED_TOOL_TIMEOUT_SEC * 1000)
     return { spec, env }

@@ -18,7 +18,7 @@ type Json = Record<string, unknown>
 const isObject = (value: unknown): value is Json => !!value && typeof value === 'object' && !Array.isArray(value)
 
 /** Deny everything, then allow the tools that only read; the later key wins. */
-const READ_ONLY_RULES = { '*': 'deny', read: 'allow', grep: 'allow', glob: 'allow', list: 'allow' }
+const READ_ONLY_RULES = { '*': 'deny', read: 'allow', grep: 'allow', glob: 'allow', list: 'allow', webfetch: 'allow', websearch: 'allow' }
 
 /** `overlay` laid over `base`, objects merged key by key, everything else replaced. */
 function merge(base: Json, overlay: Json): Json {
@@ -35,8 +35,8 @@ function merge(base: Json, overlay: Json): Json {
  * they reach the developer; with `managedServer`, MCP calls allowed to
  * wait as long as a `delegate` runs (OpenCode otherwise gives up after about a
  * minute, verified on 1.19.4); and with `noShell`, the shell denied in every
- * mode, which is how a subagent runs without one; with `onlyReading`, every tool denied except file reads
- * and search, so a configured MCP server, plugin or custom tool cannot write (checked on 1.18.31: a `*`
+ * mode, which is how a subagent runs without one; with `onlyReading`, every tool denied except file reads,
+ * search and reading the web, so a configured MCP server, plugin or custom tool cannot write (checked on 1.18.31: a `*`
  * deny laid over the Plan agent's own allow-all wins, because the run's config comes last).
  */
 export function opencodeRunConfig(

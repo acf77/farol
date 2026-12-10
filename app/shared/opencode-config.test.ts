@@ -20,8 +20,8 @@ describe('opencode run config', () => {
     })
   })
 
-  it('denies every tool but reading for a Plan subagent, so no configured external tool can write', () => {
-    const rules = { '*': 'deny', read: 'allow', grep: 'allow', glob: 'allow', list: 'allow' }
+  it('denies every tool but reading files and the web for a Plan subagent, so no configured external tool can write', () => {
+    const rules = { '*': 'deny', read: 'allow', grep: 'allow', glob: 'allow', list: 'allow', webfetch: 'allow', websearch: 'allow' }
     const config = opencodeRunConfig('plan', false, false, true, true)
     expect(config).toEqual({
       agent: { plan: { permission: { bash: 'deny', ...rules } } },

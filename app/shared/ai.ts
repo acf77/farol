@@ -330,6 +330,8 @@ export interface AiCommand {
   stream?: 'ndjson'
   /** OpenCode settings for this run only, merged into `OPENCODE_CONFIG_CONTENT` (see `opencode-config.ts`). */
   opencodeConfig?: Record<string, unknown>
+  /** Environment this run adds to the CLI's (a subagent's web search on OpenCode, say). */
+  env?: Record<string, string>
 }
 
 /** `--flag <id>` to continue the CLI's own saved conversation, or empty for a new one. */
@@ -581,8 +583,13 @@ export function managedAiCommand(provider: AiProvider, prompt: string, model?: s
   return managedClaudeCommand(prompt, model, plan, tools.join(','), resumeId?.trim() || undefined, mcp, askApproval, effort)
 }
 
-/** OMP and Pi take a tool list, so a Build subagent gets files, search and the shell (under Farol's confinement), but no code or browser. */
-const OMP_SUBAGENT_TOOLS = `${OMP_READONLY_TOOLS},edit,write,notebook,bash`
+/**
+ * OMP and Pi take a tool list. A subagent gets what a Claude one does (FarolParity.dfy): files and search, web
+ * search (OMP's `read` also reads URLs) and, in Build, the shell under Farol's confinement; no code or browser.
+ * Pi has no web tools.
+ */
+const OMP_SUBAGENT_PLAN_TOOLS = `${OMP_READONLY_TOOLS},web_search`
+const OMP_SUBAGENT_TOOLS = `${OMP_SUBAGENT_PLAN_TOOLS},edit,write,notebook,bash`
 const PI_SUBAGENT_TOOLS = `${PI_READONLY_TOOLS},edit,write,bash`
 
 /**
@@ -600,6 +607,9 @@ const CODEX_SUBAGENT_WRITE_LIMITS = [
 /** Plan has no shell: Codex's `read-only` sandbox would still run commands, so its shell tool is turned off. */
 const CODEX_PLAN_LIMITS = ['features.shell_tool=false']
 
+/** Live web search in both modes, as a Claude subagent has; Codex's default answers from a cached index. */
+const CODEX_WEB_SEARCH = 'web_search=live'
+
 function subagentCodex(prompt: string, model: string | undefined, plan: boolean): AiCommand {
   return {
     bins: ['codex'],
@@ -613,7 +623,7 @@ function subagentCodex(prompt: string, model: string | undefined, plan: boolean)
         '--json',
         '-c',
         'approval_policy=never',
-        ...(plan ? CODEX_PLAN_LIMITS : CODEX_SUBAGENT_WRITE_LIMITS).flatMap((setting) => ['-c', setting]),
+        ...[CODEX_WEB_SEARCH, ...(plan ? CODEX_PLAN_LIMITS : CODEX_SUBAGENT_WRITE_LIMITS)].flatMap((setting) => ['-c', setting]),
         '--sandbox',
         plan ? 'read-only' : 'workspace-write',
         prompt
@@ -649,9 +659,11 @@ function subagentOpencode(prompt: string, model: string | undefined, plan: boole
     hint: 'Install OpenCode (https://opencode.ai) to run OpenCode subagents.',
     stream: 'ndjson',
     // `--auto` approves whatever is not explicitly denied. Build keeps the shell, under Farol's confinement; Plan
-    // (which runs in the live checkout, unconfined) denies the shell and every tool but reading, so no
-    // configured MCP tool can write.
-    opencodeConfig: opencodeRunConfig(plan ? 'plan' : 'build', false, false, plan, plan)
+    // (which runs in the live checkout, unconfined) denies the shell and every tool but reading files and the
+    // web, so no configured MCP tool can write.
+    opencodeConfig: opencodeRunConfig(plan ? 'plan' : 'build', false, false, plan, plan),
+    // OpenCode offers `websearch` only with this set, unless the model is one of OpenCode Zen's.
+    env: { OPENCODE_ENABLE_EXA: '1' }
   }
 }
 
@@ -659,7 +671,7 @@ function subagentOmp(prompt: string, model: string | undefined, plan: boolean): 
   return {
     bins: ['omp'],
     args: withModel(
-      ['--mode', 'json', '--auto-approve', '--tools', plan ? OMP_READONLY_TOOLS : OMP_SUBAGENT_TOOLS, prompt],
+      ['--mode', 'json', '--auto-approve', '--tools', plan ? OMP_SUBAGENT_PLAN_TOOLS : OMP_SUBAGENT_TOOLS, prompt],
       model
     ),
     hint: 'Install oh-my-pi (npm i -g @oh-my-pi/pi-coding-agent) to run OMP subagents.',

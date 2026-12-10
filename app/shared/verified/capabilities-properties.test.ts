@@ -4,55 +4,18 @@
  * "Managed Chat capabilities" in README.md).
  */
 import { describe, expect, it } from 'vitest'
-import {
-  AI_PROVIDERS,
-  OPENROUTER_AGENTS,
-  managedAiCommand,
-  managedToolRefusal,
-  needsFarolSandbox,
-  subagentCommand,
-  type AiCommand,
-  type OpenRouterAgent
-} from '../ai'
+import { AI_PROVIDERS, managedAiCommand, managedToolRefusal, needsFarolSandbox, subagentCommand, type AiCommand } from '../ai'
 import { delegateRefusal } from '../delegate-policy'
 import { gitActionRefusal, type GitAction } from '../git-action'
 import { GIT_MCP_TOOLS } from '../mcp-config'
+import { MODES, SUBAGENTS, codexSettings, flag, listed, opencodeRule, subagentName, tools } from './launch-reading'
 
-const harnesses = [
-  ...AI_PROVIDERS.filter((p) => p !== 'openrouter').map((provider) => ({ provider, via: undefined as OpenRouterAgent | undefined })),
-  ...OPENROUTER_AGENTS.map((via) => ({ provider: 'openrouter' as const, via }))
-]
-const modes = [
-  { mode: 'build' as const, plan: false },
-  { mode: 'plan' as const, plan: true }
-]
-const name = (h: (typeof harnesses)[number]): string => (h.via ? `${h.provider} on ${h.via}` : h.provider)
-
-const flag = (cmd: AiCommand, key: string): string => {
-  const at = cmd.args.indexOf(key)
-  return at < 0 ? '' : (cmd.args[at + 1] ?? '')
-}
-const listed = (cmd: AiCommand, tool: string): boolean => flag(cmd, '--tools').split(',').includes(tool)
-
-/** Whether a launch lets its run use a shell, read from the flags each CLI takes. */
-const SHELL: Record<string, (cmd: AiCommand) => boolean> = {
-  claude: (cmd) => listed(cmd, 'Bash'),
-  // Codex runs commands in every sandbox mode (read-only only stops them writing) unless its shell tool is off.
-  codex: (cmd) => !cmd.args.includes('features.shell_tool=false'),
-  agent: (cmd) => !cmd.args.includes('--mode=plan'),
-  opencode: (cmd) => {
-    const rules = (cmd.opencodeConfig?.permission ?? {}) as Record<string, unknown>
-    return (rules.bash ?? rules['*']) !== 'deny'
-  },
-  omp: (cmd) => listed(cmd, 'bash'),
-  pi: (cmd) => listed(cmd, 'bash'),
-  agy: (cmd) => cmd.args.includes('--dangerously-skip-permissions')
-}
+const harnesses = SUBAGENTS
+const modes = MODES
+const name = subagentName
 
 function granted(cmd: AiCommand): { shell: boolean; network: boolean } {
-  const read = SHELL[cmd.bins[0] ?? '']
-  if (!read) throw new Error(`No reader for ${cmd.bins.join('/')}`)
-  const shell = read(cmd)
+  const { shell } = readNative(cmd)
   const network = shell && flag(cmd, '--sandbox') !== 'read-only' && !cmd.args.includes('sandbox_workspace_write.network_access=false')
   return { shell, network }
 }
@@ -151,19 +114,10 @@ function launch(n: Native, canConfine: boolean): Native | undefined {
 const within = (n: Native, plan: boolean): boolean =>
   (!n.write || !plan) && (!n.shell || !plan) && (!(n.write || n.shell) || n.confine !== 'unconfined')
 
-const tools = (cmd: AiCommand): string[] => flag(cmd, '--tools').split(',').filter(Boolean)
 const CLAUDE_EDIT = ['Edit', 'Write', 'NotebookEdit']
 const CLAUDE_TOOLS = ['Read', 'Glob', 'Grep', 'AskUserQuestion', ...CLAUDE_EDIT, 'WebFetch', 'WebSearch', 'Bash']
-const OMP_TOOLS = ['read', 'glob', 'grep', 'lsp', 'edit', 'write', 'notebook', 'bash']
+const OMP_TOOLS = ['read', 'glob', 'grep', 'lsp', 'web_search', 'edit', 'write', 'notebook', 'bash']
 const PI_TOOLS = ['read', 'grep', 'find', 'ls', 'edit', 'write', 'bash']
-
-/** OpenCode's rule for a tool in a run's config: the plan agent's own rules first, then the run's, then `*`. */
-function opencodeRule(cmd: AiCommand, tool: string): unknown {
-  const config = (cmd.opencodeConfig ?? {}) as { permission?: Record<string, unknown>; agent?: Record<string, { permission?: Record<string, unknown> }> }
-  const agent = flag(cmd, '--agent') ? (config.agent?.[flag(cmd, '--agent')]?.permission ?? {}) : {}
-  const run = config.permission ?? {}
-  return agent[tool] ?? run[tool] ?? agent['*'] ?? run['*']
-}
 
 /** The native setting a launch passes, read only from the flags and config that enforce it. */
 const READ_NATIVE: Record<string, (cmd: AiCommand) => Native> = {
@@ -184,7 +138,7 @@ const READ_NATIVE: Record<string, (cmd: AiCommand) => Native> = {
   },
   codex: (cmd) => {
     const sandbox = flag(cmd, '--sandbox')
-    const settings = cmd.args.filter((_, i) => cmd.args[i - 1] === '-c')
+    const settings = codexSettings(cmd)
     const ownRoots = ['writable_roots=[]', 'exclude_slash_tmp=true', 'exclude_tmpdir_env_var=true']
       .every((setting) => settings.includes(`sandbox_workspace_write.${setting}`))
     return {

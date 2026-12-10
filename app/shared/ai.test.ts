@@ -384,6 +384,8 @@ describe('subagentCommand', () => {
       '-c',
       'approval_policy=never',
       '-c',
+      'web_search=live',
+      '-c',
       'sandbox_workspace_write.exclude_slash_tmp=true',
       '-c',
       'sandbox_workspace_write.exclude_tmpdir_env_var=true',
@@ -404,6 +406,8 @@ describe('subagentCommand', () => {
       '--json',
       '-c',
       'approval_policy=never',
+      '-c',
+      'web_search=live',
       '-c',
       'features.shell_tool=false',
       '--sandbox',
@@ -444,18 +448,18 @@ describe('subagentCommand', () => {
     expect(read.slice(-2)).toEqual(['-p', 'do it'])
   })
 
-  it('gives OMP and Pi files, search and a shell in Build, but no code or browser', () => {
+  it('gives OMP and Pi files, search and a shell in Build, OMP web search too, but no code or browser', () => {
     const omp = after(build('omp').args, '--tools').split(',')
-    expect(omp).toEqual(['read', 'glob', 'grep', 'lsp', 'edit', 'write', 'notebook', 'bash'])
+    expect(omp).toEqual(['read', 'glob', 'grep', 'lsp', 'web_search', 'edit', 'write', 'notebook', 'bash'])
     const ompPlan = after(plan('omp').args, '--tools')
-    expect(ompPlan).toBe('read,glob,grep,lsp')
+    expect(ompPlan).toBe('read,glob,grep,lsp,web_search')
     const pi = subagentCommand('openrouter', 'do it', 'anthropic/claude-sonnet-5', { via: 'pi' })
     expect(pi.bins).toEqual(['pi'])
     expect(after(pi.args, '--tools')).toBe('read,grep,find,ls,edit,write,bash')
     const piPlan = after(subagentCommand('openrouter', 'do it', undefined, { via: 'pi', mode: 'plan' }).args, '--tools')
     expect(piPlan).toBe('read,grep,find,ls')
     for (const tools of [omp, after(pi.args, '--tools').split(',')]) {
-      for (const tool of ['python', 'browser', 'web_search']) expect(tools).not.toContain(tool)
+      for (const tool of ['python', 'eval', 'browser']) expect(tools).not.toContain(tool)
     }
     for (const tools of [ompPlan, piPlan]) expect(tools.split(',')).not.toContain('bash')
   })

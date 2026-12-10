@@ -115,8 +115,17 @@ describe('how a subagent that writes is launched', () => {
     })
     const omp = launched(1)
     expect(omp.bin).toBe('/fake/omp')
-    expect(omp.args[omp.args.indexOf('--tools') + 1]).toBe('read,glob,grep,lsp')
+    expect(omp.args[omp.args.indexOf('--tools') + 1]).toBe('read,glob,grep,lsp,web_search')
     expect(omp.cwd).toBe(repo)
+  }, 30_000)
+
+  it('passes an OpenCode subagent the environment its launch asks for: web search on, its run config merged in', async () => {
+    await whileAgentRuns('plan', async (controller) => {
+      expect(await controller.delegate('wire', { tasks: [{ task: 'Look', provider: 'opencode' }] })).toMatchObject({ ok: true })
+    })
+    const [, , options] = spawn.mock.calls[1] as [string, string[], { env: Record<string, string> }]
+    expect(options.env.OPENCODE_ENABLE_EXA).toBe('1')
+    expect(JSON.parse(options.env.OPENCODE_CONFIG_CONTENT)).toMatchObject({ permission: { webfetch: 'allow', websearch: 'allow' } })
   }, 30_000)
 
   it('refuses a writer that Farol cannot confine here, before anything starts, and still allows Claude and Codex', async () => {
