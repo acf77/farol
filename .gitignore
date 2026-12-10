@@ -20,3 +20,6 @@ dist-alpha/
 
 # TypeScript build cache
 *.tsbuildinfo
+
+# Dafny --log-format csv output
+TestResults/

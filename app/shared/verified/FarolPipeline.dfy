@@ -185,9 +185,20 @@ module FarolPipeline {
     }
   }
 
+  // A parent of i that is not scheduled yet. Kept apart so the solver picks it
+  // without the caller's quantifiers in scope.
+  lemma UnscheduledParent(g: Graph, i: nat, order: seq<nat>) returns (q: nat)
+    requires i < |g| && !DepsScheduled(g, i, order)
+    ensures q in g[i].after && q !in order
+  {
+    q :| q in g[i].after && q !in order;
+  }
+
   // When Schedule finds no step whose parents are all scheduled, the steps left
-  // are a Deadlock. Proved here, away from Schedule's loop invariants.
-  lemma NothingReadyIsDeadlock(g: Graph, order: seq<nat>, remaining: set<nat>)
+  // are a Deadlock. Proved here, away from Schedule's loop invariants. Each step
+  // is spelled out, because Z3 versions differ in how fast they find the witness
+  // on their own (the Dafny release's Z3 timed out where a newer one did not).
+  lemma {:isolate_assertions} NothingReadyIsDeadlock(g: Graph, order: seq<nat>, remaining: set<nat>)
     requires WellFormed(g)
     requires remaining != {} && remaining <= AllNodes(g)
     requires forall i :: 0 <= i < |g| ==> (i in order <==> i !in remaining)
@@ -195,10 +206,12 @@ module FarolPipeline {
     ensures Deadlock(g, remaining)
   {
     forall i | i in remaining
-      ensures exists q :: q in g[i].after && q in remaining
+      ensures i < |g| && exists q :: q in g[i].after && q in remaining
     {
-      var q :| q in g[i].after && q !in order;
+      assert i < |g| && !DepsScheduled(g, i, order);
+      var q := UnscheduledParent(g, i, order);
       assert q < |g|;
+      assert q !in order;
       assert q in remaining;
     }
     reveal Deadlock();
