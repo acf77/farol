@@ -33,7 +33,8 @@ describe('sanitizeSettings', () => {
       memoryWarnGb: 2,
       memoryAlertGb: 4,
       autoCleanLeftovers: false,
-      gitActions: true
+      gitActions: true,
+      autoBabysit: true
     })
   })
 
@@ -60,7 +61,8 @@ describe('sanitizeSettings', () => {
       memoryWarnGb: 2,
       memoryAlertGb: 4,
       autoCleanLeftovers: false,
-      gitActions: true
+      gitActions: true,
+      autoBabysit: true
     })
   })
 
@@ -68,6 +70,12 @@ describe('sanitizeSettings', () => {
     expect(sanitizeSettings({}).gitActions).toBe(true)
     expect(sanitizeSettings({ gitActions: 'no' }).gitActions).toBe(true)
     expect(sanitizeSettings({ gitActions: false }).gitActions).toBe(false)
+  })
+
+  it('babysits pull requests on its own unless that was turned off', () => {
+    expect(sanitizeSettings({}).autoBabysit).toBe(true)
+    expect(sanitizeSettings({ autoBabysit: 'no' }).autoBabysit).toBe(true)
+    expect(sanitizeSettings({ autoBabysit: false }).autoBabysit).toBe(false)
   })
 
   it('keeps memory thresholds and the clean-up switch, and drops junk', () => {
@@ -114,6 +122,7 @@ describe('sanitizeSettings', () => {
       memoryAlertGb: 4,
       autoCleanLeftovers: false,
       gitActions: true,
+      autoBabysit: true,
       openrouter: {
         autoPinned: true,
         pinned: ['openai/gpt-4o'],

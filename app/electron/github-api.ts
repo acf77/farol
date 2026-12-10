@@ -7,6 +7,7 @@
 
 import type { GitHubIssue, IssueFilter, IssueRepo } from '../shared/board-issues'
 import { isSafeBranchName } from '../shared/git-status'
+import type { PrComment, PrConversation, PrReview, PrThread } from '../shared/pull-request'
 import { GitHubSignInRequired } from '../shared/remote'
 import type { MergeStrategy } from '../shared/types'
 import { execCli } from './exec-cli'
@@ -30,15 +31,22 @@ export interface CheckRollup {
   state?: string
   detailsUrl?: string
   targetUrl?: string
+  /** A check run's id: the job id when it is a GitHub Actions job. */
+  databaseId?: number
+  checkSuite?: { app?: { slug?: string } | null } | null
 }
 
 /** A pull request as `gh pr view --json` prints it: GitHub's own GraphQL names and enums. */
 export interface PullRequestView {
   number: number
   title?: string
+  body?: string
   state?: string
   mergeable?: string
   baseRefName?: string
+  headRefName?: string
+  headRefOid?: string
+  reviewDecision?: string | null
   url?: string
   isDraft?: boolean
   statusCheckRollup?: CheckRollup[] | null
@@ -109,15 +117,19 @@ interface ApiBody {
   errors?: { message?: string }[]
 }
 
-/** GitHub's answer as it came, with the clock it answered at. A network failure means GitHub could not be asked. */
-async function request(path: string, init?: RequestInit): Promise<{ res: Response; body: ApiBody & Obj; date?: number }> {
-  let res: Response
+/** GitHub's response. A network failure means GitHub could not be asked. */
+async function send(path: string, init?: RequestInit): Promise<Response> {
   try {
-    res = await githubFetch(path, init)
+    return await githubFetch(path, init)
   } catch (err) {
     if (err instanceof GitHubSignInRequired) throw err
     throw new GitHubUnavailable('Could not reach GitHub.')
   }
+}
+
+/** GitHub's answer as it came, with the clock it answered at. */
+async function request(path: string, init?: RequestInit): Promise<{ res: Response; body: ApiBody & Obj; date?: number }> {
+  const res = await send(path, init)
   const body = (await res.json().catch(() => ({}))) as ApiBody & Obj
   const date = Date.parse(res.headers.get('date') ?? '')
   return { res, body, ...(Number.isFinite(date) ? { date } : {}) }
@@ -180,7 +192,7 @@ export async function findPullRequestNumber(ref: RepoRef): Promise<number | unde
   return undefined
 }
 
-const VIEW_PULL_REQUEST = `query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$number){number title state mergeable baseRefName url isDraft commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){nodes{__typename ... on CheckRun{name status conclusion detailsUrl isRequired(pullRequestNumber:$number)} ... on StatusContext{context state targetUrl isRequired(pullRequestNumber:$number)}}}}}}}}}}`
+const VIEW_PULL_REQUEST = `query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$number){number title body state mergeable baseRefName headRefName headRefOid reviewDecision url isDraft commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){nodes{__typename ... on CheckRun{name status conclusion detailsUrl databaseId checkSuite{app{slug}} isRequired(pullRequestNumber:$number)} ... on StatusContext{context state targetUrl isRequired(pullRequestNumber:$number)}}}}}}}}}}`
 
 type CheckNode = CheckRollup & { isRequired?: boolean }
 
@@ -196,16 +208,44 @@ function latestChecks(commits: unknown): CheckNode[] {
   return contexts as CheckNode[]
 }
 
+/** The `pullRequest` a query on pull request `number` returns. */
+async function pullRequestNode(query: string, ref: RepoRef, number: number): Promise<Obj> {
+  const { repository } = await graphql(query, { owner: ref.owner, repo: ref.repo, number })
+  if (repository === null) throw noRepository(ref)
+  const node = isObj(repository) ? repository.pullRequest : undefined
+  if (node === null) throw new GitHubReply(`Pull request #${number} was not found.`)
+  if (!isObj(node)) throw badReply()
+  return node
+}
+
+const PULL_REQUEST_STATE = `query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$number){state headRefName}}}`
+
+/** Whether pull request `number` is open, merged or closed, and its head branch; 'missing' when GitHub has none by that number. */
+export async function pullRequestStateApi(
+  ref: RepoRef,
+  number: number
+): Promise<{ state: 'open' | 'merged' | 'closed' | 'missing'; headRefName?: string }> {
+  let node: Obj
+  try {
+    node = await pullRequestNode(PULL_REQUEST_STATE, ref, number)
+  } catch (err) {
+    if (err instanceof GitHubReply && /not found|could not resolve/i.test(err.message)) return { state: 'missing' }
+    throw err
+  }
+  const state = typeof node.state === 'string' ? node.state.toUpperCase() : ''
+  const headRefName = typeof node.headRefName === 'string' ? node.headRefName : undefined
+  const lifecycle = state === 'OPEN' ? 'open' : state === 'MERGED' ? 'merged' : state === 'CLOSED' ? 'closed' : undefined
+  if (!lifecycle) throw badReply()
+  return { state: lifecycle, ...(headRefName ? { headRefName } : {}) }
+}
+
 /** One pull request with the checks of its latest commit, and the names of the checks branch protection requires. */
 export async function pullRequestView(
   ref: RepoRef,
   number: number
 ): Promise<{ pr: PullRequestView; required: Set<string> }> {
-  const { repository } = await graphql(VIEW_PULL_REQUEST, { owner: ref.owner, repo: ref.repo, number })
-  if (repository === null) throw noRepository(ref)
-  const node = isObj(repository) ? repository.pullRequest : undefined
-  if (node === null) throw new GitHubReply(`Pull request #${number} was not found.`)
-  if (!isObj(node) || typeof node.number !== 'number') throw badReply()
+  const node = await pullRequestNode(VIEW_PULL_REQUEST, ref, number)
+  if (typeof node.number !== 'number') throw badReply()
   const { commits, ...pr } = node as Obj & Omit<PullRequestView, 'statusCheckRollup'>
   const contexts = latestChecks(commits)
   const required = contexts.filter((check) => check.isRequired).map((check) => check.name || check.context || '')
@@ -269,6 +309,100 @@ export async function mergePullRequestApi(ref: RepoRef, number: number, strategy
     body: JSON.stringify({ merge_method: strategy })
   })) as { message?: string }
   return done.message ?? `Pull request #${number} merged (${strategy}).`
+}
+
+/** Most comments, reviews and thread comments one read of a pull request's conversation returns: the latest ones. */
+export const PR_COMMENT_BOUND = 50
+/** Most review threads read, the latest ones, before the resolved ones are left out. */
+const PR_THREAD_BOUND = 100
+
+const AUTHORED = 'databaseId author{login} authorAssociation createdAt body'
+const PR_COMMENTS = `query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$number){comments(last:${PR_COMMENT_BOUND}){totalCount nodes{${AUTHORED}}} reviews(last:${PR_COMMENT_BOUND}){totalCount nodes{${AUTHORED} state}} reviewThreads(last:${PR_THREAD_BOUND}){totalCount nodes{isResolved isOutdated path line comments(first:${PR_COMMENT_BOUND}){totalCount nodes{${AUTHORED}}}}}}}}`
+
+const str = (value: unknown): string => (typeof value === 'string' ? value : '')
+
+/** A GraphQL connection's nodes, and how many it left out. */
+function connection(value: unknown): { nodes: Obj[]; omitted: number } {
+  if (!isObj(value) || !Array.isArray(value.nodes) || !value.nodes.every(isObj)) throw badReply()
+  const total = typeof value.totalCount === 'number' ? value.totalCount : value.nodes.length
+  return { nodes: value.nodes, omitted: Math.max(0, total - value.nodes.length) }
+}
+
+function authored(node: Obj): PrComment {
+  return {
+    ...(typeof node.databaseId === 'number' ? { id: node.databaseId } : {}),
+    author: isObj(node.author) ? str(node.author.login) : '',
+    association: str(node.authorAssociation),
+    createdAt: str(node.createdAt),
+    body: str(node.body)
+  }
+}
+
+function unresolvedThread(node: Obj): PrThread[] {
+  if (node.isResolved === true) return []
+  const comments = connection(node.comments)
+  return [
+    {
+      path: str(node.path),
+      ...(typeof node.line === 'number' ? { line: node.line } : {}),
+      isOutdated: node.isOutdated === true,
+      comments: comments.nodes.map(authored),
+      omitted: comments.omitted
+    }
+  ]
+}
+
+/** A pull request's latest conversation comments and reviews, and its unresolved review threads. */
+export async function pullRequestCommentsApi(ref: RepoRef, number: number): Promise<PrConversation> {
+  const node = await pullRequestNode(PR_COMMENTS, ref, number)
+  const comments = connection(node.comments)
+  const reviews = connection(node.reviews)
+  const threads = connection(node.reviewThreads)
+  return {
+    comments: comments.nodes.map(authored),
+    reviews: reviews.nodes.map((review): PrReview => ({ ...authored(review), state: str(review.state) })),
+    threads: threads.nodes.flatMap(unresolvedThread),
+    omitted: { comments: comments.omitted, reviews: reviews.omitted, threads: threads.omitted }
+  }
+}
+
+/**
+ * The plain-text log of one GitHub Actions job. GitHub answers with a redirect to a short-lived
+ * URL on another host; fetch follows it and, as the fetch standard requires, drops the
+ * Authorization header once the redirect leaves api.github.com, so the token stays with GitHub's API.
+ */
+export async function jobLogApi(ref: RepoRef, job: number): Promise<string> {
+  const res = await send(`${repoPath(ref)}/actions/jobs/${job}/logs`)
+  if (res.ok) return res.text()
+  if (res.status === 404 || res.status === 410) {
+    throw new GitHubReply(`GitHub has no log for job ${job}: it has not run yet, its log expired, or this sign-in cannot see it.`)
+  }
+  throw refusal(res, (await res.json().catch(() => ({}))) as ApiBody)
+}
+
+/** Change a pull request's title, description or base; only the fields given are sent. Returns its URL. */
+export async function editPullRequestApi(
+  ref: RepoRef,
+  number: number,
+  edit: { title?: string; body?: string; base?: string }
+): Promise<string> {
+  if (edit.base !== undefined && !isSafeBranchName(edit.base)) throw new GitHubReply(`"${edit.base}" is not a valid base branch name.`)
+  const fields = Object.fromEntries(Object.entries(edit).filter(([, value]) => value !== undefined))
+  const pr = (await call(`${repoPath(ref)}/pulls/${number}`, { method: 'PATCH', headers: JSON_HEADERS, body: JSON.stringify(fields) })) as Obj
+  return str(pr.html_url)
+}
+
+/** Comment on a pull request, or reply in the review thread of review comment `replyTo`. Returns the new comment's id and URL. */
+export async function commentPullRequestApi(
+  ref: RepoRef,
+  number: number,
+  body: string,
+  replyTo?: number
+): Promise<{ id: number; url: string }> {
+  const path = replyTo ? `${repoPath(ref)}/pulls/${number}/comments/${replyTo}/replies` : `${repoPath(ref)}/issues/${number}/comments`
+  const made = (await call(path, { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify({ body }) })) as Obj
+  if (typeof made.id !== 'number' || typeof made.html_url !== 'string') throw new GitHubReply('GitHub did not return the new comment.')
+  return { id: made.id, url: made.html_url }
 }
 
 /* ------------------------------------------------------------------ issues */

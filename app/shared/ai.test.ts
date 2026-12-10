@@ -36,6 +36,11 @@ const FAROL_TOOLS_OFF = [
   'mcp__farol__git_commit',
   'mcp__farol__git_push',
   'mcp__farol__git_create_pr',
+  'mcp__farol__git_pr_view',
+  'mcp__farol__git_pr_comments',
+  'mcp__farol__git_ci_log',
+  'mcp__farol__git_edit_pr',
+  'mcp__farol__git_comment_pr',
   // Without a permission prompt the CLI's own rules are the only barrier to these writes.
   ...['Edit', 'Write', 'NotebookEdit'].flatMap((tool) => ['.git', '.farol'].map((dir) => `${tool}(**/${dir}/**)`))
 ].join(',')

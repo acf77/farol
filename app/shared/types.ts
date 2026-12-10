@@ -1,5 +1,7 @@
 /** Types shared between the main process, the preload bridge, and the renderer. */
 
+import type { BabysitCard, BabysitWake } from './pr-babysit'
+import type { BabysitRead } from './pr-babysit-read'
 import type { AgentEffort, AgentMode, AiProvider, ProviderKey } from './ai'
 import type { AgentContext, ContextUsage, SavedAgentContext } from './agent-context'
 import type { AgentQuestion } from './questions'
@@ -159,11 +161,19 @@ export interface GitChanged {
 }
 
 /** An agent had Farol perform a Git action: the Git log and the status follow it. */
+/** One item of a chat's todo list, as its line in Chat shows it. */
+export interface TodoSnapshot {
+  content: string
+  status: 'pending' | 'in_progress' | 'completed' | 'cancelled'
+}
+
 export interface GitActionEvent {
   projectPath: string
-  action: 'status' | 'diff' | 'log' | 'show' | 'commit' | 'push' | 'create_pr'
+  action: 'status' | 'diff' | 'log' | 'show' | 'commit' | 'push' | 'create_pr' | 'pr_view' | 'pr_comments' | 'ci_log' | 'edit_pr' | 'comment_pr'
   ok: boolean
   message: string
+  /** The id of the comment a comment_pr made, when GitHub said it. */
+  commentId?: number
 }
 
 export type GitFileKind = 'modified' | 'added' | 'deleted' | 'renamed' | 'untracked' | 'conflict'
@@ -224,6 +234,8 @@ export interface PrCheck {
   /** True when branch protection lists this check as required. */
   required?: boolean
   url?: string
+  /** The GitHub Actions job id, when the check is an Actions job: what an agent's `ci_log` reads. */
+  job?: number
 }
 
 /** Roll-up of check rows used for merge gating and the Actions summary. */
@@ -474,6 +486,11 @@ export type AgentTaskEvent =
       delegateId?: string
       /** A write or shell call that ran without asking, because auto-approve was on. */
       auto?: boolean
+      /** The last lines of what the call printed, once it ends; `outputLines` counts them all. */
+      output?: string
+      outputLines?: number
+      /** On Farol's `todo` card: the list as it was saved, for the line's progress and its open list. */
+      todos?: TodoSnapshot[]
     }
   /**
    * The agent (or a subagent, `delegateId`) asks to run a tool; repeats with
@@ -756,6 +773,15 @@ export interface FarolApi {
     /** Hooks installed in this repo's hooks directory (respects `core.hooksPath`). */
     hooks(projectPath: string): Promise<GitHookInfo[]>
     github(projectPath: string): Promise<GitHubInfo>
+    /** One babysitting poll of pull request `number`, read for checkout `cwd`. */
+    babysitRead(cwd: string, number: number): Promise<{ ok: true; value: BabysitRead } | { ok: false; message: string }>
+    /** The prompt and card of a turn woken on pull request `number`. */
+    babysitWake(
+      cwd: string,
+      number: number,
+      wake: BabysitWake,
+      allow: { push: boolean; reply: boolean }
+    ): Promise<{ ok: true; value: { prompt: string; card: BabysitCard } } | { ok: false; message: string }>
     createPr(
       projectPath: string,
       base?: string,

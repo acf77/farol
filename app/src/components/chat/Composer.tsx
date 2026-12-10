@@ -851,7 +851,8 @@ export function ComposerBox({
   showFade,
   hasRequired,
   placeholder,
-  starters
+  starters,
+  above
 }: {
   projectPath: string
   /** The open chat, so the todo dock can tell its own items from other chats'. */
@@ -889,6 +890,8 @@ export function ComposerBox({
   placeholder?: string
   /** Starter pills shown under the box in place of the footer hint. */
   starters?: React.ReactNode
+  /** Floats just above the box, apart from the todo dock: the babysit pill. */
+  above?: React.ReactNode
 }) {
   const [text, setText] = useState('')
   const [attachments, setAttachments] = useState<PendingAttachment[]>([])
@@ -1097,6 +1100,7 @@ export function ComposerBox({
       }}
     >
       <div className={showFade ? 'bf-chat-fade is-on' : 'bf-chat-fade'} aria-hidden="true" />
+      {above}
       <div
         ref={composerBoxRef}
         onDragOver={(e) => {

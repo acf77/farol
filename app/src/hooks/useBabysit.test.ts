@@ -1,0 +1,187 @@
+/**
+ * @vitest-environment jsdom
+ */
+import { act, renderHook } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { startBabysit, stopBabysit, type BabysitWatch } from '@shared/pr-babysit'
+import type { BabysitRead } from '@shared/pr-babysit-read'
+import type { GitActionEvent } from '@shared/types'
+import type { AgentPane, Pane, Tab } from '../types'
+
+const babysitRead = vi.fn()
+const babysitWake = vi.fn()
+const github = vi.fn()
+const actionListeners = new Set<(event: GitActionEvent) => void>()
+const onAction = (event: GitActionEvent): void => actionListeners.forEach((listener) => listener(event))
+;(window as unknown as { farol: unknown }).farol = {
+  git: {
+    github,
+    babysitRead,
+    babysitWake,
+    onAction: (cb: (event: GitActionEvent) => void) => {
+      actionListeners.add(cb)
+      return () => actionListeners.delete(cb)
+    }
+  }
+}
+
+const { useBabysit } = await import('./useBabysit')
+
+const read: BabysitRead = {
+  snapshot: { state: 'open', headSha: 'a1', checks: [{ name: 'Lint', state: 'failed' }], comments: [] },
+  checks: [{ name: 'Lint', state: 'failed' }],
+  untrusted: 0
+}
+const watch: BabysitWatch = { branch: 'feat/x', checkout: '/repo', pr: 51, state: startBabysit(3), push: true, reply: false, own: [] }
+
+const place = { checkout: '/repo', branch: 'feat/x' }
+
+/** One chat tab, watching #51 unless told otherwise; patchPane edits it in place and re-renders, as App does. */
+function setup(status = 'idle', { babysit = watch as BabysitWatch | null, auto = false } = {}) {
+  let pane = { id: 'p1', kind: 'agent', taskId: 'task', status, messages: [], ...(babysit ? { babysit } : {}) } as unknown as AgentPane
+  const tabs = (): Tab[] => [{ id: 't', kind: 'agent', title: '', status: null, root: 'p1', focus: 'p1', panes: { p1: pane } } as unknown as Tab]
+  const wake = vi.fn()
+  const hook = renderHook(({ tabs }) => useBabysit({ tabs, patchPane, wake, locate: () => place, auto: { on: auto, push: true } }), {
+    initialProps: { tabs: tabs() }
+  })
+  function patchPane(_id: string, fn: (pane: Pane) => Pane) {
+    pane = fn(pane) as AgentPane
+    hook.rerender({ tabs: tabs() })
+  }
+  const change = (patch: Partial<AgentPane>) => act(() => patchPane('p1', (current) => ({ ...current, ...patch }) as Pane))
+  return { wake, change, pane: () => pane }
+}
+
+/** Lets the first poll reach babysitWake and returns the function that answers it. */
+async function wakePending(): Promise<(value: unknown) => void> {
+  let answer: (value: unknown) => void = () => undefined
+  babysitWake.mockReturnValue(new Promise((resolve) => (answer = resolve)))
+  await vi.waitFor(() => expect(babysitWake).toHaveBeenCalled())
+  return answer
+}
+
+const woke = { ok: true, value: { prompt: 'Lint failed', card: { pr: 51, checks: [{ name: 'Lint' }], comments: [] } } }
+
+const openPr = (number: number) => ({ available: true, prs: [{ number, url: `https://github.com/o/r/pull/${number}` }] })
+
+beforeEach(() => {
+  github.mockReset().mockResolvedValue(openPr(51))
+  babysitRead.mockReset().mockResolvedValue({ ok: true, value: read })
+  babysitWake.mockReset()
+})
+
+afterEach(() => {
+  vi.useRealTimers()
+})
+
+describe('useBabysit', () => {
+  it('wakes the chat once checks failed', async () => {
+    const { wake, pane } = setup()
+    const answer = await wakePending()
+    await act(async () => answer(woke))
+    expect(wake).toHaveBeenCalledWith(expect.objectContaining({ id: 'p1' }), 'Lint failed')
+    expect(pane().babysit).toMatchObject({ waking: true, state: { wakes: 1 } })
+  })
+
+  it('does not wake after the developer stopped it while the logs were fetched', async () => {
+    const { wake, change, pane } = setup()
+    const answer = await wakePending()
+    change({ babysit: { ...watch, state: stopBabysit(watch.state) } })
+    await act(async () => answer(woke))
+    expect(wake).not.toHaveBeenCalled()
+    expect(pane().babysit?.state).toMatchObject({ status: 'stopped', reason: 'developer', wakes: 0 })
+  })
+
+  it('does not join a turn that started while the logs were fetched (NoWakeDuringTurn)', async () => {
+    const { wake, change, pane } = setup()
+    const answer = await wakePending()
+    change({ status: 'working' })
+    await act(async () => answer(woke))
+    expect(wake).not.toHaveBeenCalled()
+    expect(pane().babysit?.state.wakes).toBe(0)
+  })
+
+  it("stops rather than wake on its own comment when the comment's id did not come back", async () => {
+    babysitRead.mockResolvedValue({ ok: true, value: { ...read, snapshot: { ...read.snapshot, checks: [] }, checks: [] } })
+    const { pane } = setup()
+    await vi.waitFor(() => expect(babysitRead).toHaveBeenCalled())
+    act(() => onAction({ projectPath: '/repo', action: 'comment_pr', ok: true, message: 'Commented' }))
+    expect(pane().babysit?.state).toMatchObject({ status: 'stopped', reason: 'held' })
+    act(() => onAction({ projectPath: '/repo', action: 'comment_pr', ok: true, message: 'Commented', commentId: 7 }))
+    expect(pane().babysit?.own).toEqual([7])
+  })
+
+  it("stops as held when a woken turn's push fails (HoldStops)", async () => {
+    const { change, pane } = setup()
+    const answer = await wakePending()
+    await act(async () => answer(woke))
+    change({ status: 'working' })
+    act(() => onAction({ projectPath: '/repo', action: 'push', ok: false, message: 'Blocked by pre-push\nlint failed' }))
+    expect(pane().babysit).toMatchObject({ state: { status: 'stopped', reason: 'held' }, held: 'Blocked by pre-push', waking: false })
+  })
+
+  it('keeps its pace while a turn runs instead of polling every tick', async () => {
+    vi.useFakeTimers()
+    setup('working')
+    await act(async () => vi.advanceTimersByTimeAsync(0))
+    expect(babysitRead).toHaveBeenCalledTimes(1)
+    await act(async () => vi.advanceTimersByTimeAsync(4 * 60_000))
+    expect(babysitRead).toHaveBeenCalledTimes(1)
+    expect(babysitWake).not.toHaveBeenCalled()
+    await act(async () => vi.advanceTimersByTimeAsync(60_000))
+    expect(babysitRead).toHaveBeenCalledTimes(2)
+  })
+
+  it('stops for a merge it reads while a turn runs', async () => {
+    babysitRead.mockResolvedValue({ ok: true, value: { ...read, snapshot: { ...read.snapshot, state: 'merged' } } })
+    const { wake, pane } = setup('working')
+    await vi.waitFor(() => expect(pane().babysit?.state).toMatchObject({ status: 'stopped', reason: 'merged' }))
+    expect(wake).not.toHaveBeenCalled()
+  })
+})
+
+describe('useBabysit on its own', () => {
+  const merged: BabysitWatch = { ...watch, pr: 50, state: { ...watch.state, status: 'stopped', reason: 'merged' } }
+
+  it("starts watching the branch's open pull request, and says so in the chat", async () => {
+    const { pane } = setup('idle', { babysit: null, auto: true })
+    await vi.waitFor(() => expect(pane().babysit).toMatchObject({ pr: 51, branch: 'feat/x', checkout: '/repo', push: true, reply: false }))
+    expect(github).toHaveBeenCalledWith('/repo')
+    expect(pane().babysit?.state).toMatchObject({ status: 'watching', budget: 3 })
+    expect(pane().messages.at(-1)).toMatchObject({ role: 'system', text: expect.stringContaining('Babysitting #51') })
+  })
+
+  it('leaves alone a pull request it already stopped watching', async () => {
+    const stopped = { ...watch, state: stopBabysit(watch.state) }
+    const { pane } = setup('idle', { babysit: stopped, auto: true })
+    await vi.waitFor(() => expect(github).toHaveBeenCalled())
+    await act(async () => undefined)
+    expect(pane().babysit).toBe(stopped)
+    expect(pane().messages).toEqual([])
+  })
+
+  it('takes up the next pull request once the last one merged', async () => {
+    const { pane } = setup('idle', { babysit: merged, auto: true })
+    await vi.waitFor(() => expect(pane().babysit).toMatchObject({ pr: 51, state: { status: 'watching' } }))
+  })
+
+  it('does nothing when it is switched off', async () => {
+    const { pane } = setup('idle', { babysit: null, auto: false })
+    await act(async () => undefined)
+    expect(github).not.toHaveBeenCalled()
+    expect(pane().babysit).toBeUndefined()
+  })
+
+  it('looks again soon after Farol opens a pull request', async () => {
+    vi.useFakeTimers()
+    github.mockResolvedValue({ available: true, prs: [] })
+    const { pane } = setup('idle', { babysit: null, auto: true })
+    await act(async () => vi.advanceTimersByTimeAsync(0))
+    expect(github).toHaveBeenCalledTimes(1)
+    github.mockResolvedValue(openPr(52))
+    act(() => onAction({ projectPath: '/repo', action: 'create_pr', ok: true, message: 'Opened #52' }))
+    await act(async () => vi.advanceTimersByTimeAsync(5_000))
+    expect(github).toHaveBeenCalledTimes(2)
+    expect(pane().babysit?.pr).toBe(52)
+  })
+})

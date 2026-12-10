@@ -39,6 +39,10 @@ export interface AgentStreamTool {
   /** The command, path, or pattern — whatever identifies this call. */
   detail?: string
   state: 'running' | 'done' | 'error'
+  /** The end of what the call printed or returned, when the provider reports it (toolOutputTail). */
+  output?: string
+  /** How many lines the whole output had; `output` keeps only the last few. */
+  outputLines?: number
 }
 
 /** A question tool — rendered as a chooser, not a generic tool card. */
@@ -95,6 +99,34 @@ function truncate(text: string): string {
   return flat.length > MAX_DETAIL ? `${flat.slice(0, MAX_DETAIL - 1)}…` : flat
 }
 
+/** Lines of a tool's output kept on its card: enough to see why it failed, never the whole log. */
+export const TOOL_OUTPUT_LINES = 12
+const TOOL_OUTPUT_CHARS = 4_000
+const ANSI = /\u001b\[[0-9;?]*[ -/]*[@-~]/g
+
+function outputText(raw: unknown): string {
+  if (typeof raw === 'string') return raw
+  if (Array.isArray(raw)) return raw.map(outputText).filter(Boolean).join('\n')
+  if (isRecord(raw)) {
+    if (typeof raw.text === 'string') return raw.text
+    if ('content' in raw) return outputText(raw.content)
+  }
+  return ''
+}
+
+/**
+ * The last lines of what a tool printed or returned, and how many lines there were in all. A
+ * string, a list of `{ type: 'text', text }` blocks, or a record holding either is read.
+ */
+export function toolOutputTail(raw: unknown): { output: string; outputLines: number } | undefined {
+  const text = outputText(raw).replace(ANSI, '').replace(/\r\n?/g, '\n').replace(/\s+$/, '')
+  if (!text.trim()) return undefined
+  const lines = text.split('\n')
+  let output = lines.slice(-TOOL_OUTPUT_LINES).join('\n')
+  if (output.length > TOOL_OUTPUT_CHARS) output = `…${output.slice(-(TOOL_OUTPUT_CHARS - 1))}`
+  return { output, outputLines: lines.length }
+}
+
 /** The one field of a tool's input that tells a person what it is doing. */
 export function toolDetail(input: unknown): string | undefined {
   if (typeof input === 'string') return truncate(input) || undefined
@@ -121,6 +153,11 @@ function stringField(record: Record<string, unknown>, ...keys: string[]): string
 
 function codexItemType(item: Record<string, unknown>): string {
   return String(item.type ?? '').replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`)
+}
+
+/** What a finished Codex command printed; nothing while it runs. */
+function codexOutput(item: Record<string, unknown>, completed: boolean): ReturnType<typeof toolOutputTail> {
+  return completed ? toolOutputTail(item.aggregated_output ?? item.aggregatedOutput) : undefined
 }
 
 function codexState(item: Record<string, unknown>, completed: boolean): AgentStreamTool['state'] {
@@ -542,7 +579,7 @@ export class AgentStreamParser {
     if (!toolId) return undefined
     const name = this.names.get(toolId) ?? 'tool'
     if (isQuestionToolName(name)) return undefined
-    return { kind: 'tool', toolId, name, state: item.is_error === true ? 'error' : 'done' }
+    return { kind: 'tool', toolId, name, state: item.is_error === true ? 'error' : 'done', ...toolOutputTail(item.content) }
   }
 
   /** Cursor: `{ type: 'tool_call', subtype, call_id, tool_call: { shellToolCall: { args } } }`. */
@@ -588,7 +625,8 @@ export class AgentStreamParser {
         toolId,
         name: meta.name,
         ...(meta.detail ? { detail: meta.detail } : {}),
-        state
+        state,
+        ...codexOutput(item, completed)
       }
     ]
   }
@@ -614,7 +652,8 @@ export class AgentStreamParser {
         toolId,
         name,
         ...(detail ? { detail } : {}),
-        state: finishedToolState(String(body.status ?? ''), { exit: meta.exit, error: body.error })
+        state: finishedToolState(String(body.status ?? ''), { exit: meta.exit, error: body.error }),
+        ...toolOutputTail(body.output ?? body.error)
       }
     ]
   }

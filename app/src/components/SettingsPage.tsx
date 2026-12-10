@@ -1170,6 +1170,16 @@ export default function SettingsPage({
                         onChange={(gitActions) => onSettings({ ...settings, gitActions })}
                       />
                     </Setting>
+                    <Setting
+                      title="Babysit pull requests"
+                      hint="When a chat's branch has an open pull request, the chat watches it and wakes the agent when a check fails or a reviewer comments, up to three fixes. Fixes are pushed while agents can use Git; it never merges. Off: start it from the pull request view or with /babysit."
+                    >
+                      <Switch size="settings"
+                        label="Babysit pull requests"
+                        checked={settings.autoBabysit}
+                        onChange={(autoBabysit) => onSettings({ ...settings, autoBabysit })}
+                      />
+                    </Setting>
                   </Rows>
                 </Group>
                 {import.meta.env.DEV && (

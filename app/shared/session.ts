@@ -6,6 +6,7 @@ import type { AgentEffort, AgentMode, AiProvider } from './ai'
 import { normalizeAi, normalizeEffort, normalizeModel } from './ai'
 import { sanitizePlan } from './questions'
 import { sanitizeSavedAgentContext, type SavedAgentContext } from './agent-context'
+import { sanitizeBabysitCard, sanitizeBabysitWatch, type BabysitCard, type BabysitWatch } from './pr-babysit'
 
 export type SavedNode =
   | { t: 'leaf'; id: string }
@@ -38,8 +39,12 @@ export interface SavedAgentPane {
     role: 'user' | 'assistant' | 'system'
     text: string
     plan?: { finished: true; consumed?: true }
+    /** A woken turn's card, shown in place of its prompt. */
+    babysit?: BabysitCard
   }[]
   context?: SavedAgentContext
+  /** The pull request this chat watches; watching resumes after a restart. */
+  babysit?: BabysitWatch
 }
 
 export type SavedPane = SavedShellPane | SavedAgentPane
@@ -132,7 +137,8 @@ function sanitizeAgentMessages(raw: unknown): SavedAgentPane['messages'] {
       return []
     }
     const plan = sanitizePlan(item.plan)
-    return [{ role: item.role, text: item.text, ...(plan ? { plan } : {}) }]
+    const babysit = sanitizeBabysitCard(item.babysit)
+    return [{ role: item.role, text: item.text, ...(plan ? { plan } : {}), ...(babysit ? { babysit } : {}) }]
   })
 }
 
@@ -160,6 +166,7 @@ function sanitizePane(raw: unknown): SavedPane | null {
   if (pane.kind !== 'agent' || typeof pane.taskId !== 'string') return base
   const messages = Array.isArray(pane.messages) ? sanitizeAgentMessages(pane.messages) : []
   const context = sanitizeSavedAgentContext(pane.context)
+  const babysit = sanitizeBabysitWatch(pane.babysit)
   return {
     ...base,
     kind: 'agent',
@@ -169,7 +176,8 @@ function sanitizePane(raw: unknown): SavedPane | null {
     provider: normalizeAi(pane.provider),
     ...agentOptions(pane),
     messages,
-    ...(context ? { context } : {})
+    ...(context ? { context } : {}),
+    ...(babysit ? { babysit } : {})
   }
 }
 

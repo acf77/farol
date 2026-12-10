@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { GIT_MARKER, isControlLine, stripControlMarkerLines } from './control-line'
-import { formatGitResult, formatGitStatus, gitActionsFrom, isGitReadAction, parseGitAction } from './git-action'
+import { formatGitResult, formatGitStatus, gitActionsFrom, isGitHubAction, isGitReadAction, parseGitAction, prTargetRefusal } from './git-action'
 import type { GitStatus } from './types'
 
 describe('parseGitAction', () => {
@@ -33,11 +33,64 @@ describe('parseGitAction', () => {
     expect(isGitReadAction({ action: 'commit', message: 'x' })).toBe(false)
   })
 
+  it('reads the pull request actions; only the reads run in Plan', () => {
+    expect(parseGitAction({ action: 'pr_view', number: 7 })).toEqual({ action: 'pr_view' })
+    expect(parseGitAction({ action: 'pr_comments' })).toEqual({ action: 'pr_comments' })
+    expect(parseGitAction({ action: 'ci_log', job: 123 })).toEqual({ action: 'ci_log', job: 123 })
+    expect(parseGitAction({ action: 'edit_pr', title: ' New ', body: ' ', base: 'main' })).toEqual({ action: 'edit_pr', title: 'New', base: 'main' })
+    expect(parseGitAction({ action: 'comment_pr', body: ' Fixed. ', reply_to: 99 })).toEqual({ action: 'comment_pr', body: 'Fixed.', replyTo: 99 })
+    expect(parseGitAction({ action: 'comment_pr', body: 'Thanks' })).toEqual({ action: 'comment_pr', body: 'Thanks' })
+    // The bridge and performGitAction parse an action that was parsed already: the reply target survives.
+    const reply = parseGitAction({ action: 'comment_pr', body: 'b', reply_to: 4 })
+    expect(parseGitAction(reply)).toEqual({ action: 'comment_pr', body: 'b', replyTo: 4 })
+    for (const action of ['pr_view', 'pr_comments'] as const) expect(isGitReadAction({ action })).toBe(true)
+    expect(isGitReadAction({ action: 'ci_log', job: 1 })).toBe(true)
+    expect(isGitReadAction({ action: 'edit_pr', title: 't' })).toBe(false)
+    expect(isGitReadAction({ action: 'comment_pr', body: 'b' })).toBe(false)
+    expect(isGitHubAction({ action: 'create_pr' })).toBe(true)
+    expect(isGitHubAction({ action: 'ci_log', job: 1 })).toBe(true)
+    expect(isGitHubAction({ action: 'push' })).toBe(false)
+  })
+
+  it('refuses pull request requests it cannot use', () => {
+    for (const job of [undefined, 0, -3, 1.5, '12', Number.MAX_SAFE_INTEGER + 1]) {
+      expect(parseGitAction({ action: 'ci_log', job })).toHaveProperty('error')
+    }
+    expect(parseGitAction({ action: 'edit_pr' })).toHaveProperty('error')
+    expect(parseGitAction({ action: 'edit_pr', title: ' ' })).toHaveProperty('error')
+    for (const base of ['--force', 'a..b', 'main; rm -rf /']) expect(parseGitAction({ action: 'edit_pr', base })).toHaveProperty('error')
+    expect(parseGitAction({ action: 'comment_pr', body: '  ' })).toHaveProperty('error')
+    for (const reply_to of [0, 'x', 2.5]) expect(parseGitAction({ action: 'comment_pr', body: 'b', reply_to })).toHaveProperty('error')
+  })
+
   it('says what is wrong with a request it cannot use', () => {
     expect(parseGitAction({ action: 'commit', message: '  ' })).toEqual({ error: 'A commit needs a non-empty "message".' })
     expect(parseGitAction({ action: 'reset' })).toMatchObject({ error: expect.stringContaining('Unknown Git action "reset"') })
     expect(parseGitAction(['commit'])).toMatchObject({ error: expect.stringContaining('one JSON object') })
     expect(parseGitAction(null)).toMatchObject({ error: expect.stringContaining('one JSON object') })
+  })
+})
+
+describe('prTargetRefusal', () => {
+  const pr = { number: 12, jobs: [501, 502] }
+
+  it('touches only the open pull request of the branch', () => {
+    expect(prTargetRefusal({ action: 'create_pr' }, undefined)).toBeUndefined()
+    expect(prTargetRefusal({ action: 'create_pr' }, pr)).toMatchObject({ ok: false, refused: true, message: expect.stringContaining('#12') })
+    expect(prTargetRefusal({ action: 'pr_view' }, undefined)).toBeUndefined()
+    for (const request of [{ action: 'pr_comments' }, { action: 'ci_log', job: 501 }, { action: 'edit_pr', title: 't' }, { action: 'comment_pr', body: 'b' }] as const) {
+      expect(prTargetRefusal(request, undefined)).toMatchObject({ ok: false, refused: true })
+      expect(prTargetRefusal(request, pr)).toBeUndefined()
+    }
+  })
+
+  it('reads a CI log only for a job of the latest commit', () => {
+    expect(prTargetRefusal({ action: 'ci_log', job: 999 }, pr)).toMatchObject({ refused: true, message: expect.stringContaining('pr_view') })
+  })
+
+  it('leaves Git actions alone', () => {
+    expect(prTargetRefusal({ action: 'push' }, undefined)).toBeUndefined()
+    expect(prTargetRefusal({ action: 'commit', message: 'm' }, pr)).toBeUndefined()
   })
 })
 
