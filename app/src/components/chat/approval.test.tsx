@@ -3,7 +3,7 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { ApprovalCard, ToolCard } from './cards'
+import { ApprovalCard, ToolGroup } from './cards'
 import { AutoApproveChip } from './Composer'
 import { applyApprovalEvent } from '../../approval-chat'
 
@@ -83,9 +83,9 @@ describe('AutoApproveChip', () => {
   })
 })
 
-describe('ToolCard auto marker', () => {
+describe('ToolGroup auto marker', () => {
   it('marks a call that ran without asking', () => {
-    render(<ToolCard tool={{ toolId: 'w', name: 'Write', detail: 'a.txt', state: 'done', auto: true }} tight={false} />)
+    render(<ToolGroup tools={[{ toolId: 'w', name: 'Write', detail: 'a.txt', state: 'done', auto: true }]} tight={false} />)
     expect(screen.getByText('auto').getAttribute('title')).toBe('Ran without asking, because auto-approve is on')
   })
 })

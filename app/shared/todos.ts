@@ -139,6 +139,11 @@ export function needsClosingTurn(todos: Todo[], chatId: string, endOk: boolean):
   )
 }
 
+/** What Chat's todo line keeps of the list: each item's words and status, at most 50. */
+export function todoSnapshot(todos: Todo[]): { content: string; status: TodoStatus }[] {
+  return todos.slice(0, 50).map(({ content, status }) => ({ content, status }))
+}
+
 export function todoSummary(todos: Todo[]): string {
   if (!todos.length) return 'Todo list cleared'
   const open = todos.filter((todo) => todo.status === 'pending' || todo.status === 'in_progress').length

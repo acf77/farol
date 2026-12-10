@@ -57,8 +57,22 @@ describe('R3: a harness that cannot confine refuses Build, and Plan is never ref
 })
 
 describe('R4: Git is the chat agent’s (GitRefused, GitOnlyForChatAgent)', () => {
-  const reads: GitAction[] = [{ action: 'status' }, { action: 'diff' }, { action: 'log' }, { action: 'show', ref: 'HEAD' }]
-  const writes: GitAction[] = [{ action: 'commit', message: 'm' }, { action: 'push' }, { action: 'create_pr' }]
+  const reads: GitAction[] = [
+    { action: 'status' },
+    { action: 'diff' },
+    { action: 'log' },
+    { action: 'show', ref: 'HEAD' },
+    { action: 'pr_view' },
+    { action: 'pr_comments' },
+    { action: 'ci_log', job: 1 }
+  ]
+  const writes: GitAction[] = [
+    { action: 'commit', message: 'm' },
+    { action: 'push' },
+    { action: 'create_pr' },
+    { action: 'edit_pr', title: 't' },
+    { action: 'comment_pr', body: 'b' }
+  ]
   const turn = { enabled: true, running: true, shared: false }
 
   it('runs every Git action in Build and only reads in Plan', () => {
@@ -76,7 +90,7 @@ describe('R4: Git is the chat agent’s (GitRefused, GitOnlyForChatAgent)', () =
 describe('R5: git and gh are the chat agent’s fallback (FallbackAllowed)', () => {
   it('lets the chat agent run git and gh in its Build shell', () => {
     expect(granted(managedAiCommand('claude', 'task', undefined, { mode: 'build' })).shell).toBe(true)
-    for (const command of ['git push', 'gh pr create']) expect(managedToolRefusal('Bash', { command }, 'build')).toBeUndefined()
+    for (const command of ['git push', 'gh pr create', 'gh pr comment 1 --body b']) expect(managedToolRefusal('Bash', { command }, 'build')).toBeUndefined()
   })
 })
 

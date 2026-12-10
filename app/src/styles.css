@@ -731,3 +731,8 @@ button:disabled {
   background: var(--bf-accent);
   animation: bfBrowserProgress 8s cubic-bezier(0.1, 0.6, 0.2, 1) forwards;
 }
+
+/* A tool line in Chat brightens its chevron on hover. */
+.bf-tool-line:hover .bf-tool-more {
+  color: #f0f0ec !important;
+}

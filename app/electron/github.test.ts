@@ -15,13 +15,18 @@ vi.mock('./git-credential-broker', async (original) => ({
 }))
 
 import {
+  commentOnPullRequest,
   createPullRequest,
+  editPullRequest,
   githubGitEnv,
   githubInfo,
   mergePullRequest,
   noPullRequestMessage,
+  jobLog,
   normalizeCheckState,
-  parseStatusCheckRollup
+  openPullRequest,
+  parseStatusCheckRollup,
+  pullRequestComments
 } from './github'
 
 type Cli = { code: number; out: string; err: string }
@@ -567,5 +572,111 @@ describe('mergePullRequest', () => {
       message: 'Pull request successfully merged'
     })
     expect(ghCalls().at(-1)?.[2]).toEqual(['pr', 'merge', '9', '--squash'])
+  })
+})
+
+describe("the branch's pull request, for an agent", () => {
+  const noToken = () => githubFetch.mockRejectedValue(new GitHubSignInRequired())
+  const ghArgs = (first: string) => ghCalls().filter(([, , args]) => args[0] === first).map(([, , args]) => args)
+
+  it('reads the open pull request with the job id of each Actions check', async () => {
+    view = pullRequest(
+      { title: 'T', body: 'B', headRefName: 'feat/x', headRefOid: 'abc', reviewDecision: 'CHANGES_REQUESTED', url: 'https://github.com/acme/repo/pull/9' },
+      [
+        { ...checkRun('build', 'COMPLETED', 'FAILURE'), databaseId: 77, checkSuite: { app: { slug: 'github-actions' } } },
+        { ...checkRun('deploy', 'COMPLETED', 'SUCCESS', false), databaseId: 78, checkSuite: { app: { slug: 'vercel' } } }
+      ]
+    )
+    const read = await openPullRequest('/repo')
+    expect(read).toMatchObject({ ok: true, value: { number: 9, title: 'T', body: 'B', headRefName: 'feat/x', reviewDecision: 'CHANGES_REQUESTED' } })
+    const checks = read.ok ? read.value?.checks : []
+    expect(checks).toEqual([
+      { name: 'build', state: 'failed', required: true, job: 77 },
+      { name: 'deploy', state: 'passed' }
+    ])
+  })
+
+  it('has no open pull request when the branch has none or only a closed one', async () => {
+    found = []
+    await expect(openPullRequest('/repo')).resolves.toEqual({ ok: true, value: undefined })
+    noToken()
+    gh = { ...GH_READY, 'pr view': ok(JSON.stringify({ number: 3, state: 'MERGED' })) }
+    await expect(openPullRequest('/repo')).resolves.toEqual({ ok: true, value: undefined })
+    gh = { ...GH_READY, 'pr view': fail('no pull requests found for branch "feat/x"') }
+    await expect(openPullRequest('/repo')).resolves.toEqual({ ok: true, value: undefined })
+  })
+
+  it('falls back to gh pr view and takes the job id from an Actions details link', async () => {
+    noToken()
+    const rollup = [{ __typename: 'CheckRun', name: 'build', status: 'COMPLETED', conclusion: 'FAILURE', detailsUrl: 'https://github.com/acme/repo/actions/runs/5/job/77' }]
+    gh = { ...GH_READY, 'pr view': ok(JSON.stringify({ number: 9, state: 'OPEN', statusCheckRollup: rollup })) }
+    const read = await openPullRequest('/repo')
+    expect(read.ok && read.value?.checks[0]?.job).toBe(77)
+    expect(ghArgs('pr')[0]).toEqual(['pr', 'view', '--json', expect.stringContaining('headRefOid')])
+  })
+
+  it('falls back to gh for comments and reviews, which lists no review threads', async () => {
+    noToken()
+    const comments = [{ author: { login: 'bob' }, authorAssociation: 'NONE', body: 'hi', createdAt: 't', url: 'https://github.com/acme/repo/pull/9#issuecomment-55' }]
+    gh = { ...GH_READY, 'pr view': ok(JSON.stringify({ comments, reviews: [] })) }
+    await expect(pullRequestComments('/repo', 9)).resolves.toEqual({
+      ok: true,
+      value: {
+        comments: [{ id: 55, author: 'bob', association: 'NONE', createdAt: 't', body: 'hi' }],
+        reviews: [],
+        omitted: { comments: 0, reviews: 0, threads: 0 }
+      }
+    })
+    expect(ghArgs('pr')[0]).toEqual(['pr', 'view', '9', '--json', 'comments,reviews'])
+  })
+
+  it("falls back to gh for a job's log, the whole log when no step failed", async () => {
+    noToken()
+    gh = { ...GH_READY }
+    execCli.mockImplementation(async (bin: string, _cwd: string, args: string[]): Promise<Cli> => {
+      if (bin !== 'gh') return ok(args[0] === 'remote' ? remotes : 'feat/x\n')
+      if (args[0] === 'run') return ok(args.includes('--log-failed') ? '' : 'build\tstep\twhole log')
+      return GH_READY[args.join(' ') as keyof typeof GH_READY] ?? fail('nope')
+    })
+    await expect(jobLog('/repo', 77)).resolves.toEqual({ ok: true, value: 'build\tstep\twhole log' })
+    expect(ghArgs('run')).toEqual([
+      ['run', 'view', '--job=77', '--log-failed'],
+      ['run', 'view', '--job=77', '--log']
+    ])
+    expect(execCli.mock.calls.filter(([bin]) => bin === 'gh').every(([, , , timeout]) => typeof timeout === 'number')).toBe(true)
+  })
+
+  it('gives gh pr edit only the fields to change, each value inside its flag', async () => {
+    noToken()
+    gh = { ...GH_READY, 'pr edit': ok('https://github.com/acme/repo/pull/9\n') }
+    await expect(editPullRequest('/repo', 9, { body: '--title=pwned', base: 'main' })).resolves.toEqual({
+      ok: true,
+      value: 'https://github.com/acme/repo/pull/9'
+    })
+    expect(ghArgs('pr')[0]).toEqual(['pr', 'edit', '9', '--body=--title=pwned', '--base=main'])
+  })
+
+  it('comments with gh pr comment and reads the id from the URL it prints', async () => {
+    noToken()
+    gh = { ...GH_READY, 'pr comment': ok('https://github.com/acme/repo/pull/9#issuecomment-123\n') }
+    await expect(commentOnPullRequest('/repo', 9, '-v starts with a dash')).resolves.toEqual({
+      ok: true,
+      value: { id: 123, url: 'https://github.com/acme/repo/pull/9#issuecomment-123' }
+    })
+    expect(ghArgs('pr')[0]).toEqual(['pr', 'comment', '9', '--body=-v starts with a dash'])
+  })
+
+  it('replies in a review thread with gh api', async () => {
+    noToken()
+    const made = { id: 600, html_url: 'https://github.com/acme/repo/pull/9#discussion_r600' }
+    gh = { ...GH_READY, 'api --method=POST': ok(JSON.stringify(made)) }
+    await expect(commentOnPullRequest('/repo', 9, '-x', 500)).resolves.toEqual({ ok: true, value: { id: 600, url: made.html_url } })
+    expect(ghArgs('api')[0]).toEqual(['api', '--method=POST', 'repos/{owner}/{repo}/pulls/9/comments/500/replies', '--raw-field=body=-x'])
+  })
+
+  it("shows GitHub's refusal without asking gh", async () => {
+    rest.set('POST /repos/acme/repo/issues/9/comments', () => reply({ message: 'Resource not accessible by integration' }, 403))
+    await expect(commentOnPullRequest('/repo', 9, 'hi')).resolves.toEqual({ ok: false, message: 'Resource not accessible by integration' })
+    expect(ghCalls()).toEqual([])
   })
 })

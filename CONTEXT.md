@@ -123,7 +123,7 @@ The hidden line a managed Chat agent emits to ask Farol for a **Git action**, be
 _Avoid_: a Farol MCP call inside managed Chat, prose that describes a commit, the agent running git itself
 
 **Git tool**:
-A Farol MCP tool that carries a **Git action** over the bridge to the running app: `git_status`, `git_commit`, `git_push`, `git_create_pr`. Terminal-pane and other MCP clients use these; managed Chat uses the **FAROL_GIT control line** instead.
+A Farol MCP tool that carries a **Git action** over the bridge to the running app: `git_status`, `git_commit`, `git_push`, `git_create_pr`, and for the branch's pull request `git_pr_view`, `git_pr_comments`, `git_ci_log`, `git_edit_pr`, `git_comment_pr`. Terminal-pane and other MCP clients use these; managed Chat uses the **FAROL_GIT control line** instead.
 _Avoid_: git run inside the MCP server's own process, a path that bypasses the app
 
 **Agent commit**:

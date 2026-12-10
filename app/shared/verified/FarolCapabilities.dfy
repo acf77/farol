@@ -14,10 +14,13 @@
 //   R4 Git: only the chat agent uses Git, through Farol's Git actions (FarolApproval.dfy's
 //      GitRefused). Subagents never do; the chat agent commits their merged work.
 //   R5 git and gh are a fallback for the chat agent in Build: only after the Farol Git action for
-//      the same operation failed, or (gh, for a pull request) Farol had no GitHub sign-in. Never
-//      after it was refused, a hook blocked it, or it held on purpose (branch moved, files changed
-//      after validation, turn stopped). Only the seven operations a Git action does, under the
-//      same refusals, and a write only when no change is waiting for validation.
+//      the same operation failed, or (gh, for a pull request action) Farol had no GitHub sign-in.
+//      Never after it was refused, a hook blocked it, or it held on purpose (branch moved, files
+//      changed after validation, turn stopped). Only the twelve operations a Git action does
+//      (status, diff, log, show, commit, push, and the pull request actions create_pr, pr_view,
+//      pr_comments, ci_log, edit_pr, comment_pr), under the same gitActionRefusal refusals, and a
+//      write only when no change is waiting for validation. prTargetRefusal is not part of R5: see
+//      the assumptions.
 //
 // What is proved (see the THEOREMS section at the end):
 //   1. UniformOrRefused: a run gets its mode and role's rules or is refused; Plan is never refused.
@@ -26,10 +29,10 @@
 //      shell is always confined.
 //   4. ShellOnlyInBuild and GitOnlyForChatAgent: who gets the shell, edits, Git and delegation.
 //   5. FallbackOnlyAfterFailure: no fallback after a Git action succeeded, was refused, was
-//      blocked by a hook or held; a sign-in fallback is only for a pull request (the operation gh
-//      does; the model does not tell git from gh).
-//   6. FallbackNoWiderThanAction: a fallback runs only what the Git action itself would have been
-//      allowed to run, for the chat agent in Build.
+//      blocked by a hook or held; a sign-in fallback is only for a pull request action (IsGitHub:
+//      the operations gh does; the model does not tell git from gh).
+//   6. FallbackNoWiderThanAction: a fallback runs only what gitActionRefusal would have let the Git
+//      action run, for the chat agent in Build. It is not bounded by prTargetRefusal.
 //   7. FallbackKeepsGate: a fallback write never runs while a change waits for validation.
 //   8. PlanNeverWrites: in Plan, the native setting of every harness (NativeFor) allows no write and
 //      no shell, so Farol runs it as it is, with no confinement of its own.
@@ -94,7 +97,14 @@
 // classifier that maps a shell command to a Git action, and Git results that tell a failure from a
 // refusal, a hook block or a hold, are not built, so in the running app R5 is a prompt rule only.
 //
-// GitRefused is FarolApproval.dfy's, over the seven action kinds rather than three classes.
+// GitRefused is FarolApproval.dfy's, over the twelve action kinds rather than three classes.
+// prTargetRefusal (which pull request an action may touch, FarolPr.dfy's TargetRefused) applies on
+// top of a Farol Git action and is not modelled here.
+//
+// Not covered, and a known gap: a fallback is not held to prTargetRefusal. gitFallbackRefusal
+// applies only gitActionRefusal, so a gh fallback for create_pr, edit_pr, comment_pr or ci_log is
+// not limited to the branch's own pull request or its jobs by the model or the code; only the
+// prompt rule (GIT_FALLBACK_RULE) asks for it. The command classifier must also check the target.
 //
 // Assumed, not proved:
 //   * Rules is a ceiling, not what every turn gets. The tool policy (shared/tool-policy.ts) picks a
@@ -180,9 +190,20 @@ module FarolCapabilities {
 
   // ------------------------------------------------------------ Git fallback
 
-  datatype GitKind = Status | Diff | Log | Show | Commit | Push | CreatePr | Unsupported
+  datatype GitKind =
+    Status | Diff | Log | Show | Commit | Push
+    | CreatePr | PrView | PrComments | CiLog | EditPr | CommentPr
+    | Unsupported
 
-  predicate IsRead(k: GitKind) { k == Status || k == Diff || k == Log || k == Show }
+  // isGitReadAction
+  predicate IsRead(k: GitKind) {
+    k == Status || k == Diff || k == Log || k == Show || k == PrView || k == PrComments || k == CiLog
+  }
+
+  // isGitHubAction: the pull request actions, which gh does.
+  predicate IsGitHub(k: GitKind) {
+    k == CreatePr || k == PrView || k == PrComments || k == CiLog || k == EditPr || k == CommentPr
+  }
 
   datatype GitRefusal = Off | NoTurn | PlanWrite | SharedCommit
 
@@ -205,7 +226,7 @@ module FarolCapabilities {
   predicate FallbackAllowed(m: Mode, r: Role, k: GitKind, o: Outcome, t: Turn) {
     r == ChatAgent && m == Build && k != Unsupported
     && GitRefused(k, t.enabled, t.running, m == Plan, t.shared).None?
-    && (o == Failed || (o == SignIn && k == CreatePr))
+    && (o == Failed || (o == SignIn && IsGitHub(k)))
     && (IsRead(k) || !t.outstanding)
   }
 
@@ -381,10 +402,10 @@ module FarolCapabilities {
   {
   }
 
-  // 5. A fallback follows a tool failure only; a sign-in fallback is for a pull request.
+  // 5. A fallback follows a tool failure only; a sign-in fallback is for a pull request action.
   lemma FallbackOnlyAfterFailure(m: Mode, r: Role, k: GitKind, o: Outcome, t: Turn)
     ensures o == Done || o == Refused || o == Blocked || o == Held ==> !FallbackAllowed(m, r, k, o, t)
-    ensures FallbackAllowed(m, r, k, o, t) && o == SignIn ==> k == CreatePr
+    ensures FallbackAllowed(m, r, k, o, t) && o == SignIn ==> IsGitHub(k)
   {
   }
 

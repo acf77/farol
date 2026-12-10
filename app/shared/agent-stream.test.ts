@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { AgentStreamParser, toolDetail } from './agent-stream'
+import { AgentStreamParser, TOOL_OUTPUT_LINES, toolDetail, toolOutputTail } from './agent-stream'
 
 /** Shapes below are trimmed copies of real `--output-format stream-json` output. */
 const claudeToolUse = JSON.stringify({
@@ -82,8 +82,18 @@ describe('AgentStreamParser', () => {
     const events = parse(parser, `${claudeToolUse}\n${claudeToolResult}\n`)
     expect(events).toEqual([
       { kind: 'tool', toolId: 'toolu_1', name: 'Bash', detail: 'cat a.txt', state: 'running' },
-      { kind: 'tool', toolId: 'toolu_1', name: 'Bash', state: 'done' }
+      { kind: 'tool', toolId: 'toolu_1', name: 'Bash', state: 'done', output: 'hello', outputLines: 1 }
     ])
+  })
+
+  it('keeps only the last lines of what a tool printed, without terminal colours', () => {
+    const lines = Array.from({ length: 30 }, (_, n) => `line ${n + 1}`)
+    const tail = toolOutputTail([{ type: 'text', text: `\u001b[31m${lines.join('\r\n')}\u001b[0m\n\n` }])
+    expect(tail).toEqual({ output: lines.slice(-TOOL_OUTPUT_LINES).join('\n'), outputLines: 30 })
+    expect(toolOutputTail({ content: 'ok' })).toEqual({ output: 'ok', outputLines: 1 })
+    expect(toolOutputTail('  \n')).toBeUndefined()
+    expect(toolOutputTail(undefined)).toBeUndefined()
+    expect(toolOutputTail('x'.repeat(10_000))?.output).toHaveLength(4_000)
   })
 
   it('turns a question tool_use into a question event, not a tool card', () => {
@@ -296,6 +306,7 @@ describe('AgentStreamParser', () => {
         id: 'item_1',
         type: 'command_execution',
         command: '/bin/zsh -lc pwd',
+        aggregated_output: '/repo\n',
         status: 'completed',
         exit_code: 0
       }
@@ -306,7 +317,7 @@ describe('AgentStreamParser', () => {
     })
     expect(parse(parser, `${started}\n${completed}\n${message}\n`)).toEqual([
       { kind: 'tool', toolId: 'item_1', name: 'shell', detail: '/bin/zsh -lc pwd', state: 'running' },
-      { kind: 'tool', toolId: 'item_1', name: 'shell', detail: '/bin/zsh -lc pwd', state: 'done' },
+      { kind: 'tool', toolId: 'item_1', name: 'shell', detail: '/bin/zsh -lc pwd', state: 'done', output: '/repo', outputLines: 1 },
       { kind: 'text', text: 'Done.' }
     ])
   })
@@ -475,7 +486,7 @@ describe('AgentStreamParser', () => {
     })
     expect(parse(parser, `${failed}\n${errored}\n${session}\n`)).toEqual([
       { kind: 'tool', toolId: 'call_err', name: 'bash', detail: 'false', state: 'error' },
-      { kind: 'tool', toolId: 'call_fail', name: 'read', detail: 'missing.ts', state: 'error' },
+      { kind: 'tool', toolId: 'call_fail', name: 'read', detail: 'missing.ts', state: 'error', output: 'ENOENT', outputLines: 1 },
       { kind: 'raw', text: 'Rate limit exceeded\n' }
     ])
   })

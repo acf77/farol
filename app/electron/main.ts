@@ -20,6 +20,7 @@ import type {
 import { ShellManager } from './shell'
 import { HeadWatcher, addWorktree, bringPrConflicts, checkout, commitAll, currentBranch, draftCommit, draftPullRequest, githubStatus, hooksInfo, info as gitInfo, pipelineStoreRootFor, pull as gitPull, push as gitPush, recentCommits, removeWorktree, status as gitStatus, syncManagedHooks, type GitScope } from './git'
 import { createPullRequest, mergePullRequest } from './github'
+import { babysitWake, readBabysit } from './pr-babysit'
 import { confineToProjects } from './confine'
 import { performGitAction } from './git-actions'
 import { formatGitResult, parseGitAction, type GitAction, type GitActionResult } from '../shared/git-action'
@@ -560,7 +561,14 @@ async function runGitAction(cwd: string, request: GitAction, checkout: string, s
     ? await performGitAction(cwd, request, checkout, scope)
     : { ok: false, refused: true, message: 'Git actions are turned off in Settings, so Farol did not do this.' }
   if (request.action !== 'status' || !result.ok) {
-    send('git:action', { projectPath: checkout, action: request.action, ok: result.ok, message: result.message } satisfies GitActionEvent)
+    // A comment Farol posted carries its id, so babysitting never wakes on it.
+    send('git:action', {
+      projectPath: checkout,
+      action: request.action,
+      ok: result.ok,
+      message: result.message,
+      ...(result.commentId !== undefined ? { commentId: result.commentId } : {})
+    } satisfies GitActionEvent)
   }
   return result
 }
@@ -1171,6 +1179,31 @@ function registerGitIpc(): void {
   })
 }
 
+/** Where babysitting reads pull request `number`: an open project or one of its worktrees, and a real number. */
+async function babysitTarget(cwd: unknown, number: unknown): Promise<{ dir: string; number: number } | { ok: false; message: string }> {
+  const at = await openProjectDir(cwd)
+  if (!at) return { ok: false, message: 'Not an open project.' }
+  if (typeof number !== 'number' || !Number.isSafeInteger(number) || number < 1) return { ok: false, message: 'Not a pull request number.' }
+  return { dir: at.dir, number }
+}
+
+/** Babysitting a pull request; the folder must be an open project or one of its worktrees. */
+function registerBabysitIpc(): void {
+  ipcMain.handle('git:babysitRead', async (_e, cwd: unknown, number: unknown) => {
+    const target = await babysitTarget(cwd, number)
+    return 'dir' in target ? readBabysit(target.dir, target.number) : target
+  })
+  ipcMain.handle('git:babysitWake', async (_e, cwd: unknown, number: unknown, wake: unknown, allow: unknown) => {
+    const target = await babysitTarget(cwd, number)
+    if (!('dir' in target)) return target
+    const raw = (wake ?? {}) as { failed?: unknown; comments?: unknown }
+    const failed = Array.isArray(raw.failed) ? raw.failed.filter((name): name is string => typeof name === 'string') : []
+    const comments = Array.isArray(raw.comments) ? raw.comments.filter((id): id is number => typeof id === 'number') : []
+    const perms = (allow ?? {}) as { push?: unknown; reply?: unknown }
+    return babysitWake(target.dir, target.number, { failed, comments }, { push: perms.push === true, reply: perms.reply === true })
+  })
+}
+
 function registerTaskIpc(): void {
   ipcMain.handle('run:start', (_e, pipeline: Pipeline, cwd: string, branch: string) =>
     runner.start(pipeline, cwd, branch)
@@ -1360,6 +1393,7 @@ function registerIpc(): void {
   registerPipelinesIpc()
   registerShellIpc()
   registerGitIpc()
+  registerBabysitIpc()
   registerWorktreeIpc()
   registerTaskIpc()
   registerRemoteIpc()

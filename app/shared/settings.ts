@@ -136,6 +136,8 @@ export interface AppSettings {
   autoCleanLeftovers: boolean
   /** Farol performs the Git actions agents ask for (status, commit, push, pull request). One switch for this machine, no per-project override. */
   gitActions: boolean
+  /** A chat whose branch has an open pull request starts babysitting it on its own. */
+  autoBabysit: boolean
 }
 
 export function defaultSettings(): AppSettings {
@@ -150,7 +152,8 @@ export function defaultSettings(): AppSettings {
     memoryWarnGb: 2,
     memoryAlertGb: 4,
     autoCleanLeftovers: false,
-    gitActions: true
+    gitActions: true,
+    autoBabysit: true
   }
 }
 
@@ -421,6 +424,7 @@ export function sanitizeSettings(raw: unknown): AppSettings {
     memoryAlertGb: gbField(s.memoryAlertGb, d.memoryAlertGb),
     autoCleanLeftovers: s.autoCleanLeftovers === true,
     gitActions: s.gitActions !== false,
+    autoBabysit: s.autoBabysit !== false,
     ...(openrouter ? { openrouter } : {}),
     ...(catalogs ? { catalogs } : {}),
     ...(keysOff.length ? { providerKeysOff: keysOff } : {}),

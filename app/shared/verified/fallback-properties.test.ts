@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest'
 import fc from 'fast-check'
 import { gitFallbackRefusal, type GitOutcome } from '../capabilities'
-import { gitActionRefusal, isGitReadAction, type GitAction } from '../git-action'
+import { gitActionRefusal, isGitHubAction, isGitReadAction, type GitAction } from '../git-action'
 
 const requests: (GitAction | undefined)[] = [
   { action: 'status' },
@@ -15,6 +15,11 @@ const requests: (GitAction | undefined)[] = [
   { action: 'commit', message: 'm' },
   { action: 'push' },
   { action: 'create_pr' },
+  { action: 'pr_view' },
+  { action: 'pr_comments' },
+  { action: 'ci_log', job: 1 },
+  { action: 'edit_pr', title: 't' },
+  { action: 'comment_pr', body: 'b' },
   undefined
 ]
 const outcomes: GitOutcome[] = ['done', 'refused', 'blocked', 'held', 'failed', 'sign-in']
@@ -33,7 +38,7 @@ describe('git and gh fallback against FarolCapabilities.dfy', () => {
       fc.property(fc.constantFrom(...requests), fc.constantFrom(...outcomes), turns, (request, outcome, turn) => {
         if (gitFallbackRefusal(request, outcome, turn) !== undefined) return
         // FallbackOnlyAfterFailure
-        expect(outcome === 'failed' || (outcome === 'sign-in' && request?.action === 'create_pr')).toBe(true)
+        expect(outcome === 'failed' || (outcome === 'sign-in' && request !== undefined && isGitHubAction(request))).toBe(true)
         // FallbackNoWiderThanAction
         expect(!turn.subagent && !turn.plan && request !== undefined && !gitActionRefusal(request, turn)).toBe(true)
         // FallbackKeepsGate
@@ -42,11 +47,13 @@ describe('git and gh fallback against FarolCapabilities.dfy', () => {
     )
   })
 
-  it('lets the chat agent fall back once the Git action failed, and gh after a missing sign-in', () => {
+  it('lets the chat agent fall back once the Git action failed, and gh for a pull request action after a missing sign-in', () => {
     const turn = { enabled: true, running: true, plan: false, shared: false, subagent: false, outstanding: false }
     for (const request of requests.filter((r) => r !== undefined)) {
       expect(gitFallbackRefusal(request, 'failed', turn)).toBeUndefined()
     }
-    expect(gitFallbackRefusal({ action: 'create_pr' }, 'sign-in', turn)).toBeUndefined()
+    for (const request of requests.filter((r) => r !== undefined)) {
+      expect(gitFallbackRefusal(request, 'sign-in', turn) === undefined).toBe(isGitHubAction(request))
+    }
   })
 })

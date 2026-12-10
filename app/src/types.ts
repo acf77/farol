@@ -8,9 +8,11 @@ import type {
   GitHookEvent,
   PipelineNode,
   PipelineTarget,
-  StepState
+  StepState,
+  TodoSnapshot
 } from '@shared/types'
 import type { ContextUsage, SavedAgentContext } from '@shared/agent-context'
+import type { BabysitCard, BabysitWatch } from '@shared/pr-babysit'
 import type { TermState } from './ansi'
 import type { PaneNode } from './layout'
 
@@ -74,6 +76,12 @@ export interface AgentQuestionCard {
   dismissed?: boolean
 }
 
+/**
+ * Opens a turn Farol woke to babysit the branch's pull request, on the `user` message whose text is
+ * the prompt it sent: what the agent was given, without the logs. See docs/plans/pr-babysit.md.
+ */
+export type AgentBabysitCard = BabysitCard
+
 /** A tool the agent called, rendered as a compact card in the transcript. */
 export interface AgentToolCard {
   /** Stable across the call's start and finish, so one card updates in place. */
@@ -83,6 +91,13 @@ export interface AgentToolCard {
   state: 'running' | 'done' | 'error'
   /** Ran without asking, because auto-approve was on. */
   auto?: boolean
+  /** The last lines of what the call printed; `outputLines` counts the whole output. */
+  output?: string
+  outputLines?: number
+  /** Epoch ms the call was seen starting, and ending; a call first seen finished has no start. */
+  startedAt?: number
+  endedAt?: number  /** Farol's todo line: the list as it was saved. */
+  todos?: TodoSnapshot[]
 }
 
 /** A tool call waiting on, or answered by, the developer. */
@@ -124,6 +139,7 @@ export interface AgentMessage {
   delegate?: AgentDelegateCard
   approval?: AgentApprovalCard
   question?: AgentQuestionCard
+  babysit?: AgentBabysitCard
   /**
    * Epoch ms, shown under user bubbles. Render-only — the session sanitizer
    * rebuilds messages as `{role, text}`, so this does not survive a restart.
@@ -159,6 +175,8 @@ export interface AgentPane extends BasePane {
   pending?: PendingMessage[]
   /** The agent's handoff note and CLI session, so the chat continues after a restart. */
   context?: SavedAgentContext
+  /** The branch's pull request this chat watches, or last watched. */
+  babysit?: BabysitWatch
   /** How full the agent's context was at its latest model call. Not saved. */
   usage?: ContextUsage
 }
