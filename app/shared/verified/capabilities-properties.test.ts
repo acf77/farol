@@ -23,10 +23,13 @@ function granted(cmd: AiCommand): { shell: boolean; network: boolean } {
 /** FarolCapabilities.dfy's Rules for the shell (R1): Build only, with network. */
 const shellRule = (plan: boolean) => ({ shell: !plan, network: !plan })
 
+/** The harnesses the chat agent runs on (FarolCapabilities.dfy's HasChatLaunch). */
+const CHAT_AGENTS = ['claude', 'antigravity'] as const
+
 describe('R1 and R3: the shell is the same on every harness (Rules, SameRulesOnEveryHarness)', () => {
   for (const { mode, plan } of modes) {
     it(`chat agent in ${mode}`, () => {
-      expect(granted(managedAiCommand('claude', 'task', undefined, { mode }))).toEqual(shellRule(plan))
+      for (const provider of CHAT_AGENTS) expect(granted(managedAiCommand(provider, 'task', undefined, { mode }))).toEqual(shellRule(plan))
       expect(managedToolRefusal('Bash', { command: 'ls' }, mode) === undefined).toBe(!plan)
     })
     for (const harness of harnesses) {
@@ -98,7 +101,7 @@ const NATIVE_FOR: Record<string, { plan: Native; build: Native; chatAgent: boole
   opencode: { chatAgent: false, plan: native(false, 'unconfined'), build: native(true, 'unconfined') },
   omp: { chatAgent: false, plan: native(false, 'unconfined'), build: native(true, 'unconfined') },
   pi: { chatAgent: false, plan: native(false, 'unconfined'), build: native(true, 'unconfined') },
-  agy: { chatAgent: false, plan: { ...native(false, 'unconfined'), approval: 'asks' }, build: native(true, 'unconfined') }
+  agy: { chatAgent: true, plan: { ...native(false, 'unconfined'), approval: 'asks' }, build: native(true, 'unconfined') }
 }
 function native(build: boolean, confine: Confiner): Native {
   return { write: build, shell: build, confine, approval: 'all' }
@@ -180,6 +183,11 @@ const READ_NATIVE: Record<string, (cmd: AiCommand) => Native> = {
     approval: 'all'
   }),
   agy: (cmd) => {
+    // The chat agent over ACP: the session's mode, and Farol answering its permission requests (acpPermissionPolicy).
+    if (cmd.acp) {
+      const plan = cmd.acp.mode === 'plan'
+      return { write: !plan, shell: !plan, confine: 'unconfined', approval: plan || cmd.acp.asks ? 'asks' : 'all' }
+    }
     const plan = flag(cmd, '--mode') === 'plan'
     const skip = cmd.args.includes('--dangerously-skip-permissions')
     return {
@@ -244,16 +252,27 @@ describe('Native settings: each launch passes NativeFor’s setting (PlanNeverWr
       }
     })
 
+    it(`Antigravity chat agent in ${mode} over ACP, with Ask first off and on`, () => {
+      for (const askApproval of [false, true]) {
+        const read = readNative(managedAiCommand('antigravity', 'task', undefined, { mode, mcp, askApproval }))
+        expect(read).toEqual({ ...NATIVE_FOR.agy[mode], ...(askApproval && !plan ? { approval: 'asks' } : {}) })
+        // Build needs Farol's confinement, and is refused without it; Plan runs as it is.
+        expect(launch(read, false) !== undefined).toBe(plan)
+        const run = launch(read, true)
+        expect(run && within(run, plan)).toBe(true)
+      }
+    })
+
     it(`Claude subagent in ${mode} with Ask first keeps the same limits`, () => {
       const cmd = subagentCommand('claude', 'task', undefined, { mode, mcp, askApproval: true })
       expect({ ...readNative(cmd), approval: 'all' }).toEqual(NATIVE_FOR.claude[mode])
     })
   }
 
-  it('the chat agent has no launch outside Claude, so NativeFor is None there and the run is refused', () => {
+  it('the chat agent has no launch outside Claude and Antigravity, so NativeFor is None there and the run is refused', () => {
     for (const provider of AI_PROVIDERS) {
       const launches = (): AiCommand => managedAiCommand(provider, 'task', undefined, { mode: 'plan' })
-      if (provider === 'claude') expect(NATIVE_FOR.claude.chatAgent).toBe(true)
+      if ((CHAT_AGENTS as readonly string[]).includes(provider)) expect(NATIVE_FOR[cliBin(provider)]?.chatAgent).toBe(true)
       else {
         expect(NATIVE_FOR[cliBin(provider)]?.chatAgent).toBe(false)
         expect(launches).toThrow()

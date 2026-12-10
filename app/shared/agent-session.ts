@@ -1,6 +1,6 @@
 /**
  * The state machine of one long-lived coding-agent session, modelled in shared/verified/FarolSession.dfy.
- * The Codex app-server adapter (board ticket T-12) is to drive it; nothing does yet.
+ * electron/acp-run.ts drives it for the Antigravity chat agent over ACP; the Codex app-server adapter (T-12) is to.
  *
  * Pure: `step` returns a new state and never changes the one it is given. It throws when `canStep` is false,
  * like VerifiedRun in shared/verified/pipeline-core.ts. The adapter sends the provider an interrupt exactly when

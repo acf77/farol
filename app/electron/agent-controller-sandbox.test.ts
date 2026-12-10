@@ -159,3 +159,88 @@ describe('how a subagent that writes is launched', () => {
     expect(refusal(build, 'claude')).toBeUndefined()
   })
 })
+
+/** An `agy acp` child that answers one turn: a session, then a reply ending with the pipelines marker. */
+function acpChild(): EventEmitter & { stdin: PassThrough; stdout: PassThrough; stderr: PassThrough; exitCode: number | null; pid: undefined } {
+  const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), exitCode: null as number | null, pid: undefined })
+  const send = (msg: object): void => {
+    child.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', ...msg })}\n`)
+  }
+  child.stdin.on('data', (chunk: Buffer) => {
+    for (const line of chunk.toString().split('\n').filter(Boolean)) {
+      const msg = JSON.parse(line) as { id?: number; method?: string }
+      if (msg.id === undefined || !msg.method) continue
+      if (msg.method === 'session/new') send({ id: msg.id, result: { sessionId: 's1', modes: { currentModeId: 'default', availableModes: [{ id: 'default' }, { id: 'plan' }] } } })
+      else if (msg.method === 'session/prompt') {
+        send({ method: 'session/update', params: { sessionId: 's1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Looked.\nFAROL_PIPELINES: []\n' } } } })
+        send({ id: msg.id, result: { stopReason: 'end_turn' } })
+      } else send({ id: msg.id, result: {} })
+    }
+  })
+  child.stdin.on('finish', () => {
+    child.exitCode = 0
+    queueMicrotask(() => child.emit('close', 0))
+  })
+  return child
+}
+
+describe('Antigravity as the chat agent', () => {
+  async function chat(mode: 'build' | 'plan', cwd = repo) {
+    spawn.mockImplementation(() => acpChild())
+    const events: AgentTaskEvent[] = []
+    const controller = new AgentController({ run: vi.fn() }, (event) => events.push(event))
+    controller.start({ ...request(mode), provider: 'antigravity', cwd })
+    await vi.waitFor(() => expect(events.some((e) => e.kind === 'status' && e.status === 'completed')).toBe(true), { timeout: 15_000 })
+    return spawn.mock.calls[0] as [string, string[], { cwd: string; stdio: string[] }]
+  }
+
+  it('runs a Plan turn over ACP in the checkout, unconfined, in agy’s plan mode', async () => {
+    const [bin, args, options] = await chat('plan')
+    expect(bin).toBe('/fake/agy')
+    expect(args).toEqual(['acp'])
+    expect(options.cwd).toBe(repo)
+    expect(options.stdio[0]).toBe('pipe')
+  }, 30_000)
+
+  it.skipIf(!canConfine())('runs a Build turn under Farol’s confinement that protects Git data and .farol', async () => {
+    const [bin, args] = await chat('build')
+    expect(bin).toBe(SANDBOX_EXEC)
+    const [, profile, cli, ...rest] = args
+    expect(cli).toBe('/fake/agy')
+    expect(rest).toEqual(['acp'])
+    expect(profile).toContain('[.][fF][aA][rR][oO][lL]')
+    expect(profile).toContain(`(require-not (subpath ${JSON.stringify(fs.realpathSync(repo))}))`)
+  }, 30_000)
+
+  it.skipIf(!canConfine())('lets a Build turn in a project subfolder write there: its checkout’s root is not protected', async () => {
+    const sub = path.join(repo, 'pkg')
+    fs.mkdirSync(sub)
+    const [bin, args] = await chat('build', sub)
+    expect(bin).toBe(SANDBOX_EXEC)
+    const profile = args[1]
+    expect(profile).not.toContain(`  (subpath ${JSON.stringify(fs.realpathSync(repo))})`)
+    expect(profile).toContain(`(subpath ${JSON.stringify(path.join(fs.realpathSync(repo), '.git'))})`)
+    expect(profile).toContain(`(require-not (subpath ${JSON.stringify(fs.realpathSync(sub))}))`)
+  }, 30_000)
+
+  it('starts no agent when the chat stops before its turn begins', async () => {
+    spawn.mockImplementation(() => acpChild())
+    const events: AgentTaskEvent[] = []
+    const controller = new AgentController({ run: vi.fn() }, (event) => events.push(event))
+    controller.start({ ...request('build'), provider: 'antigravity' })
+    controller.cancel('wire')
+    await vi.waitFor(() => expect(events.some((e) => e.kind === 'status' && e.status === 'cancelled')).toBe(true), { timeout: 15_000 })
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    expect(spawn).not.toHaveBeenCalled()
+  }, 30_000)
+
+  it('refuses a Build turn where Farol cannot confine it', async () => {
+    Object.defineProperty(process, 'platform', { value: 'linux' })
+    const events: AgentTaskEvent[] = []
+    const controller = new AgentController({ run: vi.fn() }, (event) => events.push(event))
+    controller.start({ ...request('build'), provider: 'antigravity' })
+    await vi.waitFor(() => expect(events.some((e) => e.kind === 'status' && e.status === 'needs-attention')).toBe(true), { timeout: 15_000 })
+    expect(spawn).not.toHaveBeenCalled()
+  }, 30_000)
+})
+

@@ -151,7 +151,7 @@ describe('aiCommand', () => {
 
 describe('managedAiCommand', () => {
   it('refuses providers without a native execution barrier in every launch mode', () => {
-    for (const provider of AI_PROVIDERS.filter((provider) => provider !== 'claude')) {
+    for (const provider of AI_PROVIDERS.filter((provider) => provider !== 'claude' && provider !== 'antigravity')) {
       for (const mode of ['build', 'plan'] as const) {
         expect(() => managedAiCommand(provider, 'run git', undefined, {
           mode, resume: 'old-session', askApproval: true, tools: ['Bash']
@@ -159,6 +159,24 @@ describe('managedAiCommand', () => {
       }
     }
     expect(managedGitRefusal('claude')).toBeUndefined()
+    expect(managedGitRefusal('antigravity')).toBeUndefined()
+  })
+
+  it('runs Antigravity as the chat agent over ACP: prompt, mode, resume, model and Farol’s server in the session', () => {
+    const mcp = { command: '/app/Farol', args: ['/app/mcp.js'], env: { FAROL_TOOLS: 'delegate,delegate_many' } }
+    const spec = managedAiCommand('antigravity', 'do it', 'gemini-3-pro', { mode: 'build', resume: ' s1 ', mcp, askApproval: true })
+    expect(spec.bins).toEqual(['agy'])
+    expect(spec.args).toEqual(['acp'])
+    expect(spec.acp).toEqual({
+      mode: 'build',
+      asks: true,
+      prompt: 'do it',
+      resume: 's1',
+      model: 'gemini-3-pro',
+      mcpServers: [{ name: 'farol-chat', command: '/app/Farol', args: ['/app/mcp.js'], env: [{ name: 'FAROL_TOOLS', value: 'delegate,delegate_many' }] }]
+    })
+    // Plan never asks: Farol answers every permission request no.
+    expect(managedAiCommand('antigravity', 'look', undefined, { mode: 'plan', askApproval: true }).acp).toMatchObject({ mode: 'plan', asks: false, mcpServers: [] })
   })
 
   it('keeps restricted mode, a sandboxed shell, and a closed MCP config on fresh and resumed runs', () => {
@@ -256,8 +274,8 @@ describe('managedAiCommand', () => {
     expect(managedToolRefusal('Read', {})).toBeUndefined()
   })
 
-  it('offers approval only for the supported managed provider', () => {
-    for (const provider of AI_PROVIDERS) expect(canAskApproval(provider)).toBe(provider === 'claude')
+  it('offers approval only for the chat agents that can ask', () => {
+    for (const provider of AI_PROVIDERS) expect(canAskApproval(provider)).toBe(provider === 'claude' || provider === 'antigravity')
   })
 
   it('keeps model, effort, resume, and stream output on supported launches', () => {
@@ -361,10 +379,10 @@ describe('subagentCommand', () => {
   const plan = (provider: Parameters<typeof subagentCommand>[0]) => subagentCommand(provider, 'do it', undefined, { mode: 'plan' })
   const after = (args: string[], flag: string) => args[args.indexOf(flag) + 1]
 
-  it('builds a command for every provider, and keeps the chat’s own agent on Claude', () => {
+  it('builds a command for every provider, and keeps the chat’s own agent on Claude and Antigravity', () => {
     for (const provider of AI_PROVIDERS) {
       expect(subagentCommand(provider, 'x', undefined).bins.length).toBeGreaterThan(0)
-      if (provider !== 'claude') expect(() => managedAiCommand(provider, 'x')).toThrow('cannot enforce')
+      if (provider !== 'claude' && provider !== 'antigravity') expect(() => managedAiCommand(provider, 'x')).toThrow('cannot enforce')
     }
   })
 
@@ -516,7 +534,7 @@ describe('antigravity', () => {
     expect(pickerProviders()).toContain('antigravity')
     expect(interactiveAiCommand('antigravity')).toBe('agy')
     expect(aiFixCommand('antigravity', 'REPORT.md')).toContain('agy "')
-    expect(canAskApproval('antigravity')).toBe(false)
+    expect(canAskApproval('antigravity')).toBe(true)
     expect(effortSupported('antigravity')).toBe(true)
   })
 

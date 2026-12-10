@@ -41,8 +41,12 @@
 // Tied to the code by session-properties.test.ts only: it runs random event sequences through
 // canStep and step in shared/agent-session.ts and checks theorems 1 to 5 on every reached state,
 // and that step throws exactly when canStep is false. The reducer is the only code tied to this
-// model so far. No adapter drives it yet (Codex app-server is board ticket T-12), so nothing
-// yet shows that a real provider's messages arrive as these events.
+// model so far. One adapter drives it: electron/acp-run.ts, the Antigravity chat agent over ACP
+// (acp-run.test.ts runs it against a scripted agent). It uses Start, Started, TurnStart, TurnStarted
+// (sent together, since ACP has no turn-started notice), approvals, tool calls, TurnEnded and
+// ProcessExited; it does not use Stop yet (Farol's Stop kills the turn's process, a ProcessExited),
+// Resume (each turn is a new process that resumes the agent's session by id) or subagents. Nothing
+// shows that the real agy sends its messages as that script does.
 //
 // Assumed, not proved:
 //   * The adapter feeds the reducer every provider message as the matching event, in order, and

@@ -1,5 +1,6 @@
 /** Which coding CLI an AI pipeline step invokes. */
 
+import { acpMcpServer, type AcpMcpServer } from './acp'
 import { FAILURE_REPORT_REL } from './failure'
 import { opencodeRunConfig } from './opencode-config'
 import { openCodeModel } from './openrouter'
@@ -8,6 +9,7 @@ import {
   claudeMcpConfig,
   DELEGATE_TOOLS,
   GIT_MCP_TOOLS,
+  MANAGED_MCP_SERVER_KEY,
   PIPELINE_MCP_TOOLS,
   type McpServerEntry
 } from './mcp-config'
@@ -142,9 +144,9 @@ export const AI_MODELS: Record<AiProvider, readonly AiModel[]> = {
   openrouter: []
 }
 
-/** Only the supported managed provider can ask through Farol's permission tool. */
+/** The chat agents that can ask the developer before a tool call: Claude through Farol's permission tool, Antigravity over ACP. */
 export function canAskApproval(provider: AiProvider): boolean {
-  return provider === 'claude'
+  return provider === 'claude' || provider === 'antigravity'
 }
 
 export function isAiProvider(value: unknown): value is AiProvider {
@@ -328,6 +330,8 @@ export interface AiCommand {
    * `shared/agent-stream.ts`. Absent means stdout is plain text to show as-is.
    */
   stream?: 'ndjson'
+  /** Run over the Agent Client Protocol (electron/acp-run.ts) instead of reading stdout as a stream. */
+  acp?: AcpLaunch
   /** OpenCode settings for this run only, merged into `OPENCODE_CONFIG_CONTENT` (see `opencode-config.ts`). */
   opencodeConfig?: Record<string, unknown>
   /** Environment this run adds to the CLI's (a subagent's web search on OpenCode, say). */
@@ -505,10 +509,48 @@ function managedClaudeCommand(
   }
 }
 
-/** Only a provider with a native execution barrier may run in managed Chat. */
+/**
+ * Only a provider whose writes are held out of Git metadata may be the chat agent: Claude by its own sandbox,
+ * Antigravity by Farol's (Build needs it, so macOS only; see launchRefusal in electron/agent-controller.ts).
+ */
 export function managedGitRefusal(provider: AiProvider): string | undefined {
-  if (provider === 'claude') return undefined
-  return `${AI_LABELS[provider]} cannot enforce the Git action limit. Select Claude with restricted mode support.`
+  if (provider === 'claude' || provider === 'antigravity') return undefined
+  return `${AI_LABELS[provider]} cannot enforce the Git action limit. Select Claude or Antigravity.`
+}
+
+/** A chat-agent turn over ACP: the prompt goes in `session/prompt`, Farol's MCP server in `session/new`. */
+export interface AcpLaunch {
+  mode: AgentMode
+  /** Ask the developer before each tool call the agent asks about (Build only). */
+  asks: boolean
+  prompt: string
+  resume?: string
+  model?: string
+  mcpServers: AcpMcpServer[]
+}
+
+/**
+ * Antigravity as the chat agent: `agy acp`, one session per chat, resumed each turn. Plan is agy's own plan
+ * mode; in Build Farol answers its permission requests (or asks the developer) and Farol's confinement holds
+ * its writes to the checkout, out of .git and .farol. A turn's tool focus does not narrow it.
+ */
+function managedAntigravityCommand(prompt: string, model: string | undefined, opts: ManagedAiOptions): AiCommand {
+  const plan = opts.mode === 'plan'
+  const resume = opts.resume?.trim()
+  const id = normalizeModel(model)
+  return {
+    bins: ['agy'],
+    args: ['acp'],
+    hint: ANTIGRAVITY_HINT,
+    acp: {
+      mode: plan ? 'plan' : 'build',
+      asks: !!opts.askApproval && !plan,
+      prompt,
+      ...(resume ? { resume } : {}),
+      ...(id ? { model: id } : {}),
+      mcpServers: opts.mcp ? [acpMcpServer(MANAGED_MCP_SERVER_KEY, opts.mcp)] : []
+    }
+  }
 }
 
 /** Built-ins only: a sandboxed shell, but no code interpreter, browser automation, or native subagents. */
@@ -576,6 +618,7 @@ export interface ManagedAiOptions {
 export function managedAiCommand(provider: AiProvider, prompt: string, model?: string, opts?: ManagedAiOptions): AiCommand {
   const refusal = managedGitRefusal(provider)
   if (refusal) throw new Error(refusal)
+  if (provider === 'antigravity') return managedAntigravityCommand(prompt, model, opts ?? {})
   const { resume: resumeId, mode, tools: requested, mcp, askApproval, effort } = opts ?? {}
   const plan = mode === 'plan'
   const ceiling = managedClaudeTools(modeCeiling(plan))

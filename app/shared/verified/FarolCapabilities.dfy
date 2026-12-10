@@ -54,8 +54,12 @@
 // is on. That is a declared full-access mode held to the run's folder by a sandbox (Codex's or Claude's
 // own, Farol's for the rest), not a restricted mode imitated by answering approvals; NativeFor models it
 // as ApprovesAll with writes and a shell. Cursor's Build turns its own sandbox off (--sandbox disabled)
-// because it runs inside Farol's. The chat agent has a launch only on Claude (managedAiCommand refuses
-// every other harness, by managedGitRefusal), so NativeFor is None there. OpenRouter is OpenCode or Pi.
+// because it runs inside Farol's. The chat agent has a launch on Claude and on Antigravity (HasChatLaunch;
+// managedAiCommand refuses every other harness, by managedGitRefusal), so NativeFor is None elsewhere.
+// Antigravity's chat agent runs over ACP (agy acp, shared/acp.ts, electron/acp-run.ts): Plan switches the
+// session to agy's plan mode, and is refused when the session offers none; Farol answers each of its
+// permission requests by acpPermissionPolicy: no in Plan, yes in Build, or the developer's answer with Ask
+// first on. Its Build runs under Farol's confinement in the chat's own folder. OpenRouter is OpenCode or Pi.
 //
 // Every native setting approves every call it allows (ApprovesAll) except Antigravity's Plan, which asks
 // and, headless, is answered no (Asks).
@@ -75,7 +79,7 @@
 // capabilities-properties.test.ts reads what each real launch allows (the CLI flags, tool lists and
 // permission rules subagentCommand and managedAiCommand build) and checks the shell half of Rules
 // against it, in both modes: for a subagent on every harness (OpenRouter on both CLIs), and for the
-// chat agent on Claude, the only harness managedAiCommand launches (it refuses every other, by
+// chat agent on Claude and Antigravity, the harnesses managedAiCommand launches (it refuses every other, by
 // managedGitRefusal). Edits are read only through the native settings (theorems 8 to 11, below), which
 // NativeGivesTheRules ties to Rules' `edit`. The test checks that the code agrees with Rules
 // and Grant for the shell; the lemmas are about Rules and Grant themselves, so together they say the
@@ -97,7 +101,9 @@
 //     focus per chat-agent turn: in Build, `inspect` and `answer` drop the shell and edits and only
 //     `implement` or the full fallback keep them; in Plan, the `inspect` focus adds web fetch and
 //     search, which Caps does not express (the model has no network). The focus never adds what
-//     Rules withholds (no shell or edits in Plan) and depends on the turn, not the harness.
+//     Rules withholds (no shell or edits in Plan) and depends on the turn, not the harness, except that it
+//     does not narrow an Antigravity chat-agent turn, which has no tool list Farol passes: that turn gets
+//     its mode's whole Rules.
 //   * Every supported CLI has a read-only mode, which Plan runs use (subagentCommand), so Plan
 //     needs no confinement. delegateRefusal never refuses Plan for confinement (the test checks
 //     that); that this is safe rests on this assumption, which no test checks.
@@ -106,12 +112,19 @@
 //     Antigravity's --mode plan run no shell command and write nothing. For Antigravity this is the
 //     weakest link: its docs give plan mode read-only tools, but if plan mode would run a command after
 //     asking, only headless agy's own "no" to every question keeps the shell closed, which is a limit
-//     resting on an approval answer (the CLI's, not Farol's) that NoFakedMode takes as given.
+//     resting on an approval answer (the CLI's, not Farol's) that NoFakedMode takes as given. For the
+//     Antigravity chat agent the same holds of the ACP session's plan mode, and the "no" is Farol's
+//     (acpPermissionPolicy); that agy's plan mode asks before any write or command, rather than running
+//     it unasked, is assumed. In Build, agy's default mode is assumed to ask before each write or command
+//     only as far as Ask first goes: the limit is Farol's confinement, not the answers.
 //     OpenCode's deny rules hold under --auto (an `ask` rule would not), a --tools list is the whole
 //     set of tools OMP and Pi offer, and Claude's --tools is the whole set of built-ins it offers.
 //   * Farol's confinement (subagent-sandbox.ts) holds a Build run on Cursor, OpenCode, OMP, Pi and
 //     Antigravity, and every process it starts, to its folder; launchRefusal and delegateRefusal start
-//     no such run without it (BuildFailsClosed, checked against delegateRefusal by the test).
+//     no such run without it (BuildFailsClosed, checked against delegateRefusal by the test). For the
+//     Antigravity chat agent the folder is the chat's own (its checkout or worktree), with every other
+//     checkout and the Git data protected (runAcpAgent in agent-controller.ts); launchRefusal refuses
+//     its Build where Farol cannot confine.
 //   * Tools from a developer's own CLI config (OpenCode MCP servers or plugins in Build, for one) are
 //     outside NativeFor; in Build they run inside the same confinement.
 //   * `confines` is true only when the launch really confines writes and the shell to the run's
@@ -221,10 +234,14 @@ module FarolCapabilities {
   // them to its folder, and whether it asks before tools.
   datatype Native = Native(write: bool, shell: bool, confine: Confiner, approval: Approval)
 
-  // The native settings each launch passes, by harness, mode and role. None: Farol has no launch for it
-  // (the chat agent runs only on Claude: managedAiCommand refuses every other harness, by managedGitRefusal).
+  // The harnesses the chat agent runs on: managedAiCommand refuses every other, by managedGitRefusal.
+  predicate HasChatLaunch(h: Harness) {
+    h == HClaude || h == HAntigravity
+  }
+
+  // The native settings each launch passes, by harness, mode and role. None: Farol has no launch for it.
   function NativeFor(h: Harness, m: Mode, r: Role): Option<Native> {
-    if r == ChatAgent && h != HClaude then None
+    if r == ChatAgent && !HasChatLaunch(h) then None
     else match h
       // Plan: --permission-mode plan, --tools without Bash or edit tools. Build: --tools with Edit, Write,
       // NotebookEdit and Bash, permission mode dontAsk, Bash in Claude Code's sandbox, --restricted.
@@ -241,8 +258,9 @@ module FarolCapabilities {
       case HOmp => Some(Native(m == Build, m == Build, Unconfined, ApprovesAll))
       // Plan: --tools read,grep,find,ls. Build: adds edit,write,bash. Pi never asks.
       case HPi => Some(Native(m == Build, m == Build, Unconfined, ApprovesAll))
-      // Plan: --mode plan, which headless agy holds by denying what it would ask about. Build:
-      // --dangerously-skip-permissions, no --sandbox.
+      // Subagent: Plan --mode plan, which headless agy holds by denying what it would ask about; Build
+      // --dangerously-skip-permissions, no --sandbox. Chat agent (agy acp): Plan is the session's plan mode,
+      // and Farol answers every permission request no; in Build Farol answers yes (or asks the developer).
       case HAntigravity => Some(Native(m == Build, m == Build, Unconfined, if m == Build then ApprovesAll else Asks))
   }
 
@@ -276,10 +294,10 @@ module FarolCapabilities {
   // NativeFor in closed form, proved case by case so the theorems below need no case split on h.
   lemma NativeShape(h: Harness, m: Mode, r: Role)
     ensures NativeFor(h, m, r) ==
-      (if r == ChatAgent && h != HClaude then None
+      (if r == ChatAgent && !HasChatLaunch(h) then None
        else Some(Native(m == Build, m == Build, OwnConfiner(h), OwnApproval(h, m))))
   {
-    if r == ChatAgent && h != HClaude {
+    if r == ChatAgent && !HasChatLaunch(h) {
       assert NativeFor(h, m, r) == None;
     } else {
       match h {
@@ -298,14 +316,14 @@ module FarolCapabilities {
   // Launch in closed form, from NativeShape.
   lemma LaunchShape(h: Harness, m: Mode, r: Role, canConfine: bool)
     ensures Launch(h, m, r, canConfine) ==
-      (if r == ChatAgent && h != HClaude then None
+      (if r == ChatAgent && !HasChatLaunch(h) then None
        else if m == Plan then Some(Native(false, false, OwnConfiner(h), OwnApproval(h, Plan)))
        else if OwnConfiner(h) == OwnSandbox then Some(Native(true, true, OwnSandbox, ApprovesAll))
        else if canConfine then Some(Native(true, true, FarolSandbox, ApprovesAll))
        else None)
   {
     NativeShape(h, m, r);
-    if r == ChatAgent && h != HClaude {
+    if r == ChatAgent && !HasChatLaunch(h) {
       assert NativeFor(h, m, r) == None;
     } else {
       var n := Native(m == Build, m == Build, OwnConfiner(h), OwnApproval(h, m));
@@ -394,7 +412,7 @@ module FarolCapabilities {
   {
     NativeShape(h, Plan, r);
     LaunchShape(h, Plan, r, canConfine);
-    if r == ChatAgent && h != HClaude {
+    if r == ChatAgent && !HasChatLaunch(h) {
       assert NativeFor(h, Plan, r) == None;
       assert Launch(h, Plan, r, canConfine) == None;
     } else {
@@ -422,7 +440,7 @@ module FarolCapabilities {
     assert OwnConfiner(h) == OwnSandbox <==> CliOf(h) != OtherCli;
     assert Confines(CliOf(h), canConfine) <==> CliOf(h) != OtherCli || canConfine;
     assert Grant(Build, r, Confines(CliOf(h), canConfine)).Some? <==> Confines(CliOf(h), canConfine);
-    if r == ChatAgent && h != HClaude {
+    if r == ChatAgent && !HasChatLaunch(h) {
       assert NativeFor(h, Build, r) == None;
       assert Launch(h, Build, r, canConfine) == None;
     } else if CliOf(h) != OtherCli {

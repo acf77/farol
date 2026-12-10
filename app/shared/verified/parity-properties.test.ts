@@ -30,7 +30,7 @@ function required(m: Mode, r: Role): Set<Cap> {
     ...(r === 'chat' ? (['Delegate'] as const) : [])
   ])
 }
-const hasLaunch = (h: Harness, r: Role): boolean => r === 'subagent' || h === 'claude'
+const hasLaunch = (h: Harness, r: Role): boolean => r === 'subagent' || h === 'claude' || h === 'agy'
 const ALL_BUT_WEB: Cap[] = ['Read', 'Edit', 'Shell', 'ShellNetwork']
 const OFFERS: Record<Harness, Cap[]> = {
   claude: [...ALL_BUT_WEB, 'WebFetch', 'WebSearch', 'Delegate'],
@@ -39,7 +39,7 @@ const OFFERS: Record<Harness, Cap[]> = {
   opencode: [...ALL_BUT_WEB, 'WebFetch', 'WebSearch'],
   omp: [...ALL_BUT_WEB, 'WebFetch', 'WebSearch'],
   pi: ALL_BUT_WEB,
-  agy: [...ALL_BUT_WEB, 'WebFetch', 'WebSearch']
+  agy: [...ALL_BUT_WEB, 'WebFetch', 'WebSearch', 'Delegate']
 }
 const pinned = (h: Harness, m: Mode): Cap[] =>
   h === 'codex' || h === 'omp' || h === 'agy' || (h === 'opencode' && m === 'build') ? ['UserMcp'] : []
@@ -146,10 +146,13 @@ const READ: Record<Harness, (cmd: AiCommand) => Reading> = {
     return { Read: list.includes('read'), Edit: list.includes('edit'), Shell: shell, ShellNetwork: shell }
   },
   agy: (cmd) => {
-    const plan = flag(cmd, '--mode') === 'plan'
-    const shell = cmd.args.includes('--dangerously-skip-permissions')
+    // Over ACP (the chat agent) the session's mode decides, and Farol's server rides in session/new.
+    const plan = cmd.acp ? cmd.acp.mode === 'plan' : flag(cmd, '--mode') === 'plan'
+    const shell = cmd.acp ? !plan : cmd.args.includes('--dangerously-skip-permissions')
+    const farol = cmd.acp?.mcpServers.find((s) => s.name === MANAGED_MCP_SERVER_KEY)
+    const delegate = !!farol && servedTools(Object.fromEntries(farol.env.map((e) => [e.name, e.value]))).includes('delegate')
     // Web search and URL reading are on by default, and agy loads its configured MCP servers with no flag to skip them.
-    return { Read: true, Edit: !plan, Shell: shell, ShellNetwork: shell, WebFetch: true, WebSearch: true, UserMcp: true }
+    return { Read: true, Edit: !plan, Shell: shell, ShellNetwork: shell, WebFetch: true, WebSearch: true, Delegate: delegate, UserMcp: true }
   }
 }
 
@@ -175,6 +178,13 @@ describe('Every launch has the access FarolParity.dfy gives it (Claude is the ba
       })
     }
 
+    it(`Antigravity chat agent in ${mode} over ACP, with Ask first off and on`, () => {
+      for (const askApproval of [false, true]) {
+        const cmd = managedAiCommand('antigravity', 'task', undefined, { mode, mcp: server('delegate,delegate_many'), askApproval })
+        expect(readAccess(cmd)).toEqual(sorted(access('agy', mode, 'chat')))
+      }
+    })
+
     it(`Claude chat agent in ${mode}, with Ask first off and on`, () => {
       for (const askApproval of [false, true]) {
         const tools = askApproval && mode === 'build' ? 'delegate,delegate_many,approve' : 'delegate,delegate_many'
@@ -189,8 +199,8 @@ describe('Every launch has the access FarolParity.dfy gives it (Claude is the ba
     })
   }
 
-  it('the chat agent has no launch outside Claude (OnlyClaudeChats)', () => {
-    for (const provider of AI_PROVIDERS.filter((p) => p !== 'claude')) {
+  it('the chat agent has no launch outside Claude and Antigravity (ChatAgentHarnesses)', () => {
+    for (const provider of AI_PROVIDERS.filter((p) => p !== 'claude' && p !== 'antigravity')) {
       expect(() => managedAiCommand(provider, 'task', undefined, { mode: 'plan' })).toThrow()
     }
   })
@@ -217,11 +227,12 @@ describe('FarolParity.dfy theorems hold on the tables this test reads against', 
     }
   })
 
-  it('PlanHasNoShellOrEdit and OnlyClaudeChats', () => {
+  it('PlanHasNoShellOrEdit and ChatAgentHarnesses', () => {
     for (const { h, r } of cases) {
       for (const c of ['Edit', 'Shell', 'ShellNetwork'] as const) expect(access(h, 'plan', r).has(c)).toBe(false)
     }
-    for (const h of HARNESSES.filter((x) => x !== 'claude')) for (const m of MODES) expect(access(h, m, 'chat').size).toBe(0)
+    for (const h of HARNESSES.filter((x) => x !== 'claude' && x !== 'agy')) for (const m of MODES) expect(access(h, m, 'chat').size).toBe(0)
+    for (const m of MODES) expect(sorted(access('agy', m, 'chat'))).toEqual(sorted([...required(m, 'chat'), 'UserMcp']))
   })
 
   it('WhoHasParity: Claude in Plan, Cursor in both modes, OpenCode in Plan', () => {

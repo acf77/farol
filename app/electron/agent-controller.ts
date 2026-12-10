@@ -14,6 +14,7 @@ import type {
   TurnInfo
 } from '../shared/types'
 import {
+  AI_LABELS,
   aiSelectionLabel,
   canAskApproval,
   cliFor,
@@ -28,6 +29,7 @@ import {
   normalizeEffort,
   normalizeModel,
   subagentCommand,
+  type AcpLaunch,
   type AgentEffort
 } from '../shared/ai'
 import { applyOpencodeConfig } from '../shared/opencode-config'
@@ -55,7 +57,8 @@ import {
   undoChange,
   type Capture
 } from './delegate-snapshot'
-import { canConfine, confined, confinementFor, protectedFolders } from './subagent-sandbox'
+import { runAcpTurn } from './acp-run'
+import { canConfine, confined, confinementFor, protectedFolders, seatbeltProfile } from './subagent-sandbox'
 import { addSubagentWorktree, intactWorktree, removeSubagentWorktree, type SubagentWorktree } from './subagent-worktree'
 import {
   CHECKPOINT_MAX_FILE_BYTES,
@@ -1403,17 +1406,15 @@ export class AgentController {
   async requestApproval(
     taskId: string,
     ask: { toolName: string; input: unknown; delegateId?: string },
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    /** An ACP agent's own tool kind: Farol's confinement, not Claude's tool list, holds what it may touch. */
+    native = false
   ): Promise<{ allow: boolean; message?: string }> {
     const task = this.tasks.get(taskId)
     if (!task?.running || task.cancelled) return { allow: false, message: 'This Chat turn is no longer running.' }
-    const refusal = managedToolRefusal(ask.toolName, ask.input, task.request.mode)
-    if (refusal) return { allow: false, message: refusal }
     const subagent = ask.delegateId ? task.subagents.get(ask.delegateId) : undefined
-    if (isWriteToolName(ask.toolName)) {
-      const reason = await this.writeApprovalRefusal(task, ask.input, subagent?.cwd ?? task.request.cwd)
-      if (reason) return { allow: false, message: reason }
-    }
+    const refusal = native ? undefined : await this.claudeToolRefusal(task, ask, subagent?.cwd ?? task.request.cwd)
+    if (refusal) return { allow: false, message: refusal }
     if (!task.running || task.cancelled || signal?.aborted) return { allow: false, message: 'This tool call is no longer active.' }
     if (task.allowedTools.has(ask.toolName)) {
       return { allow: true }
@@ -1440,6 +1441,13 @@ export class AgentController {
       signal?.addEventListener('abort', onAbort)
       this.emit(event)
     })
+  }
+
+  /** Why a Claude tool call may not run whatever the developer says: beyond the mode's tools, or a write outside `cwd`. */
+  private async claudeToolRefusal(task: Task, ask: { toolName: string; input: unknown }, cwd: string): Promise<string | undefined> {
+    const refusal = managedToolRefusal(ask.toolName, ask.input, task.request.mode)
+    if (refusal || !isWriteToolName(ask.toolName)) return refusal
+    return this.writeApprovalRefusal(task, ask.input, cwd)
   }
 
   /** A write may only land inside the folder `cwd` the agent works in, and never in Git metadata or the files Farol runs. */
@@ -3084,9 +3092,87 @@ export class AgentController {
    * writes never starts without the confinement its CLI needs: this holds whoever asks, as a last check.
    */
   private launchRefusal(task: Task, provider: AiProvider, subagent: { sandbox?: string } | undefined): string | undefined {
-    if (!subagent) return managedGitRefusal(provider)
+    if (!subagent) {
+      const confinable = task.request.mode === 'plan' || !needsFarolSandbox(provider) || canConfine()
+      return managedGitRefusal(provider) ?? (confinable ? undefined : `${AI_LABELS[provider]} needs Farol's confinement to build here, which only macOS has. Use Plan, or Claude.`)
+    }
     const unconfined = task.request.mode !== 'plan' && needsFarolSandbox(provider, openRouterAgent()) && !subagent.sandbox
     return unconfined ? `${provider} would run without Farol's confinement, so it was not started.` : undefined
+  }
+
+  /**
+   * The chat agent's turn over ACP (Antigravity): its own process, resumed into the chat's session. In Build it
+   * runs under Farol's confinement: writes only in the chat's folder, never in .git, .farol or another checkout.
+   */
+  private async runAcpAgent(
+    task: Task,
+    launch: { bin: string; args: string[]; acp: AcpLaunch },
+    env: Record<string, string | undefined>,
+    sink: AgentSink,
+    session: AgentSessionIo | undefined
+  ): Promise<number> {
+    const cwd = task.request.cwd
+    const start = await this.acpStart(task, launch)
+    if ('refusal' in start) {
+      if (start.refusal) sink.text(`${BLOCK_MARKER} ${start.refusal}\n`)
+      return 1
+    }
+    if (task.cancelled || task.abort.signal.aborted) return 1
+    let child: ChildProcess
+    try {
+      child = spawn(start.bin, start.args, { cwd, env, windowsHide: true, detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'pipe'] })
+    } catch (error) {
+      sink.text(`farol: ${errorMessage(error)}\n`)
+      return 127
+    }
+    this.setProcess(task, undefined, child)
+    const exited = new Promise<number>((resolve) => {
+      child.on('error', (error) => {
+        sink.text(`farol: ${error.message}\n`)
+        resolve(127)
+      })
+      child.on('close', (code) => resolve(code ?? 127))
+    })
+    const stderrText = new StringDecoder('utf8')
+    child.stderr?.on('data', (chunk: Buffer) => sink.noise(plainText(stderrText.write(chunk))))
+    // Approvals asked in this turn expire when the turn ends or the task stops.
+    const turn = new AbortController()
+    const approvals = AbortSignal.any([task.abort.signal, turn.signal])
+    try {
+      return await runAcpTurn({ stdin: child.stdin!, stdout: child.stdout! }, { cwd, ...launch.acp }, {
+        show: (shown) => (shown.kind === 'text' ? sink.text(shown.text) : sink.tool(shown)),
+        noise: (text) => sink.noise(text),
+        refuse: (reason) => sink.text(`${BLOCK_MARKER} ${reason}\n`),
+        onSession: (id) => session?.onSession(id),
+        askDeveloper: async (toolName, input) => (await this.requestApproval(task.request.id, { toolName, input }, approvals, true)).allow
+      }, exited)
+    } finally {
+      // One process per turn: the session lives on in the agent's own storage.
+      turn.abort()
+      child.stdin?.end()
+      if (child.exitCode === null && child.pid) killPidTree(child.pid)
+      await exited
+      this.setProcess(task, undefined, null)
+    }
+  }
+
+  /**
+   * What to spawn for an ACP turn. In Build, under Farol's confinement: writes only in the chat's folder, never in
+   * .git, .farol or another checkout of the repository. A refusal is why it must not start (empty when the task stopped).
+   */
+  private async acpStart(task: Task, launch: { bin: string; args: string[]; acp: AcpLaunch }): Promise<{ bin: string; args: string[] } | { refusal: string }> {
+    if (launch.acp.mode !== 'build') return { bin: launch.bin, args: launch.args }
+    const cwd = task.request.cwd
+    const own = await realPath(cwd)
+    if (!own) return { refusal: 'Cannot resolve this Chat folder, so the agent was not started.' }
+    try {
+      // The checkout holding the chat's folder is no other checkout: its root may be an ancestor of `own`.
+      const protect = (await protectedFolders(cwd, task.abort.signal)).filter((dir) => !isInside(dir, own))
+      return confined(launch.bin, launch.args, seatbeltProfile(protect, own))
+    } catch (error) {
+      if (task.abort.signal.aborted) return { refusal: '' }
+      return { refusal: `Cannot find this repository's checkouts to confine the agent, so it was not started: ${errorMessage(error)}` }
+    }
   }
 
   private runAgent(
@@ -3115,6 +3201,7 @@ export class AgentController {
       sink.text(`farol: ${spec.hint}\n`)
       return Promise.resolve(127)
     }
+    if (spec.acp) return this.runAcpAgent(task, { bin, args: spec.args, acp: spec.acp }, env, sink, opts?.session)
 
     // A streaming provider keeps its diagnostics out of the transcript, so
     // hold on to the tail and show it if the run turns out to have failed.
