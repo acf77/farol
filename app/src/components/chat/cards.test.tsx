@@ -3,7 +3,7 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { BabysitCard, BoardCard, PipelineMsgCard, ToolGroup, babysitReason } from './cards'
+import { BabysitCard, PipelineMsgCard, ToolGroup, babysitReason } from './cards'
 
 afterEach(cleanup)
 
@@ -31,6 +31,8 @@ describe('ToolGroup', () => {
     expect(screen.queryByRole('list')).toBeNull()
 
     fireEvent.click(line)
+    // Open, the rows list the calls, so the line drops its preview.
+    expect(line.textContent).toBe('Ran commands31 failed13s')
     const rows = screen.getAllByRole('listitem')
     expect(rows.map((row) => row.textContent?.split('\n')[0])).toEqual(['git diff --stat0.2s', 'npm run typecheck9.0s', 'npx vitest run cards.test.tsx3.6sFAIL cards.test.tsx'])
     // A failed call's output starts open, with how much of it is shown.
@@ -50,42 +52,6 @@ describe('ToolGroup', () => {
     render(<ToolGroup tools={[{ toolId: 't2', name: 'mcp__farol__git_status', state: 'done' }]} tight={false} />)
     expect(screen.queryByRole('button')).toBeNull()
     expect(screen.getByText('git_status')).toBeTruthy()
-  })
-})
-
-describe('BoardCard', () => {
-  it('says what the turn changed and opens the board', () => {
-    const open = vi.fn()
-    render(<BoardCard tool={{ toolId: 'b1', name: 'board', detail: 'added T-8, T-9 · moved T-9 to In progress', state: 'done' }} tight={false} onOpenBoard={open} />)
-    expect(screen.getByText('Board')).toBeTruthy()
-    expect(screen.getByText('added T-8, T-9 · moved T-9 to In progress')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: 'Open board' }))
-    expect(open).toHaveBeenCalled()
-  })
-
-  it('says the board did not change, and why, for a refused line', () => {
-    render(<BoardCard tool={{ toolId: 'b2', name: 'board', detail: 'Board not changed: No ticket T-99.', state: 'error' }} tight={false} onOpenBoard={() => undefined} />)
-    expect(screen.getByText('Board not changed')).toBeTruthy()
-    expect(screen.getByText('No ticket T-99.')).toBeTruthy()
-  })
-})
-
-describe('PipelineMsgCard for a Git action', () => {
-  const git = {
-    pipelineId: 'git:status', pipelineName: 'Git status', status: 'passed' as const,
-    startedAt: 1, tabId: 'git:t:1', git: { detail: '' }
-  }
-  const text = 'Git status done: Branch main: no remote.\n2 changed files:\n  modified: a.ts\n  added: b.ts'
-
-  it('folds the file list and has no Logs button', () => {
-    render(<PipelineMsgCard pc={git} text={text} onOpenPipeline={() => undefined} />)
-    expect(screen.queryByText('Logs')).toBeNull()
-    expect(screen.getByText('- branch main')).toBeTruthy()
-    expect(screen.queryByText(/a\.ts/)).toBeNull()
-
-    fireEvent.click(screen.getByRole('button', { name: /Show 2 changed files/ }))
-
-    expect(screen.getByText(/modified: a\.ts/)).toBeTruthy()
   })
 })
 

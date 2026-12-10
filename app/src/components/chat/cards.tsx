@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import type { AiProvider } from '@shared/types'
 import { AI_LABELS, aiModelLabel, aiSelectionLabel } from '@shared/ai'
 import type { AgentMessage, AgentPipelineStep, AgentToolCard } from '../../types'
@@ -11,7 +11,7 @@ import { plural } from '@shared/pr-babysit'
 import { Button } from '../controls'
 import { BabysitEye } from '../BabysitParts'
 import { ProviderMark } from './ProviderMark'
-import { TraceLine } from './trace'
+import { AutoMark, CallRow, OutputBox, ToolLine, ToolSpinner, toolMono, useNow } from './tool-line'
 import {
   ChevronRight,
   Spinner,
@@ -112,18 +112,6 @@ export function ChatBanner({
   )
 }
 
-/** Re-render every second while `active`, for a duration that counts up. */
-function useNow(active: boolean): number {
-  const [now, setNow] = useState(() => Date.now())
-  useEffect(() => {
-    if (!active) return
-    setNow(Date.now())
-    const timer = setInterval(() => setNow(Date.now()), 1000)
-    return () => clearInterval(timer)
-  }, [active])
-  return now
-}
-
 /** The 16px mark of a kind of tool: a page, a pencil, a terminal, a globe, a lens. */
 function ToolKindIcon({ kind }: { kind: ToolKind }) {
   const stroke = { fill: 'none', stroke: C.textMuted, strokeWidth: 1.1, strokeLinecap: 'round' as const, strokeLinejoin: 'round' as const }
@@ -165,40 +153,15 @@ function ToolKindIcon({ kind }: { kind: ToolKind }) {
   )
 }
 
-const toolMono: React.CSSProperties = { fontFamily: MONO, fontSize: 12, lineHeight: '16px' }
-
-const AutoMark = () => (
-  <span title="Ran without asking, because auto-approve is on" style={{ flex: 'none', fontSize: 11, lineHeight: '16px', color: C.faint }}>
-    auto
-  </span>
-)
-
-/** The end of what a call printed, on the one raised surface of a tool line, with a way to copy it. */
+/** The end of what a call printed, with how much of it shows. */
 function ToolOutput({ tool }: { tool: AgentToolCard }) {
-  const [copied, setCopied] = useState(false)
   const output = tool.output ?? ''
   const shown = output.split('\n').length
   const total = tool.outputLines ?? shown
-  const copy = () => {
-    void navigator.clipboard?.writeText(output).then(() => {
-      setCopied(true)
-      setTimeout(() => setCopied(false), 1500)
-    })
-  }
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: '10px 12px', margin: '2px 0 6px 26px', borderRadius: 10, background: C.sidebar, minWidth: 0 }}>
-      <pre style={{ ...toolMono, lineHeight: '18px', margin: 0, color: C.textMuted, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', userSelect: 'text' }}>{output}</pre>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 16, fontSize: 12, lineHeight: '16px', color: C.faint }}>
-        {total > shown && <span>{`Last ${shown} of ${total} lines`}</span>}
-        <button type="button" className="bf-focus bf-chat-text-btn" onClick={copy} style={{ ...textActionStyle, fontSize: 12, lineHeight: '16px' }}>
-          {copied ? 'Copied' : 'Copy'}
-        </button>
-      </div>
-    </div>
-  )
+  return <OutputBox text={output} note={total > shown ? `Last ${shown} of ${total} lines` : undefined} />
 }
 
-const callGlyph = (tool: AgentToolCard) => <StatusGlyph status={tool.state === 'running' ? 'running' : tool.state === 'error' ? 'fail' : 'pass'} />
+const callGlyph = (tool: AgentToolCard) => (tool.state === 'running' ? <ToolSpinner /> : <StatusGlyph status={tool.state === 'error' ? 'fail' : 'pass'} />)
 
 /** One call of an opened group: its status, what it ran, how long. A failed call's output starts open. */
 function ToolCallRow({ tool, now }: { tool: AgentToolCard; now: number }) {
@@ -216,25 +179,10 @@ function ToolCallRow({ tool, now }: { tool: AgentToolCard; now: number }) {
       <span style={{ flex: 'none', width: 48, textAlign: 'right', fontSize: 12, lineHeight: '16px', color: C.faint }}>{elapsed === undefined ? '' : formatElapsed(elapsed)}</span>
     </>
   )
-  const row: React.CSSProperties = { display: 'flex', alignItems: 'center', gap: 10, height: 30, minWidth: 0, width: '100%', boxSizing: 'border-box' }
   return (
-    <div role="listitem" style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
-      {tool.output ? (
-        <button
-          type="button"
-          className="bf-focus bf-tool-line"
-          aria-expanded={open}
-          aria-label={`${open ? 'Hide' : 'Show'} the output of ${what}`}
-          onClick={() => setOpen((o) => !o)}
-          style={{ ...BARE_BUTTON, ...row, textAlign: 'left', cursor: 'pointer', color: 'inherit' }}
-        >
-          {body}
-        </button>
-      ) : (
-        <div style={row}>{body}</div>
-      )}
+    <CallRow row={body} open={open} onToggle={tool.output ? () => setOpen((o) => !o) : undefined} label={`${open ? 'Hide' : 'Show'} the output of ${what}`}>
       {open && tool.output && <ToolOutput tool={tool} />}
-    </div>
+    </CallRow>
   )
 }
 
@@ -249,72 +197,24 @@ export function ToolGroup({ tools, tight }: { tools: AgentToolCard[]; tight: boo
   const running = tools.some((tool) => tool.state === 'running')
   const now = useNow(running)
   if (!first) return null
-  const kind = toolKind(first.name)
   const many = tools.length > 1
   const failed = tools.filter((tool) => tool.state === 'error').length
   const title = toolTitle(tools)
   const preview = toolPreview(tools)
   const elapsed = toolElapsed(tools, now)
   const openable = many || !!first.output || !!first.detail
-  const line = (
-    <>
-      {running ? <StatusGlyph status="running" /> : <ToolKindIcon kind={kind} />}
-      <span style={{ flex: 'none', fontSize: 14, lineHeight: '20px', color: C.text }}>{title}</span>
-      {many && (
-        <span
-          aria-label={`${tools.length} calls`}
-          style={{
-            ...toolMono,
-            fontSize: 11,
-            flex: 'none',
-            height: 18,
-            padding: '1px 6px',
-            boxSizing: 'border-box',
-            borderRadius: 9,
-            background: running ? 'oklch(0.82 0.1 300 / 0.14)' : C.sidebar,
-            color: running ? C.accent : C.textMuted
-          }}
-        >
-          {tools.length}
-        </span>
-      )}
-      {failed > 0 && <span style={{ flex: 'none', fontSize: 13, lineHeight: '20px', color: C.red }}>{many ? `${failed} failed` : 'failed'}</span>}
-      {preview && (
-        <span title={preview} style={{ ...toolMono, ...ELLIPSIS, flex: '0 1 auto', minWidth: 0, color: C.textMuted }}>
-          {preview}
-        </span>
-      )}
-      {openable && (
-        <ChevronRight
-          aria-hidden
-          size={14}
-          className="bf-tool-more"
-          style={{ flex: 'none', color: C.faint, transition: 'transform 150ms', transform: open ? 'rotate(90deg)' : undefined }}
-        />
-      )}
-      <span style={{ flex: 1, minWidth: 8 }} />
-      {!many && first.auto && <AutoMark />}
-      <span style={{ flex: 'none', minWidth: 40, textAlign: 'right', fontSize: 12, lineHeight: '16px', color: C.faint }}>
-        {elapsed === undefined ? '' : formatElapsed(elapsed)}
-      </span>
-    </>
-  )
-  const lineStyle: React.CSSProperties = { display: 'flex', alignItems: 'center', gap: 10, height: 28, width: '100%', minWidth: 0, boxSizing: 'border-box' }
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0, marginTop: tight ? -30 : 0 }}>
-      {openable ? (
-        <button
-          type="button"
-          className="bf-focus bf-tool-line"
-          aria-expanded={open}
-          onClick={() => setOpen((o) => !o)}
-          style={{ ...BARE_BUTTON, ...lineStyle, textAlign: 'left', cursor: 'pointer', color: 'inherit', borderRadius: 6 }}
-        >
-          {line}
-        </button>
-      ) : (
-        <div style={lineStyle}>{line}</div>
-      )}
+    <ToolLine
+      icon={running ? <ToolSpinner /> : <ToolKindIcon kind={toolKind(first.name)} />}
+      title={title}
+      chip={{ count: tools.length, live: running }}
+      {...(failed > 0 ? { note: many ? `${failed} failed` : 'failed' } : {})}
+      {...(preview && !(open && many) ? { preview, previewTitle: preview } : {})}
+      {...(openable ? { onToggle: () => setOpen((o) => !o), open } : {})}
+      auto={!many && !!first.auto}
+      time={elapsed === undefined ? '' : formatElapsed(elapsed)}
+      tight={tight}
+    >
       {open && many && (
         <div role="list" aria-label={title} style={{ display: 'flex', flexDirection: 'column', paddingLeft: 26, minWidth: 0 }}>
           {tools.map((tool) => (
@@ -330,52 +230,7 @@ export function ToolGroup({ tools, tight }: { tools: AgentToolCard[]; tight: boo
           {first.output && <ToolOutput tool={first} />}
         </div>
       )}
-    </div>
-  )
-}
-
-const BOARD_REFUSED = 'Board not changed: '
-
-/** What one turn did to the board, with a way to it. A refused line says so in red, and why. */
-export function BoardCard({ tool, tight, onOpenBoard }: { tool: NonNullable<AgentMessage['tool']>; tight: boolean; onOpenBoard?: (() => void) | undefined }) {
-  const failed = tool.state === 'error'
-  const detail = tool.detail ?? ''
-  const refusedOnly = failed && detail.startsWith(BOARD_REFUSED)
-  const title = refusedOnly ? 'Board not changed' : 'Board'
-  const description = refusedOnly ? detail.slice(BOARD_REFUSED.length) : detail
-  const icon = failed ? (
-    <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden>
-      <path d="M2 2l6 6M8 2l-6 6" fill="none" stroke={C.red} strokeWidth="1.3" strokeLinecap="round" />
-    </svg>
-  ) : (
-    <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke={C.faint} strokeWidth="1" aria-hidden>
-      <rect x="1" y="2" width="10" height="8" rx="1.5" />
-      <path d="M4.5 2v8M7.5 2v8" />
-    </svg>
-  )
-  return (
-    <div
-      style={{
-        display: 'flex',
-        alignItems: 'center',
-        gap: 12,
-        padding: '6px 12px',
-        marginTop: tight ? -16 : 0,
-        borderRadius: 8,
-        background: C.sidebar,
-        border: '1px solid oklch(1 0 0 / 0.05)',
-        minWidth: 0
-      }}
-    >
-      <span style={{ display: 'flex', flex: 1, minWidth: 0, color: C.textRow }} title={detail || undefined}>
-        <TraceLine icon={icon} title={title} description={description} {...(failed ? { status: 'error' as const } : {})} />
-      </span>
-      {onOpenBoard && (
-        <button type="button" className="bf-focus bf-chat-text-btn" onClick={onOpenBoard} style={{ ...textActionStyle, fontSize: 12 }}>
-          Open board
-        </button>
-      )}
-    </div>
+    </ToolLine>
   )
 }
 
@@ -776,53 +631,21 @@ export function PipelineMsgCard({
    */
   onUndo?: () => Promise<UndoResult>
 }) {
-  const nudge = useFeedbackNudge(pc.runId ?? pc.tabId, pc.status === 'passed' && !pc.git)
-  const [open, setOpen] = useState(false)
-  const toggle = () => setOpen((o) => !o)
+  const nudge = useFeedbackNudge(pc.runId ?? pc.tabId, pc.status === 'passed')
   // A long pipeline's step table would fill the chat, so it starts folded behind a Steps toggle.
   const [stepsOpen, setStepsOpen] = useState(false)
-  const steps = !pc.git && pc.steps?.length ? pc.steps : undefined
+  const steps = pc.steps?.length ? pc.steps : undefined
   const runningStep = steps && pc.status === 'running' ? steps.findIndex((s) => s.status === 'running') : -1
   const stepsLabel = steps && runningStep >= 0 ? `Step ${runningStep + 1} of ${steps.length}` : 'Steps'
-  // A Git result keeps its first line in the row; its second line names what folds under it (the file list, the hook output).
-  const [head, label, ...body] = pc.git ? text.split('\n') : [text]
-  const more = body.join('\n').trim()
-  // A status reads "Git status - branch main  2 changed files >": the branch inline, the file list folded.
-  const branch = pc.pipelineId === 'git:status' ? /Branch (.+?): /.exec(head)?.[1] : undefined
-  const rowText = branch ? `- branch ${branch}${label && !more ? ` · ${label}` : ''}` : label && !more ? `${head} ${label}` : head
   const row = (
-    <div
-      {...(more
-        ? {
-            role: 'button',
-            tabIndex: 0,
-            'aria-expanded': open,
-            'aria-label': `${open ? 'Hide' : 'Show'} ${label.replace(/:$/, '')}`,
-            className: 'bf-focus bf-icon-btn',
-            onClick: toggle,
-            onKeyDown: (e: React.KeyboardEvent) => {
-              if (e.key === 'Enter' || e.key === ' ') {
-                e.preventDefault()
-                toggle()
-              }
-            }
-          }
-        : {})}
-      style={{ display: 'flex', alignItems: 'center', gap: 14, minHeight: 20, fontSize: 14, lineHeight: '20px', ...(more ? { cursor: 'pointer', borderRadius: 6 } : {}) }}
-    >
+    <div style={{ display: 'flex', alignItems: 'center', gap: 14, minHeight: 20, fontSize: 14, lineHeight: '20px' }}>
       <span aria-hidden style={{ width: 16, height: 16, flex: 'none', display: 'grid', placeItems: 'center' }}>
         {pc.status === 'running' ? <Spinner size={16} color={C.accent} /> : <PipelineStatusMark status={pc.status} />}
       </span>
       <span style={{ flex: 1, minWidth: 0, overflowWrap: 'anywhere', fontWeight: 300, color: C.textMuted, userSelect: 'text' }}>
         <span style={{ fontWeight: 400, color: C.text }}>{pc.pipelineName}</span>
-        <span style={{ marginLeft: 6, whiteSpace: 'pre-wrap' }}>{rowText}</span>
-        {more && <span style={{ marginLeft: 6, color: C.faint }}>{label.replace(/:$/, '')}</span>}
+        <span style={{ marginLeft: 6, whiteSpace: 'pre-wrap' }}>{text}</span>
       </span>
-      {more && (
-        <span aria-hidden style={{ flex: 'none', display: 'grid', placeItems: 'center', color: C.textMuted }}>
-          <ChevronRight size={13} style={{ transition: 'transform 150ms', transform: open ? 'rotate(90deg)' : undefined }} />
-        </span>
-      )}
       {steps && (
         <button
           type="button"
@@ -836,31 +659,25 @@ export function PipelineMsgCard({
           <ChevronRight aria-hidden size={13} style={{ transition: 'transform 150ms', transform: stepsOpen ? 'rotate(90deg)' : undefined }} />
         </button>
       )}
-      {!pc.git && (
-        <button
-          type="button"
-          className="bf-focus bf-chat-text-btn"
-          onClick={() => onOpenPipeline(pc.tabId)}
-          title="Jump to this run's terminal tab"
-          style={{ flex: 'none', fontSize: 13, lineHeight: '20px', color: C.textMuted, padding: 0, border: 'none', background: 'transparent', fontFamily: 'inherit', cursor: 'pointer' }}
-        >
-          Logs
-        </button>
-      )}
+      <button
+        type="button"
+        className="bf-focus bf-chat-text-btn"
+        onClick={() => onOpenPipeline(pc.tabId)}
+        title="Jump to this run's terminal tab"
+        style={{ flex: 'none', fontSize: 13, lineHeight: '20px', color: C.textMuted, padding: 0, border: 'none', background: 'transparent', fontFamily: 'inherit', cursor: 'pointer' }}
+      >
+        Logs
+      </button>
     </div>
-  )
-  const list = more && open && (
-    <pre style={{ margin: '8px 0 0 30px', paddingLeft: 14, borderLeft: `1px solid ${C.hair}`, fontFamily: MONO, fontSize: 12, color: C.faint, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', userSelect: 'text' }}>{more}</pre>
   )
   const table = steps && stepsOpen && <PipelineStepTable steps={steps} />
   const summary = steps && pc.status !== 'running' && (
     <PipelineSummary pc={pc} steps={steps} busy={busy} onViewDiff={onViewDiff} onUndo={onUndo} />
   )
-  if (!nudge.show) return list || table || summary ? <div>{row}{list}{table}{summary}</div> : row
+  if (!nudge.show) return table || summary ? <div>{row}{table}{summary}</div> : row
   return (
     <div>
       {row}
-      {list}
       {table}
       {summary}
       <div

@@ -122,6 +122,7 @@ import {
   mergeTodos,
   needsClosingTurn,
   parseTodosValue,
+  todoSnapshot,
   todoSummary,
   type Todo,
   type TodoStore
@@ -2086,7 +2087,8 @@ export class AgentController {
       toolId: `${task.request.id}:todos:${++task.todoSeq}`,
       name: 'todo',
       detail: scan.todoFailure ?? todoSummary(task.todos),
-      state: scan.todoFailure === undefined ? 'done' : 'error'
+      state: scan.todoFailure === undefined ? 'done' : 'error',
+      ...(scan.todoFailure === undefined ? { todos: todoSnapshot(task.todos) } : {})
     })
   }
 
@@ -2105,7 +2107,8 @@ export class AgentController {
       toolId: `${task.request.id}:todos:${++task.todoSeq}`,
       name: 'todo',
       detail: 'Checking the list',
-      state: 'done'
+      state: 'done',
+      todos: todoSnapshot(task.todos)
     })
     return { kind: 'retry', rewindAttempt: true, opening: continued(todoClosingText(message)) }
   }

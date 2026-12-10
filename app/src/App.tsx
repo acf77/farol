@@ -577,6 +577,7 @@ function applyAgentToolEvent(
     ...(event.state === 'running' && !card.startedAt ? { startedAt: now } : {}),
     ...(event.state !== 'running' && card.startedAt && !card.endedAt ? { endedAt: now } : {}),
     ...(event.output ? { output: event.output, ...(event.outputLines ? { outputLines: event.outputLines } : {}) } : {}),
+    ...(event.todos ? { todos: event.todos } : {}),
     state: event.state
   }
   const message = {

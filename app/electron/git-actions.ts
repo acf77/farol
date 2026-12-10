@@ -53,7 +53,25 @@ async function commit(at: Within, message: string, files: string[], scope?: GitS
     return { ok: false, message: done.error || 'Commit failed', ...(done.hookRun ? { hookRun: done.hookRun } : {}) }
   }
   const count = `${files.length} file${files.length === 1 ? '' : 's'}`
-  return { ok: true, message: `Committed ${count}: ${(done.message ?? message).split('\n')[0]}` }
+  // The short id names the commit in Chat and lets the agent refer to it.
+  const head = await readGit(root, ['rev-parse', '--short', 'HEAD'])
+  const id = head.code === 0 ? head.out.trim() : ''
+  return { ok: true, message: `Committed ${count}${id ? ` as ${id}` : ''}: ${(done.message ?? message).split('\n')[0]}` }
+}
+
+/** A push, said as what went where: `Pushed feat/x to origin (2 commits)`. */
+async function pushBranch(root: string, scope?: GitScope): Promise<GitActionResult> {
+  const [before, info, upstream] = await Promise.all([
+    status(root),
+    gitInfo(root),
+    readGit(root, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'])
+  ])
+  const done = await push(root, scope)
+  // `origin/feat/x` names the remote before its first slash; a branch with no upstream yet goes to `remote`.
+  const remote = upstream.code === 0 ? upstream.out.trim().split('/')[0] : before.remote
+  if (!done.ok || !info.branch || !remote) return done
+  const commits = `${before.ahead} commit${before.ahead === 1 ? '' : 's'}`
+  return { ...done, message: `Pushed ${info.branch} to ${remote}${before.upstream ? ` (${commits})` : ''}` }
 }
 
 const SHOW = ['show', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames']
@@ -107,6 +125,16 @@ function commented(made: Answer<{ id?: number; url: string }>, number: number, r
   return { ok: true, message: `${what}: comment ${id ?? '(id unknown)'}, ${url || '(URL unknown)'}`, ...(id !== undefined ? { commentId: id } : {}) }
 }
 
+/** Open the branch's pull request, said as `Opened pull request #64: title — url` when GitHub named it. */
+async function openPullRequestFor(root: string, request: Extract<GitAction, { action: 'create_pr' }>): Promise<GitActionResult> {
+  const created = await createPullRequest(root, request.base, request.title, request.body)
+  const made = created.ok ? created.github?.prs[0] : undefined
+  if (!made) return { ok: created.ok, message: created.message }
+  const title = made.title ? `: ${made.title}` : ''
+  const url = made.url ? ` — ${made.url}` : ''
+  return { ok: true, message: `Opened pull request #${made.number}${title}${url}` }
+}
+
 /** A pull request action, on the checked-out branch's open pull request only (prTargetRefusal). */
 async function pullRequestAction(root: string, request: PrAction): Promise<GitActionResult> {
   const found = await openPullRequest(root)
@@ -114,10 +142,7 @@ async function pullRequestAction(root: string, request: PrAction): Promise<GitAc
   const pr = found.value
   const refused = prTargetRefusal(request, pr && { number: pr.number, jobs: pr.checks.flatMap((check) => check.job ?? []) })
   if (refused) return refused
-  if (request.action === 'create_pr') {
-    const { ok, message } = await createPullRequest(root, request.base, request.title, request.body)
-    return { ok, message }
-  }
+  if (request.action === 'create_pr') return openPullRequestFor(root, request)
   if (!pr) {
     // prTargetRefusal lets only create_pr and pr_view through without an open pull request.
     const branch = await currentBranch(root)
@@ -171,7 +196,7 @@ export async function performGitAction(
     case 'commit':
       return commit(at, request.message, request.files ?? [], scope)
     case 'push':
-      return push(root, scope)
+      return pushBranch(root, scope)
     case 'pr_view':
     case 'pr_comments':
     case 'ci_log':

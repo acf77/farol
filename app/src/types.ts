@@ -8,7 +8,8 @@ import type {
   GitHookEvent,
   PipelineNode,
   PipelineTarget,
-  StepState
+  StepState,
+  TodoSnapshot
 } from '@shared/types'
 import type { ContextUsage, SavedAgentContext } from '@shared/agent-context'
 import type { BabysitCard, BabysitWatch } from '@shared/pr-babysit'
@@ -95,7 +96,8 @@ export interface AgentToolCard {
   outputLines?: number
   /** Epoch ms the call was seen starting, and ending; a call first seen finished has no start. */
   startedAt?: number
-  endedAt?: number
+  endedAt?: number  /** Farol's todo line: the list as it was saved. */
+  todos?: TodoSnapshot[]
 }
 
 /** A tool call waiting on, or answered by, the developer. */

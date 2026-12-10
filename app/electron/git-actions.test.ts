@@ -192,7 +192,9 @@ describe('performGitAction', () => {
   it('commits only the files it is given and leaves the rest of the working tree alone', async () => {
     const repo = dirtyRepo()
     const res = await performGitAction(repo, { action: 'commit', message: 'feat: change a', files: ['a.txt'] }, repo)
-    expect(res).toEqual({ ok: true, message: 'Committed 1 file: feat: change a' })
+    // The short id names the commit in Chat.
+    const id = git(repo, 'rev-parse', '--short', 'HEAD').trim()
+    expect(res).toEqual({ ok: true, message: `Committed 1 file as ${id}: feat: change a` })
     expect(git(repo, 'log', '-1', '--format=%s').trim()).toBe('feat: change a')
     expect(committed(repo)).toBe('a.txt')
     expect(git(repo, 'status', '--porcelain').split('\n').filter(Boolean)).toEqual([
@@ -269,8 +271,15 @@ describe('performGitAction', () => {
 
     const res = await performGitAction(path.join(clone, 'sub'), { action: 'push' }, clone)
 
-    expect(res.ok).toBe(true)
+    expect(res).toMatchObject({ ok: true, message: 'Pushed feat to origin' })
     expect(git(origin, 'branch', '--list', 'feat').trim()).toBe('feat')
+
+    // Once it has an upstream, the line counts what went.
+    fs.writeFileSync(path.join(clone, 'g.txt'), 'y\n')
+    git(clone, 'add', 'g.txt')
+    git(clone, 'commit', '-qm', 'more')
+    const again = await performGitAction(clone, { action: 'push' }, clone)
+    expect(again).toMatchObject({ ok: true, message: 'Pushed feat to origin (1 commit)' })
   })
 
   it('opens a pull request from the top of the repository', async () => {
@@ -283,6 +292,18 @@ describe('performGitAction', () => {
     const res = await performGitAction(path.join(repo, 'sub'), { action: 'create_pr', base: 'main', title: 'T', body: 'B' }, repo)
     expect(res).toEqual({ ok: true, message: 'Pull request created: https://github.com/acme/repo/pull/7' })
     expect(createPullRequest).toHaveBeenCalledWith(fs.realpathSync(repo), 'main', 'T', 'B')
+  })
+
+  it('names the pull request it opened by number and title', async () => {
+    const repo = dirtyRepo()
+    const url = 'https://github.com/acme/repo/pull/64'
+    createPullRequest.mockResolvedValue({
+      ok: true,
+      message: `Pull request created: ${url}`,
+      github: { available: true, prs: [{ number: 64, title: 'Group tool calls', hasConflicts: false, url }] }
+    })
+    const res = await performGitAction(repo, { action: 'create_pr' }, repo)
+    expect(res).toEqual({ ok: true, message: `Opened pull request #64: Group tool calls — ${url}` })
   })
 
   it('does not commit, push or open a pull request once the checkout has left the branch the turn began on', async () => {

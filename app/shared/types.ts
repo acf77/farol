@@ -161,6 +161,12 @@ export interface GitChanged {
 }
 
 /** An agent had Farol perform a Git action: the Git log and the status follow it. */
+/** One item of a chat's todo list, as its line in Chat shows it. */
+export interface TodoSnapshot {
+  content: string
+  status: 'pending' | 'in_progress' | 'completed' | 'cancelled'
+}
+
 export interface GitActionEvent {
   projectPath: string
   action: 'status' | 'diff' | 'log' | 'show' | 'commit' | 'push' | 'create_pr' | 'pr_view' | 'pr_comments' | 'ci_log' | 'edit_pr' | 'comment_pr'
@@ -483,6 +489,8 @@ export type AgentTaskEvent =
       /** The last lines of what the call printed, once it ends; `outputLines` counts them all. */
       output?: string
       outputLines?: number
+      /** On Farol's `todo` card: the list as it was saved, for the line's progress and its open list. */
+      todos?: TodoSnapshot[]
     }
   /**
    * The agent (or a subagent, `delegateId`) asks to run a tool; repeats with

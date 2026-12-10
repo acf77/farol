@@ -4,6 +4,7 @@
  */
 
 import type { AgentMessage, AgentToolCard } from './types'
+import { isToolLine } from './git-lines'
 
 export type ToolKind = 'command' | 'read' | 'edit' | 'search' | 'fetch' | 'web' | 'other'
 
@@ -34,8 +35,16 @@ const groupKey = (tool: AgentToolCard): string => {
   return kind === 'other' ? `other:${tool.name}` : kind
 }
 
-/** The board's calls have their own card and are never grouped. */
-const groupable = (m: AgentMessage | undefined): m is AgentMessage & { tool: AgentToolCard } => !!m?.tool && m.tool.name !== 'board'
+/** The board and the todo list have their own lines and are never grouped. */
+const OWN_LINES = new Set(['board', 'todo'])
+const groupable = (m: AgentMessage | undefined): m is AgentMessage & { tool: AgentToolCard } => !!m?.tool && !OWN_LINES.has(m.tool.name)
+
+/** Whether the message drawn above `i` (past what `skip` hides) is a tool line, so `i` stacks close under it. */
+export function lineAbove(messages: AgentMessage[], i: number, skip: (m: AgentMessage, j: number) => boolean = () => false): boolean {
+  let prev = i - 1
+  while (prev >= 0 && skip(messages[prev]!, prev)) prev--
+  return isToolLine(messages[prev])
+}
 
 export interface ToolGroupAt {
   tools: AgentToolCard[]
@@ -48,22 +57,22 @@ export interface ToolGroupAt {
  * belongs to a group that started earlier. Messages `skip` says show nothing (a todo line between
  * two calls) do not break a group.
  */
-export function toolGroupAt(messages: AgentMessage[], i: number, skip: (m: AgentMessage) => boolean = () => false): ToolGroupAt | undefined {
+export function toolGroupAt(messages: AgentMessage[], i: number, skip: (m: AgentMessage, j: number) => boolean = () => false): ToolGroupAt | undefined {
   const first = messages[i]
   if (!groupable(first)) return undefined
   const key = groupKey(first.tool)
   let prev = i - 1
-  while (prev >= 0 && skip(messages[prev]!)) prev--
+  while (prev >= 0 && skip(messages[prev]!, prev)) prev--
   const before = messages[prev]
   if (groupable(before) && groupKey(before.tool) === key) return undefined
   const tools = [first.tool]
   for (let j = i + 1; j < messages.length; j++) {
     const m = messages[j]!
-    if (skip(m)) continue
+    if (skip(m, j)) continue
     if (!groupable(m) || groupKey(m.tool) !== key) break
     tools.push(m.tool)
   }
-  return { tools, tight: !!before?.tool }
+  return { tools, tight: isToolLine(before) }
 }
 
 /* ---------------------------------------------------------------- the line */

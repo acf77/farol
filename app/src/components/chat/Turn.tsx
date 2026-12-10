@@ -2,9 +2,11 @@ import type { AiProvider } from '@shared/types'
 import type { AgentMessage } from '../../types'
 import { C } from '../../theme'
 import { MarkdownBody, stripControlMarkers } from '../../markdown'
-import { toolGroupAt } from '../../tool-groups'
+import { lineAbove, toolGroupAt } from '../../tool-groups'
+import { gitGroupAt, isGitRead, todoLineHidden } from '../../git-lines'
+import { BoardLine, GitLine, GitReadGroup, TodoLine } from './farol-lines'
 import { Button } from '../controls'
-import { ApprovalCard, AssistantFooter, BabysitCard, BoardCard, DelegateCard, PipelineMsgCard, QuestionCard, ToolGroup, type UndoResult } from './cards'
+import { ApprovalCard, AssistantFooter, BabysitCard, DelegateCard, PipelineMsgCard, QuestionCard, ToolGroup, type UndoResult } from './cards'
 
 /**
  * An assistant message that says nothing once Farol's control lines are gone, such as a todo line sent
@@ -83,11 +85,20 @@ export function Turn({
     const { requestId } = m.approval
     return <ApprovalCard card={m.approval} {...(onApprove ? { onDecide: (d) => onApprove(requestId, d) } : {})} />
   }
-  if (m.tool?.name === 'board') return <BoardCard tool={m.tool} tight={!!messages[i - 1]?.tool} onOpenBoard={onOpenBoard} />
+  // What draws nothing: an empty reply between calls, and a todo line that repeats the list above it.
+  const hidden = (x: AgentMessage, j: number): boolean => quiet(x) || todoLineHidden(messages, j)
+  if (m.tool?.name === 'board') return <BoardLine tool={m.tool} tight={lineAbove(messages, i, hidden)} onOpenBoard={onOpenBoard} />
+  if (m.tool?.name === 'todo') return todoLineHidden(messages, i) ? null : <TodoLine tool={m.tool} tight={lineAbove(messages, i, hidden)} />
   if (m.tool) {
     // A burst of calls of one kind is one line, drawn by the first; the rest draw nothing.
-    const group = toolGroupAt(messages, i, quiet)
+    const group = toolGroupAt(messages, i, hidden)
     return group ? <ToolGroup tools={group.tools} tight={group.tight} /> : null
+  }
+  if (m.pipeline?.git) {
+    // Git reads next to each other fold into one line, drawn by the first; a write stands alone.
+    if (!isGitRead(m.pipeline)) return <GitLine pc={m.pipeline} tight={lineAbove(messages, i, hidden)} onViewDiff={onViewDiff} />
+    const group = gitGroupAt(messages, i, hidden)
+    return group ? <GitReadGroup cards={group.cards.map((c) => c.pc)} tight={group.tight} onViewDiff={onViewDiff} /> : null
   }
   if (m.delegate) return <DelegateTurn card={m.delegate} i={i} messages={messages} busy={isBusy} onUndo={onUndoDelegate} />
 
