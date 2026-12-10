@@ -29,6 +29,10 @@ import { remoteAccount } from '../remote-account'
 import { C, MONO, UI, ELLIPSIS, EYEBROW, BARE_BUTTON } from '../theme'
 import { BranchDropdown } from './controls'
 import { StatusGlyph as SharedStatusGlyph, Stroke } from './icons'
+import { BABYSIT_BUDGETS, DEFAULT_BABYSIT_BUDGET, type BabysitWatch } from '@shared/pr-babysit'
+import type { BabysitRead } from '@shared/pr-babysit-read'
+import { ago, babysitLine, fixesLabel } from '../babysit'
+import { BabysitEye, BabysitGlyph } from './BabysitParts'
 
 interface Props extends ReturnType<typeof useGitPanel> {
   branch: string
@@ -36,6 +40,8 @@ interface Props extends ReturnType<typeof useGitPanel> {
   remotes: string[]
   provider: AiProvider
   model?: string
+  /** Babysitting the open pull request from the chat; absent, the row is not shown. */
+  babysit?: GitBabysit | undefined
 }
 
 /* ---------------------------------------------------------------- type and layout, from Paper */
@@ -804,6 +810,160 @@ function MergeBlock({
   )
 }
 
+/** What the pull request view needs to babysit the branch's pull request from its chat. */
+export interface GitBabysit {
+  /** The chat's watch; shown only when it is of the pull request on screen. */
+  watch?: BabysitWatch | undefined
+  read?: BabysitRead | undefined
+  turnRunning: boolean
+  /** Set when the chat in view does not work in this checkout, so it cannot watch this pull request. */
+  blocked?: string | undefined
+  /** Returns why it could not start. */
+  onStart: (opts: { budget: number; push: boolean; reply: boolean }) => Promise<string | undefined>
+  onStop: () => void
+  onKeepGoing: () => void
+}
+
+function Check({ on, label, onChange }: { on: boolean; label: string; onChange: (on: boolean) => void }) {
+  return (
+    <label style={{ display: 'flex', alignItems: 'center', gap: 10, height: 20, cursor: 'pointer', ...ui13, color: on ? C.text : C.textMuted }}>
+      <input type="checkbox" className="bf-focus" checked={on} onChange={(event) => onChange(event.target.checked)} style={{ width: 14, height: 14, margin: 0, accentColor: C.accent, cursor: 'pointer' }} />
+      {label}
+    </label>
+  )
+}
+
+/** Choosing how to babysit, in place of the row: the fix budget and the two permissions. */
+function BabysitForm({ onStart, onCancel }: { onStart: GitBabysit['onStart']; onCancel: () => void }) {
+  const [budget, setBudget] = useState<number>(DEFAULT_BABYSIT_BUDGET)
+  const [push, setPush] = useState(true)
+  const [reply, setReply] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [refused, setRefused] = useState<string>()
+  const start = () => {
+    setBusy(true)
+    setRefused(undefined)
+    void onStart({ budget, push, reply }).then((why) => {
+      setBusy(false)
+      if (why) setRefused(why)
+      else onCancel()
+    })
+  }
+  return (
+    <div style={{ ...col(14), paddingTop: 12, borderTop: `1px solid ${C.hair}` }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 12, height: 20 }}>
+        <BabysitEye on />
+        <span style={{ ...ui13, color: C.text }}>Babysit in Chat</span>
+      </div>
+      <div style={{ ...between, paddingLeft: 28 }}>
+        <span style={{ ...note12, color: C.textMuted }}>Fixes before it asks you</span>
+        <div role="radiogroup" aria-label="Fixes before it asks you" style={{ display: 'flex', gap: 12 }}>
+          {BABYSIT_BUDGETS.map((n) => (
+            <button
+              key={n}
+              type="button"
+              role="radio"
+              aria-checked={budget === n}
+              className="bf-focus bf-link-btn"
+              onClick={() => setBudget(n)}
+              style={{
+                ...bare,
+                ...ui13,
+                cursor: 'pointer',
+                color: budget === n ? C.text : C.faint,
+                textDecoration: budget === n ? 'underline' : 'none',
+                textDecorationColor: C.accent,
+                textUnderlineOffset: 4
+              }}
+            >
+              {n}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div style={{ ...col(10), paddingLeft: 28 }}>
+        <Check on={push} label="Push fixes" onChange={setPush} />
+        <Check on={reply} label="Reply to reviewers" onChange={setReply} />
+      </div>
+      {refused && <span role="alert" style={{ ...note12, paddingLeft: 28, color: C.red }}>{refused}</span>}
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 16, paddingTop: 4 }}>
+        <TextAction onClick={onCancel}>Cancel</TextAction>
+        <button
+          type="button"
+          className="bf-focus bf-btn-primary"
+          disabled={busy}
+          onClick={start}
+          style={{ ...bare, ...ui13, flex: 'none', height: 28, padding: '0 14px', borderRadius: 14, fontWeight: 500, background: C.accent, color: C.accentInk, cursor: busy ? 'default' : 'pointer', opacity: busy ? 0.6 : 1 }}
+        >
+          {busy ? 'Starting…' : 'Start babysitting'}
+        </button>
+      </div>
+    </div>
+  )
+}
+
+/**
+ * One quiet row under the checks: start babysitting from here, see that the chat watches and
+ * stop it, or read why it stopped. The panel's accent stays on merge.
+ */
+function BabysitRow({ pr, babysit }: { pr: PullRequest; babysit: GitBabysit }) {
+  const [form, setForm] = useState(false)
+  const watch = babysit.watch?.pr === pr.number ? babysit.watch : undefined
+  if (form) return <BabysitForm onStart={babysit.onStart} onCancel={() => setForm(false)} />
+  const rowStyle: CSSProperties = { display: 'flex', alignItems: 'center', gap: 12, minHeight: 44, paddingTop: 8, borderTop: `1px solid ${C.hair}` }
+  if (!watch) {
+    return (
+      <button
+        type="button"
+        className="bf-focus bf-link-btn"
+        disabled={!!babysit.blocked}
+        title={babysit.blocked ?? 'Watch this pull request from Chat'}
+        onClick={() => setForm(true)}
+        style={{ ...bare, ...rowStyle, width: '100%', textAlign: 'left', cursor: babysit.blocked ? 'default' : 'pointer' }}
+      >
+        <BabysitEye />
+        <span style={col(0)}>
+          <span style={{ ...ui13, color: babysit.blocked ? C.textMuted : C.text }}>Babysit in Chat</span>
+          <span style={{ ...note12, color: C.textMuted }}>{babysit.blocked ?? 'Wakes on failed checks and reviews'}</span>
+        </span>
+      </button>
+    )
+  }
+  const line = babysitLine(watch, babysit.read, babysit.turnRunning)
+  const watching = watch.state.status === 'watching'
+  return (
+    <div role="status" style={rowStyle}>
+      <BabysitGlyph tone={line.tone} />
+      <span style={{ ...col(0), flex: 1, minWidth: 0 }}>
+        {watching ? (
+          <>
+            <span style={{ ...ui13, ...ELLIPSIS, color: C.text }}>Babysitting in this branch's chat</span>
+            <span style={{ ...note12, color: C.textMuted }}>
+              {`${fixesLabel(watch)} used${watch.checkedAt ? ` · checked ${ago(watch.checkedAt)}` : ''}`}
+            </span>
+          </>
+        ) : (
+          <span style={{ ...ui13, color: C.text, overflowWrap: 'anywhere' }}>
+            {line.words}
+            {line.detail && <span style={{ display: 'block', ...note12, color: C.textMuted }}>{line.detail}</span>}
+          </span>
+        )}
+      </span>
+      {watching ? (
+        <button type="button" className="bf-focus bf-link-btn" onClick={babysit.onStop} style={{ ...bare, ...ui13, flex: 'none', color: C.red, cursor: 'pointer' }}>
+          Stop
+        </button>
+      ) : line.action === 'keep-going' ? (
+        <button type="button" className="bf-focus bf-link-btn" onClick={babysit.onKeepGoing} style={{ ...bare, ...ui13, flex: 'none', color: C.accent, cursor: 'pointer' }}>
+          Keep going
+        </button>
+      ) : (
+        <TextAction disabled={!!babysit.blocked} title={babysit.blocked} onClick={() => setForm(true)}>Start again</TextAction>
+      )}
+    </div>
+  )
+}
+
 function OpenPr({
   pr,
   base,
@@ -812,7 +972,8 @@ function OpenPr({
   mergeStrategy,
   onMergeStrategy,
   onFixConflicts,
-  onMergePr
+  onMergePr,
+  babysit
 }: {
   pr: PullRequest
   base: string
@@ -822,21 +983,30 @@ function OpenPr({
   onMergeStrategy: (strategy: MergeStrategy) => void
   onFixConflicts: () => void
   onMergePr: (strategy: MergeStrategy, pr: MergedPr) => void
+  babysit?: GitBabysit | undefined
 }) {
   const checks = pr.checks
   const waiting = checks?.state === 'pending' || checks?.state === 'failed'
+  const row = babysit && <BabysitRow pr={pr} babysit={babysit} />
   return (
     <>
       <PrHead label={`#${pr.number} · ${pr.isDraft ? 'Draft' : 'Open'}`} title={pr.title} url={pr.url} />
       {facts.hasConflict ? (
-        <ConflictBlock files={facts.conflictFiles} base={base} facts={facts} gitAction={gitAction} onFix={onFixConflicts} />
+        <>
+          <ConflictBlock files={facts.conflictFiles} base={base} facts={facts} gitAction={gitAction} onFix={onFixConflicts} />
+          {babysit?.watch?.pr === pr.number && row}
+        </>
       ) : waiting && checks ? (
         <>
           <ChecksBlock checks={checks} />
+          {row}
           <Pill disabled onClick={() => undefined}>{checks.state === 'failed' ? 'Checks failing' : 'Waiting for checks'}</Pill>
         </>
       ) : (
-        <MergeBlock pr={pr} base={base} checks={checks} mergeStrategy={mergeStrategy} gitAction={gitAction} onMergeStrategy={onMergeStrategy} onMergePr={onMergePr} />
+        <>
+          {row}
+          <MergeBlock pr={pr} base={base} checks={checks} mergeStrategy={mergeStrategy} gitAction={gitAction} onMergeStrategy={onMergeStrategy} onMergePr={onMergePr} />
+        </>
       )}
     </>
   )
@@ -969,8 +1139,10 @@ function PullRequestTab({
   onNewPr,
   onMergeStrategy,
   onMergePr,
+  babysit,
   ...form
 }: Omit<NewPrProps, 'facts' | 'status' | 'github'> & {
+  babysit?: GitBabysit | undefined
   status: GitStatus | null
   github: GitHubInfo | null
   mergedPr: MergedPr | null
@@ -992,6 +1164,7 @@ function PullRequestTab({
         onMergeStrategy={onMergeStrategy}
         onFixConflicts={form.onFixConflicts}
         onMergePr={onMergePr}
+        babysit={babysit}
       />
     )
   }
@@ -1206,7 +1379,8 @@ export default function GitPane({
   createPr,
   mergePr,
   resolveConflicts,
-  setConflictBase
+  setConflictBase,
+  babysit
 }: Props) {
   const [prBase, setPrBase] = useState<string | null>(null)
   const [mergeStrategy, setMergeStrategy] = useState<MergeStrategy | ''>('squash')
@@ -1254,7 +1428,8 @@ export default function GitPane({
       void mergePr(strategy, merged)
       setMergeStrategy('squash')
     },
-    onSignIn: () => void remoteAccount.signIn().then(() => refresh())
+    onSignIn: () => void remoteAccount.signIn().then(() => refresh()),
+    babysit
   }
 
   return (

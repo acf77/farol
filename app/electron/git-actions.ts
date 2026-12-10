@@ -1,11 +1,12 @@
 import path from 'path'
-import { formatGitStatus, parseGitAction, type GitAction, type GitActionResult } from '../shared/git-action'
+import { formatGitStatus, parseGitAction, prTargetRefusal, type GitAction, type GitActionResult } from '../shared/git-action'
 import { isSecretPath } from '../shared/git-status'
 import { gitArgs, gitNamesArgs } from '../shared/git-step'
+import { cutJobLog, cutToLimit, formatPrComments, formatPrView } from '../shared/pull-request'
 import { execCli } from './exec-cli'
 import { isInside, realPath } from './confine'
-import { alone, commitAll, info as gitInfo, push, refusal, repoRoot, status, type GitScope } from './git'
-import { createPullRequest } from './github'
+import { alone, commitAll, currentBranch, info as gitInfo, push, refusal, repoRoot, status, type GitScope } from './git'
+import { commentOnPullRequest, createPullRequest, editPullRequest, jobLog, openPullRequest, pullRequestComments, type Answer } from './github'
 
 /**
  * Perform one Git action for an agent, the way the Git panel would. Commit and push go
@@ -56,7 +57,6 @@ async function commit(at: Within, message: string, files: string[], scope?: GitS
 }
 
 const SHOW = ['show', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames']
-const READ_LIMIT = 40_000
 
 const readGit = (root: string, args: string[]) =>
   execCli('git', root, ['--no-pager', ...args], 10_000, { GIT_OPTIONAL_LOCKS: '0' })
@@ -77,7 +77,7 @@ async function showCommit(root: string, ref: string): Promise<string | undefined
  * A diff, log or show. A tracked .env or key must not reach the agent's prompt, so such files
  * are left out of the patch, as in a diff step.
  */
-async function readAction({ root, spec }: Within, request: GitAction): Promise<GitActionResult> {
+async function readAction({ root, spec }: Within, request: Extract<GitAction, { action: 'diff' | 'log' | 'show' }>): Promise<GitActionResult> {
   const commitId = request.action === 'show' ? await showCommit(root, request.ref) : undefined
   if (request.action === 'show' && !commitId) return { ok: false, message: 'Git show needs a commit.' }
   const names = readNames(request.action, commitId)?.concat(spec)
@@ -87,11 +87,57 @@ async function readAction({ root, spec }: Within, request: GitAction): Promise<G
   const excluded = hidden.map((p) => `:(top,exclude,literal)${p}`)
   const result = await readGit(
     root,
-    commitId ? [...SHOW, commitId, '--', ...spec, ...excluded] : [...gitArgs({ op: request.action }, hidden), ...spec]
+    request.action === 'show' ? [...SHOW, commitId ?? '', '--', ...spec, ...excluded] : [...gitArgs({ op: request.action }, hidden), ...spec]
   )
   const output = result.code === 0 ? result.out : result.err
-  const cut = output.length > READ_LIMIT ? `${output.slice(0, READ_LIMIT)}\n[Output cut at ${READ_LIMIT} characters.]` : output
-  return { ok: result.code === 0, message: cut || 'No output.' }
+  return { ok: result.code === 0, message: cutToLimit(output) || 'No output.' }
+}
+
+type PrAction = Extract<GitAction, { action: 'pr_view' | 'pr_comments' | 'ci_log' | 'create_pr' | 'edit_pr' | 'comment_pr' }>
+
+/** What the agent is told about `answer`: `say` words a value; a failure says why. */
+const told = <T>(answer: Answer<T>, say: (value: T) => string): GitActionResult =>
+  answer.ok ? { ok: true, message: say(answer.value) } : answer
+
+/** `made`, said to the agent; its id rides along so babysitting never wakes on Farol's own comment. */
+function commented(made: Answer<{ id?: number; url: string }>, number: number, replyTo?: number): GitActionResult {
+  if (!made.ok) return made
+  const { id, url } = made.value
+  const what = replyTo ? `Replied to review comment ${replyTo} on pull request #${number}` : `Commented on pull request #${number}`
+  return { ok: true, message: `${what}: comment ${id ?? '(id unknown)'}, ${url || '(URL unknown)'}`, ...(id !== undefined ? { commentId: id } : {}) }
+}
+
+/** A pull request action, on the checked-out branch's open pull request only (prTargetRefusal). */
+async function pullRequestAction(root: string, request: PrAction): Promise<GitActionResult> {
+  const found = await openPullRequest(root)
+  if (!found.ok) return found
+  const pr = found.value
+  const refused = prTargetRefusal(request, pr && { number: pr.number, jobs: pr.checks.flatMap((check) => check.job ?? []) })
+  if (refused) return refused
+  if (request.action === 'create_pr') {
+    const { ok, message } = await createPullRequest(root, request.base, request.title, request.body)
+    return { ok, message }
+  }
+  if (!pr) {
+    // prTargetRefusal lets only create_pr and pr_view through without an open pull request.
+    const branch = await currentBranch(root)
+    return { ok: true, message: `No pull request is open for ${branch ? `branch ${branch}` : 'this checkout'}.` }
+  }
+  const { number } = pr
+  switch (request.action) {
+    case 'pr_view':
+      return { ok: true, message: formatPrView(pr) }
+    case 'pr_comments':
+      return told(await pullRequestComments(root, number), formatPrComments)
+    case 'ci_log':
+      return told(await jobLog(root, request.job), (log) => `Log of job ${request.job}:\n${cutJobLog(log)}`)
+    case 'edit_pr': {
+      const { action: _, ...edit } = request
+      return told(await editPullRequest(root, number, edit), (url) => `Pull request #${number} updated${url ? `: ${url}` : '.'}`)
+    }
+    case 'comment_pr':
+      return commented(await commentOnPullRequest(root, number, request.body, request.replyTo), number, request.replyTo)
+  }
 }
 
 /**
@@ -126,13 +172,17 @@ export async function performGitAction(
       return commit(at, request.message, request.files ?? [], scope)
     case 'push':
       return push(root, scope)
+    case 'pr_view':
+    case 'pr_comments':
+    case 'ci_log':
+      return pullRequestAction(root, request)
     case 'create_pr':
-      // It takes its turn on the checkout like a commit or a push, and is refused in that turn the same way.
+    case 'edit_pr':
+    case 'comment_pr':
+      // A write takes its turn on the checkout like a commit or a push, and is refused in that turn the same way.
       return alone(root, async () => {
         const refused = await refusal(root, scope)
-        if (refused) return { ok: false, message: refused }
-        const { ok, message } = await createPullRequest(root, request.base, request.title, request.body)
-        return { ok, message }
+        return refused ? { ok: false, message: refused } : pullRequestAction(root, request)
       })
   }
 }

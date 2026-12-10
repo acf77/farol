@@ -2,8 +2,9 @@ import type { AiProvider } from '@shared/types'
 import type { AgentMessage } from '../../types'
 import { C } from '../../theme'
 import { MarkdownBody, stripControlMarkers } from '../../markdown'
+import { toolGroupAt } from '../../tool-groups'
 import { Button } from '../controls'
-import { ApprovalCard, AssistantFooter, BoardCard, DelegateCard, PipelineMsgCard, QuestionCard, ToolCard, type UndoResult } from './cards'
+import { ApprovalCard, AssistantFooter, BabysitCard, BoardCard, DelegateCard, PipelineMsgCard, QuestionCard, ToolGroup, type UndoResult } from './cards'
 
 /**
  * An assistant message that says nothing once Farol's control lines are gone, such as a todo line sent
@@ -49,6 +50,11 @@ export function Turn({
   onUndoDelegate?: (delegateId: string, restore: boolean) => Promise<UndoResult>
   onApprove?: (requestId: string, decision: 'once' | 'chat' | 'deny') => void
 }) {
+  if (m.babysit) {
+    // A woken turn's prompt carries logs, so it shows as its card. Open while that turn is the one running.
+    const live = isBusy && !messages.slice(i + 1).some((x) => x.role === 'user')
+    return <BabysitCard card={m.babysit} defaultOpen={live} />
+  }
   if (m.role === 'user') {
     return (
       <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 8 }}>
@@ -78,7 +84,11 @@ export function Turn({
     return <ApprovalCard card={m.approval} {...(onApprove ? { onDecide: (d) => onApprove(requestId, d) } : {})} />
   }
   if (m.tool?.name === 'board') return <BoardCard tool={m.tool} tight={!!messages[i - 1]?.tool} onOpenBoard={onOpenBoard} />
-  if (m.tool) return <ToolCard tool={m.tool} tight={!!messages[i - 1]?.tool} />
+  if (m.tool) {
+    // A burst of calls of one kind is one line, drawn by the first; the rest draw nothing.
+    const group = toolGroupAt(messages, i, quiet)
+    return group ? <ToolGroup tools={group.tools} tight={group.tight} /> : null
+  }
   if (m.delegate) return <DelegateTurn card={m.delegate} i={i} messages={messages} busy={isBusy} onUndo={onUndoDelegate} />
 
   const pc = m.pipeline

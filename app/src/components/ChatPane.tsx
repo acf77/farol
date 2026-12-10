@@ -9,6 +9,8 @@ import { Button } from './controls'
 import { Spinner } from './icons'
 import { ChatBanner, type UndoResult } from './chat/cards'
 import { ComposerBox, showComposerFreshStartLink } from './chat/Composer'
+import { BabysitPill, type BabysitPillProps } from './chat/BabysitPill'
+import { pillVisible } from '../babysit'
 import { Turn } from './chat/Turn'
 import ScrollToLatest from './ScrollToLatest'
 
@@ -63,6 +65,8 @@ interface Props {
   composerRef?: React.RefObject<HTMLTextAreaElement>
   /** Shown in the greeting once the login service supplies it; omitted, the greeting is just the time of day. */
   userName?: string
+  /** The pull request this chat watches; its pill floats above the input. */
+  babysit?: Omit<BabysitPillProps, 'turnRunning'> | undefined
 }
 
 const STICK_SLACK = 80
@@ -406,7 +410,8 @@ export default function ChatPane({
   chatClearedNotice,
   onDismissChatCleared,
   composerRef,
-  userName
+  userName,
+  babysit
 }: Props) {
   const provider = normalizeAi(pane ? pane.provider : defaultProvider)
   const model = normalizeModel(pane ? pane.model : defaultModel)
@@ -541,6 +546,7 @@ export default function ChatPane({
         placeholder={isEmpty ? 'What are we breaking today?' : 'Reply to the agent…'}
         hasRequired={!isEmpty && pipelines.some((p) => p.mandatory && p.nodes.length > 0)}
         starters={isEmpty && usable && starters.length ? <StarterPills starters={starters} onPick={(prompt) => sendTextRef.current(prompt)} /> : undefined}
+        above={babysit && pillVisible(babysit.watch, messages) ? <BabysitPill {...babysit} turnRunning={isBusy} /> : undefined}
       />
       {isEmpty && <div style={{ flex: 1, minHeight: 0 }} />}
     </div>

@@ -3,27 +3,53 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { BoardCard, PipelineMsgCard, ToolCard } from './cards'
+import { BabysitCard, BoardCard, PipelineMsgCard, ToolGroup, babysitReason } from './cards'
 
 afterEach(cleanup)
 
-describe('ToolCard', () => {
-  it('expands to show the full detail', () => {
-    render(<ToolCard tool={{ toolId: 't1', name: 'Read', detail: 'src/a.ts', state: 'done' }} tight={false} />)
-    const trigger = screen.getByRole('button')
-    expect(trigger.getAttribute('aria-expanded')).toBe('false')
-    expect(screen.getAllByText('src/a.ts')).toHaveLength(1)
+describe('ToolGroup', () => {
+  const bash = (toolId: string, detail: string, state: 'running' | 'done' | 'error', extra = {}) => ({ toolId, name: 'Bash', detail, state, ...extra })
 
-    fireEvent.click(trigger)
-
-    expect(trigger.getAttribute('aria-expanded')).toBe('true')
+  it('shows one call as its line, and opens to its full detail and output', () => {
+    render(<ToolGroup tools={[{ toolId: 't1', name: 'Read', detail: 'src/a.ts', state: 'done', startedAt: 0, endedAt: 400 }]} tight={false} />)
+    const line = screen.getByRole('button')
+    expect(line.textContent).toBe('Readsrc/a.ts0.4s')
+    expect(line.getAttribute('aria-expanded')).toBe('false')
+    fireEvent.click(line)
     expect(screen.getAllByText('src/a.ts')).toHaveLength(2)
   })
 
-  it('is a plain line without detail', () => {
-    render(<ToolCard tool={{ toolId: 't2', name: 'Bash', state: 'running' }} tight={false} />)
+  it('folds a burst into one line with a count, what it touched, and the failures', () => {
+    const tools = [
+      bash('a', 'git diff --stat', 'done', { startedAt: 1_000, endedAt: 1_200 }),
+      bash('b', 'npm run typecheck', 'done', { startedAt: 1_300, endedAt: 10_300 }),
+      bash('c', 'npx vitest run cards.test.tsx', 'error', { startedAt: 10_400, endedAt: 14_000, output: 'FAIL cards.test.tsx\nTests 1 failed', outputLines: 86 })
+    ]
+    render(<ToolGroup tools={tools} tight={false} />)
+    const line = screen.getByRole('button', { expanded: false })
+    expect(line.textContent).toBe('Ran commands31 failedgit diff, npm run, npx vitest13s')
+    expect(screen.queryByRole('list')).toBeNull()
+
+    fireEvent.click(line)
+    const rows = screen.getAllByRole('listitem')
+    expect(rows.map((row) => row.textContent?.split('\n')[0])).toEqual(['git diff --stat0.2s', 'npm run typecheck9.0s', 'npx vitest run cards.test.tsx3.6sFAIL cards.test.tsx'])
+    // A failed call's output starts open, with how much of it is shown.
+    expect(screen.getByText('Last 2 of 86 lines')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Hide the output of npx vitest run cards.test.tsx' }))
+    expect(screen.queryByText('Last 2 of 86 lines')).toBeNull()
+  })
+
+  it('spins in the icon\'s place and shows the live call while one runs', () => {
+    const tools = [bash('a', 'git status', 'done'), bash('b', 'npx oxlint src', 'running', { startedAt: Date.now() - 2_000 })]
+    const { container } = render(<ToolGroup tools={tools} tight={false} />)
+    expect(screen.getByRole('button').textContent).toBe('Running commands2npx oxlint src2.0s')
+    expect(container.querySelector('svg[style*="bfspin"]')).toBeTruthy()
+  })
+
+  it('is a plain line when there is nothing to open', () => {
+    render(<ToolGroup tools={[{ toolId: 't2', name: 'mcp__farol__git_status', state: 'done' }]} tight={false} />)
     expect(screen.queryByRole('button')).toBeNull()
-    expect(screen.getByText('Bash').className).toBe('bf-shimmer')
+    expect(screen.getByText('git_status')).toBeTruthy()
   })
 })
 
@@ -74,8 +100,31 @@ describe('PipelineMsgCard step table', () => {
     ]
   }
 
+  it('starts with the steps folded and opens them on Steps', () => {
+    render(<PipelineMsgCard pc={run} text="failed" onOpenPipeline={() => undefined} />)
+    const toggle = screen.getByRole('button', { name: 'Show 3 steps' })
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    expect(screen.queryByRole('listitem')).toBeNull()
+    // The summary stays visible while the steps are folded.
+    expect(screen.getByText('Pre-push failed')).toBeTruthy()
+
+    fireEvent.click(toggle)
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    expect(screen.getAllByRole('listitem')).toHaveLength(3)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Hide 3 steps' }))
+    expect(screen.queryByRole('listitem')).toBeNull()
+  })
+
+  it('names the running step while folded', () => {
+    const running = { ...run, status: 'running' as const, steps: [run.steps[0], { name: 'Typecheck', status: 'running' as const }, run.steps[2]] }
+    render(<PipelineMsgCard pc={running} text="running" onOpenPipeline={() => undefined} />)
+    expect(screen.getByText('Step 2 of 3')).toBeTruthy()
+  })
+
   it('lists a row per step with result text and duration', () => {
     render(<PipelineMsgCard pc={run} text="failed" onOpenPipeline={() => undefined} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Show 3 steps' }))
     expect(screen.getAllByRole('listitem')).toHaveLength(3)
     expect(screen.getByText('Typecheck')).toBeTruthy()
     expect(screen.getByText('Failed · exit 2')).toBeTruthy()
@@ -100,6 +149,7 @@ describe('PipelineMsgCard step table', () => {
     expect(screen.queryByText('View diff')).toBeNull()
     cleanup()
     render(<PipelineMsgCard pc={{ ...run, status: 'running' }} text="running" onOpenPipeline={() => undefined} onViewDiff={() => undefined} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Show 3 steps' }))
     expect(screen.getAllByRole('listitem')).toHaveLength(3)
     expect(screen.queryByText('View diff')).toBeNull()
   })
@@ -171,5 +221,47 @@ describe('PipelineMsgCard turn summary', () => {
     expect(button.disabled).toBe(true)
     fireEvent.click(button)
     expect(onUndo).not.toHaveBeenCalled()
+  })
+})
+
+describe('BabysitCard', () => {
+  const card = {
+    pr: 51,
+    checks: [
+      { name: 'Lint', jobId: 501, url: 'https://github.com/o/r/actions/runs/1/job/501' },
+      { name: 'Unit tests', jobId: 503 }
+    ],
+    comments: [{ id: 9, author: 'mara-k', excerpt: 'Back off on 403 too', path: 'src/babysit.ts', line: 88 }]
+  }
+
+  it('says why the turn woke, in one line, folded by default', () => {
+    render(<BabysitCard card={card} />)
+    expect(screen.getByText('#51')).toBeTruthy()
+    expect(screen.getByText(/woke on 2 failed checks, 1 review comment/)).toBeTruthy()
+    expect(screen.queryByRole('listitem')).toBeNull()
+  })
+
+  it('lists each failed job and comment when shown', () => {
+    render(<BabysitCard card={card} />)
+    const toggle = screen.getByRole('button', { name: 'Show' })
+    fireEvent.click(toggle)
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    expect(screen.getAllByRole('listitem')).toHaveLength(3)
+    expect(screen.getByText('job 501')).toBeTruthy()
+    expect(screen.getByRole('link', { name: 'Log of Lint' }).getAttribute('href')).toBe(card.checks[0]!.url)
+    // A check without a job URL has no Log link.
+    expect(screen.queryByRole('link', { name: 'Log of Unit tests' })).toBeNull()
+    expect(screen.getByText('src/babysit.ts:88')).toBeTruthy()
+  })
+
+  it('starts open for the turn that is running', () => {
+    render(<BabysitCard card={card} defaultOpen />)
+    expect(screen.getAllByRole('listitem')).toHaveLength(3)
+    expect(screen.getByRole('button', { name: 'Hide' })).toBeTruthy()
+  })
+
+  it('words the reason in the singular, and for comments alone', () => {
+    expect(babysitReason({ pr: 1, checks: [{ name: 'Lint' }], comments: [] })).toBe('woke on 1 failed check')
+    expect(babysitReason({ pr: 1, checks: [], comments: [{ id: 1, author: 'a' }, { id: 2, author: 'b' }] })).toBe('woke on 2 review comments')
   })
 })

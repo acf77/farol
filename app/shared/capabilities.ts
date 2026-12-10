@@ -5,12 +5,12 @@
  * a prompt (GIT_FALLBACK_RULE in electron/agent-controller.ts).
  */
 
-import { gitActionRefusal, isGitReadAction, type GitAction } from './git-action'
+import { gitActionRefusal, isGitHubAction, isGitReadAction, type GitAction } from './git-action'
 
 /**
  * How the Farol Git action for the same operation ended. `blocked`: a hook blocked it. `held`: Farol
  * stopped it on purpose (branch moved, files changed after validation, turn stopped). `sign-in`: a
- * pull request found no GitHub sign-in in Farol.
+ * pull request action found no GitHub sign-in in Farol.
  */
 export type GitOutcome = 'done' | 'refused' | 'blocked' | 'held' | 'failed' | 'sign-in'
 
@@ -25,11 +25,13 @@ export function gitFallbackRefusal(
 ): string | undefined {
   if (turn.subagent) return 'Subagents do not use Git; the chat agent commits their merged work.'
   if (turn.plan) return 'Plan has no shell: use Farol Git read actions.'
-  if (!request) return 'git and gh may only do what a Farol Git action does: status, diff, log, show, commit, push or create_pr.'
+  if (!request) {
+    return 'git and gh may only do what a Farol Git action does: status, diff, log, show, commit, push, or open, view, comment on or edit the pull request and read its CI logs.'
+  }
   const refused = gitActionRefusal(request, turn)
   if (refused) return refused.message
-  if (outcome !== 'failed' && !(outcome === 'sign-in' && request.action === 'create_pr')) {
-    return 'Use git or gh only after the Farol Git action failed, or gh for a pull request when Farol has no GitHub sign-in.'
+  if (outcome !== 'failed' && !(outcome === 'sign-in' && isGitHubAction(request))) {
+    return 'Use git or gh only after the Farol Git action failed, or gh for a pull request action when Farol has no GitHub sign-in.'
   }
   if (!isGitReadAction(request) && turn.outstanding) return 'A change is waiting for validation; a Git write runs only once it passes.'
   return undefined

@@ -75,9 +75,20 @@ export const PIPELINE_MCP_TOOLS = [`mcp__${MCP_SERVER_KEY}__list_pipelines`, `mc
  * Git action with a `FAROL_GIT` line, which Farol performs once validation has passed and
  * with the files the turn changed, so Chat must not call these.
  */
-export const GIT_MCP_TOOLS = ['git_status', 'git_diff', 'git_log', 'git_show', 'git_commit', 'git_push', 'git_create_pr'].map(
-  (name) => `mcp__${MCP_SERVER_KEY}__${name}`
-)
+export const GIT_MCP_TOOLS = [
+  'git_status',
+  'git_diff',
+  'git_log',
+  'git_show',
+  'git_commit',
+  'git_push',
+  'git_create_pr',
+  'git_pr_view',
+  'git_pr_comments',
+  'git_ci_log',
+  'git_edit_pr',
+  'git_comment_pr'
+].map((name) => `mcp__${MCP_SERVER_KEY}__${name}`)
 
 /**
  * Tools the managed server offers. Until there is one, managed Chat does not

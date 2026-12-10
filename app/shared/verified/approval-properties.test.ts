@@ -14,7 +14,12 @@ const actions: GitAction[] = [
   { action: 'show', ref: 'HEAD' },
   { action: 'commit', message: 'm' },
   { action: 'push' },
-  { action: 'create_pr' }
+  { action: 'create_pr' },
+  { action: 'pr_view' },
+  { action: 'pr_comments' },
+  { action: 'ci_log', job: 1 },
+  { action: 'edit_pr', title: 't' },
+  { action: 'comment_pr', body: 'b' }
 ]
 
 describe('approvals and Git policy against FarolApproval.dfy', () => {

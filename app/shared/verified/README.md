@@ -11,6 +11,7 @@ Models of Farol's core rules, with proofs that Dafny checks by machine. Each is 
 | `FarolApproval.dfy` | Tool approvals and Git action policy (`shared/approval.ts`, `gitActionRefusal`, the approvals map and Git queue in `agent-controller.ts`) | Not compiled. `approval-properties.test.ts` checks theorems 1, 6 and 7. The approvals map (2 to 5) and the Git queue (8) are tied by review only |
 | `FarolDelegate.dfy` | Subagents (`shared/delegate-policy.ts`, `applyOnTurn`/`applyRuns`/`applyRun`) | Not compiled. `delegate-properties.test.ts` checks theorems 1 and 2 and `applyStep`. The apply loop (3 to 5) is tied by review only |
 | `FarolTurn.dfy` | What follows each agent run of a message (`runAttempts`, `cycleAfterRun`, `finish(Plan)CycleAttempt`, `completeCycle`) | Not yet tied: to be compiled to `farol-turn.gen.js` and run through a `VerifiedTurn` wrapper. Until then, review only |
+| `FarolPr.dfy` | Pull request actions and babysitting (`prTargetRefusal` in `shared/git-action.ts`; `babysitStep`, `seedBabysit`, `stopBabysit` and `extendBabysit` in `shared/pr-babysit.ts`; the held-push stop in `src/hooks/useBabysit.ts`) | Not compiled. `pr-properties.test.ts` checks every theorem. `useBabysit.ts` runs `babysitStep` on each poll and records Farol's own comment ids; `src/hooks/useBabysit.test.ts` checks that it stops as `held` when a woken turn's push fails or a comment's id does not come back, and never wakes after a stop or into a turn that began while it read the logs |
 | `FarolCapabilities.dfy` | The rules for shell, Git and harnesses that the launches (`managedAiCommand`, `subagentCommand`, `managedToolRefusal`), `delegateRefusal` and `gitActionRefusal` must meet: see [Managed Chat capabilities](#managed-chat-capabilities-requirements) | Not compiled. `capabilities-properties.test.ts` reads what each real launch allows and fails where it breaks a rule. `fallback-properties.test.ts` checks `gitFallbackRefusal` (`shared/capabilities.ts`) against theorems 5 to 7; nothing calls it yet |
 
 ## Pipeline runner: what is proved
@@ -74,9 +75,47 @@ Each file's header lists its theorems, how they reach the code, and what is assu
 | `FarolApproval.dfy` | `SettleAnswers`, `SettledOnce`, `AllowedOnlyGrows`, `ExpireLeavesNothingPending`, `NoApprovalOutsideTurn`, `AutoApprovesExactly` (Plan always auto-approves), `GitRefusedExactly` (Plan runs only Git reads), `GitQueueStops` |
 | `FarolDelegate.dfy` | `RefusedExactly`, `CopiesExactly` (Plan never copies), `AppliedOnlyWhenSafe`, `NothingAfterStop`, `HeldMeansNoFit` |
 | `FarolTurn.dfy` | `StepDecreases` and `RunTurn`: every retry lowers a lexicographic measure, so a message takes finitely many agent runs. `AgentStopNeverFallsBack`, `PlanIgnoresValidation`, `OnlyRepairsCostAttempts`, `ClosingTurnOnce` |
+| `FarolPr.dfy` | See [Pull requests and babysitting](#pull-requests-and-babysitting-what-is-proved) |
 | `FarolCapabilities.dfy` | `UniformOrRefused`, `SameRulesOnEveryHarness`, `BuildFailsClosed`, `ShellOnlyInBuild`, `GitOnlyForChatAgent`, `FallbackOnlyAfterFailure`, `FallbackNoWiderThanAction`, `FallbackKeepsGate` |
 
 `blockedReason` reads the agent's blocked line by the same line rules as every other marker: one quoted mid-sentence or inside a fenced example no longer stops a run. Over a subagent's output the rules apply to its last `SCAN_WINDOW` characters, so a fence opened before that window is not seen.
+
+## Pull requests and babysitting: what is proved
+
+The chat agent acts only on the pull request whose head is its checked-out branch. When Farol babysits that pull request, it polls it and passes each snapshot to `babysitStep`, which decides whether to wake the agent with what is new, keep watching, or stop.
+
+| # | Theorem in `FarolPr.dfy` | Farol code it stands for |
+|---|---|---|
+| 1 | `AtMostOneOpenPr`: `create_pr` is refused while a pull request is open | `prTargetRefusal` |
+| 2 | `NeedsOpenPr`: `pr_comments`, `ci_log`, `edit_pr` and `comment_pr` are refused while none is open | `prTargetRefusal` |
+| 3 | `LogOnlyForOwnJobs`: an allowed `ci_log` reads a GitHub Actions job of the open pull request's latest commit | `prTargetRefusal` |
+| 4 | `ViewAlwaysAnswers`, `OtherGitUntouched`: `pr_view` and the other Git actions are never refused here | `prTargetRefusal` |
+| 5 | `TargetRefusedExactly`: when a pull request action is refused, as an iff | `prTargetRefusal` |
+| 6 | `StoppedIsFinal`: a stopped babysitter stays as it is and never wakes | `babysitStep` |
+| 7 | `ClosedStops`: a merged, closed or missing pull request stops it, with that reason | `babysitStep` |
+| 8 | `NoWakeDuringTurn`: no wake while a turn runs, and nothing is marked seen: the fresh events stay as they were. That a later step delivers them is not proved; a closed pull request or a spent budget stops it first | `babysitStep` |
+| 9 | `WakesOnlyOnFreshEvents`: a wake carries at least one event, none seen before, all marked seen after | `babysitStep` |
+| 10 | `SeenOnlyGrows`: no step forgets an event or lowers the wake count; the budget stays | `babysitStep` |
+| 11 | `UntrustedAndOwnNeverWake`: a comment from someone without write access, or one Farol posted, is never delivered | `babysitStep` |
+| 12 | `FailuresWaitForSettledChecks`: no failed check is delivered while a check is pending; a wake that happens once none is carries every unseen failure (a running turn or a spent budget can still withhold it) | `babysitStep` |
+| 13 | `WakesExactly`: when a step wakes, as an iff, and with exactly the fresh events | `babysitStep` |
+| 14 | `BoundedWakes`, `RunWakes`, `RunFromStartWakesAtMostBudget`: the wake count never passes the budget, for one step or any sequence of polls. `ExhaustedStops`: with fresh events and the budget spent, the step stops (`Exhausted`) instead of waking | `babysitStep` over random snapshot sequences |
+| 15 | `NewCommitReportsAgain`: a check that fails on a new commit is delivered again, whatever was seen for earlier commits | `babysitStep` |
+| 16 | `StopStops`: the developer's stop ends the babysitting | `stopBabysit` |
+| 17 | `RunFromSeedWakesAtMostBudget`: a watch seeded with the comments already on the pull request still wakes at most `budget` times | `seedBabysit` |
+| 18 | `HoldStops`: a woken turn's held or refused push ends the babysitting (`Held`) | the held stop in `useBabysit.ts` (`useBabysit.test.ts`) |
+| 19 | `ExtendOnlyAfterExhausted`: only a watch stopped for its budget watches again (Keep going); it keeps its seen events and wake count and has at least `more` wakes left. Merged, closed, missing, held and developer stops stay stopped | `extendBabysit` |
+
+An event is a failed check, keyed by the commit and the check's name (`check:<sha>:<name>`), or a comment, keyed by its id (`comment:<id>`). Skipped and neutral checks are not failures.
+
+Assumed, not proved:
+
+- The target Farol passes `prTargetRefusal` is the open pull request whose head is the checked-out branch, and its `jobs` are the GitHub Actions job ids among its latest commit's checks.
+- `trusted` is GitHub's `authorAssociation` `OWNER`, `MEMBER` or `COLLABORATOR`.
+- `own` means the comment's id is one Farol posted through `comment_pr`. Farol comments as the signed-in user, so authorship cannot tell its comments from the developer's: Farol must record the ids it posts. `useBabysit.ts` adds each id a `comment_pr` result reports; when a result has no id (the `gh` fallback can answer without one), it stops the watch as held instead, so Farol never wakes on its own comment.
+- Comment ids are unique within a snapshot, and two checks of a commit with the same name are one event. The TypeScript keys events as strings (`check:<sha>:<name>`, `comment:<id>`), which are distinct because a commit sha holds no `:`.
+- `src/hooks/useBabysit.ts` runs `babysitStep` on each poll and adds the id of each comment Farol posts to `own`. The polling interval (`babysitDelay`) and how a wake reaches the agent as a message are outside the model.
+- A watch restored from disk has `wakes <= budget`, which `BoundedWakes` and `RunWakes` need: `sanitizeBabysitWatch` raises a saved budget below the wake count to it.
 
 ## Managed Chat capabilities: requirements
 
@@ -97,8 +136,8 @@ How the code meets them:
 | R1 | **Shell.** In Build, the chat agent and every subagent may run shell commands. A command is confined to the run's folder (the checkout, or a subagent's private copy) and may never write `.git` or `.farol`. It has network access. What it changes must be validated: a shell command is not a write tool, so its changes reach the mandatory validation flag through the tree snapshot (`turnChangedFiles`), with that snapshot's limits (see the mandatory gate's assumptions above). Running a catalog pipeline's command by hand is still a repair. Plan has no shell. | `ShellOnlyInBuild`, `BuildFailsClosed`. The test ties their shell half to the launches, not the edit half. The `.git`, `.farol` and network parts are requirements on the launch; the model has no paths or network (an assumption in its header) |
 | R2 | **Subagents on every harness:** Claude, Codex, Cursor, OpenCode, OMP, Antigravity and OpenRouter (on OpenCode or Pi). Gemini and Grok are models chosen within a harness, such as Grok on Cursor or OpenRouter. | Not proved here. `FarolDelegate.dfy`'s `RefusedExactly` decides when a delegate call starts |
 | R3 | **The same rules on every harness.** Each mode and role has exactly one rule set. A harness can only refuse a run, never widen or narrow the rules (a turn's tool focus may narrow them; see below). It refuses a Build run when it cannot confine it. Claude and Codex confine with their own sandbox. Every other CLI needs Farol's, which only macOS has. Plan uses each CLI's read-only mode, so no Plan run is refused. | `UniformOrRefused`, `SameRulesOnEveryHarness`, `BuildFailsClosed` |
-| R4 | **Git in Build.** The chat agent uses every Farol Git action (status, diff, log, show, commit, push, create_pr) under `gitActionRefusal`. Subagents never use Git. The chat agent commits their merged work. | `GitOnlyForChatAgent` |
-| R5 | **git and gh as a fallback.** Only the chat agent, only in Build, and only after the Farol Git action for the same operation failed with a tool error. gh may also open a pull request when Farol has no GitHub sign-in. Never after the action was refused, a hook blocked it, or Farol held it on purpose (the branch moved, files changed after validation, the turn was stopped). Only the seven operations a Git action does, so no force push, reset or rebase (this needs the command classifier to put every such command in `Unsupported`, an assumption in the model's header). The same refusals as the action apply (Git switch off, a commit in a shared checkout). A write runs only when no change is waiting for validation. | `FallbackOnlyAfterFailure`, `FallbackNoWiderThanAction`, `FallbackKeepsGate` |
+| R4 | **Git in Build.** The chat agent uses every Farol Git action (status, diff, log, show, commit, push, and the pull request actions create_pr, pr_view, pr_comments, ci_log, edit_pr, comment_pr) under `gitActionRefusal`, and the pull request actions also under `prTargetRefusal` (`FarolPr.dfy`). Subagents never use Git. The chat agent commits their merged work. | `GitOnlyForChatAgent` |
+| R5 | **git and gh as a fallback.** Only the chat agent, only in Build, and only after the Farol Git action for the same operation failed with a tool error. gh may also do a pull request action (open, view, comment on or edit the pull request, read its CI logs) when Farol has no GitHub sign-in. Never after the action was refused, a hook blocked it, or Farol held it on purpose (the branch moved, files changed after validation, the turn was stopped). Only the twelve operations a Git action does, so no force push, reset or rebase (this needs the command classifier to put every such command in `Unsupported`, an assumption in the model's header). The same `gitActionRefusal` refusals as the action apply (Git switch off, a commit in a shared checkout). `prTargetRefusal` does not: a gh fallback for a pull request action is not held to the branch's own pull request by the model or the code, only by the prompt rule, until the command classifier checks it. A write runs only when no change is waiting for validation. | `FallbackOnlyAfterFailure`, `FallbackNoWiderThanAction`, `FallbackKeepsGate` |
 
 What the model takes as given is listed in the file's header. In particular, Farol must see and classify every git or gh command a shell runs, and a Git action's result must say why it did not succeed. R5's conditions (theorems 5 to 7) are in `gitFallbackRefusal` (`shared/capabilities.ts`), which `fallback-properties.test.ts` checks against them. Nothing calls it yet: the classifier that would is not built, so in the running app R5 is a prompt rule only.
 
@@ -112,7 +151,7 @@ The rules are a ceiling. The tool policy picks a focus for each chat-agent turn:
 ### Wiring still to do
 
 - **Claude shell network:** network stays on for every Build shell (confirmed: a shell can then send its folder's files to any host, Codex's included). Claude Code's sandbox lets a command reach only the domains in `sandbox.network.allowedDomains`, which is empty here, and a headless run cannot answer its prompt. Until a domain list (or an allow-all rule) is chosen, the chat agent's shell has no network in practice, though the launch test cannot see it.
-- **Git action outcomes:** `GitActionResult` must tell `held` (`branchMoved`, `staleFilesMessage`, a stopped turn) apart from `failed`, and `createPullRequest` must report a missing sign-in. Today both come back as `ok: false`.
+- **Git action outcomes:** `GitActionResult` must tell `held` (`branchMoved`, `staleFilesMessage`, a stopped turn) apart from `failed`, and every pull request action must report a missing sign-in. Today both come back as `ok: false`.
 - **Classifying shell commands:** map a git or gh command to a `GitAction` or to none, and allow it exactly when `gitFallbackRefusal` does. This covers subagents' commands too. Until then, R4 for subagents and R5's conditions rest on the prompts alone.
 - **Open design point:** the confined shell cannot write `.git`, so a fallback `git commit` or `push` run from it fails. Either Farol runs the checked fallback command itself (as an argv, with no shell), which keeps `.git` closed to every other command, or the sandbox opens `.git` for the turn, which lets any command rewrite history. The first is safer. The model holds either way.
 
@@ -126,8 +165,8 @@ The rules are a ceiling. The tool policy picks a focus for each chat-agent turn:
 - `pipeline-core.test.ts`: scenarios shaped like the Full Check pipeline.
 - `graph-oracle.test.ts`: property tests that drive `graph.ts` through a set bookkeeping (the one `runner.ts` used before `VerifiedRun`) and compare every step with the verified model. They check `graph.ts`, not the runner.
 - `mandatory-properties.test.ts`: property tests that check `shared/mandatory.ts` against the theorems of `FarolMandatory.dfy`.
-- `FarolControl.dfy`, `FarolTodos.dfy`, `FarolApproval.dfy`, `FarolDelegate.dfy`, `FarolTurn.dfy`, `FarolCapabilities.dfy`: the managed Chat models.
-- `control-properties.test.ts`, `todos-properties.test.ts`, `approval-properties.test.ts`, `delegate-properties.test.ts`, `capabilities-properties.test.ts`, `fallback-properties.test.ts`: property tests that check the TypeScript against them.
+- `FarolControl.dfy`, `FarolTodos.dfy`, `FarolApproval.dfy`, `FarolDelegate.dfy`, `FarolTurn.dfy`, `FarolCapabilities.dfy`, `FarolPr.dfy`: the managed Chat models.
+- `control-properties.test.ts`, `todos-properties.test.ts`, `approval-properties.test.ts`, `delegate-properties.test.ts`, `capabilities-properties.test.ts`, `fallback-properties.test.ts`, `pr-properties.test.ts`: property tests that check the TypeScript against them.
 
 ## Commands (in `app/`)
 

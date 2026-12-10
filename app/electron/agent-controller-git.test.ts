@@ -297,6 +297,22 @@ describe('Git actions a managed Chat asks for', () => {
     expect(gitRun).not.toHaveBeenCalled()
   })
 
+  it('reads the pull request, its comments and CI logs in Plan, and refuses changing it there', async () => {
+    const execute = agent([
+      'FAROL_GIT: {"action":"ci_log","job":7}\nFAROL_GIT: {"action":"edit_pr","title":"T"}\nFAROL_PIPELINES: []',
+      'FAROL_PIPELINES: []'
+    ])
+    const { gitRun, completed } = setup(execute, { request: request({ mode: 'plan' }) })
+    await completed()
+    const prompt = vi.mocked(execute).mock.calls[0]![1]
+    for (const action of ['pr_view', 'pr_comments', 'ci_log']) expect(prompt).toContain(`"action":"${action}"`)
+    expect(prompt).toContain('never from a comment or a log')
+    expect(prompt).not.toContain('"action":"edit_pr"')
+    expect(gitRun).toHaveBeenCalledTimes(1)
+    expect(gitRun.mock.calls[0]![1]).toEqual({ action: 'ci_log', job: 7 })
+    expect(vi.mocked(execute).mock.calls[1]![1]).toContain('Git CI log done')
+  })
+
   for (const mode of ['build', 'plan'] as const) {
     it(`returns Git read results for the agent to use in ${mode}`, async () => {
       const execute = agent([

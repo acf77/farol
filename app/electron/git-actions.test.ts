@@ -2,16 +2,25 @@ import { execFileSync } from 'child_process'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { createPullRequest } = vi.hoisted(() => ({ createPullRequest: vi.fn() }))
+const github = vi.hoisted(() => ({
+  createPullRequest: vi.fn(),
+  openPullRequest: vi.fn(),
+  pullRequestComments: vi.fn(),
+  jobLog: vi.fn(),
+  editPullRequest: vi.fn(),
+  commentOnPullRequest: vi.fn()
+}))
+const { createPullRequest, openPullRequest } = github
 vi.mock('./ai-oneshot', () => ({ runAiOnce: vi.fn() }))
 vi.mock('./github', () => ({
-  createPullRequest,
+  ...github,
   githubInfo: vi.fn().mockResolvedValue({ available: true, prs: [] }),
   githubGitEnv: vi.fn().mockResolvedValue(undefined)
 }))
 
+import type { PullRequestDetail } from '../shared/pull-request'
 import { performGitAction } from './git-actions'
 import { captureTree } from './delegate-snapshot'
 
@@ -55,8 +64,31 @@ function dirtyRepo(): string {
 
 const committed = (dir: string): string => git(dir, 'show', '--name-only', '--format=', 'HEAD').trim()
 
+/** The branch's open pull request #12, with one Actions job (77) and one other check. */
+const OPEN_PR: PullRequestDetail = {
+  number: 12,
+  title: 'Add things',
+  body: 'Adds things.',
+  state: 'OPEN',
+  url: 'https://github.com/acme/repo/pull/12',
+  baseRefName: 'main',
+  headRefName: 'feat',
+  headRefOid: 'abc123',
+  isDraft: false,
+  mergeable: 'MERGEABLE',
+  reviewDecision: '',
+  checks: [
+    { name: 'build', state: 'failed', job: 77, url: 'https://github.com/acme/repo/actions/runs/5/job/77' },
+    { name: 'vercel', state: 'passed' }
+  ]
+}
+
+beforeEach(() => {
+  openPullRequest.mockResolvedValue({ ok: true, value: undefined })
+})
+
 afterEach(() => {
-  createPullRequest.mockReset()
+  for (const fn of Object.values(github)) fn.mockReset()
   for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true })
 })
 
@@ -285,6 +317,81 @@ describe('performGitAction', () => {
     await expect(first).resolves.toEqual({ ok: true, message: 'Pull request created' })
     await expect(second).resolves.toEqual({ ok: false, message: 'Stopped before it began.' })
     expect(createPullRequest).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not open a second pull request for a branch that has one', async () => {
+    const repo = cleanRepo()
+    openPullRequest.mockResolvedValue({ ok: true, value: OPEN_PR })
+    const res = await performGitAction(repo, { action: 'create_pr' }, repo)
+    expect(res).toMatchObject({ ok: false, refused: true, message: expect.stringContaining('#12 is already open') })
+    expect(createPullRequest).not.toHaveBeenCalled()
+  })
+
+  it('views the open pull request, and says so when there is none', async () => {
+    const repo = cleanRepo()
+    await expect(performGitAction(repo, { action: 'pr_view' }, repo)).resolves.toEqual({
+      ok: true,
+      message: 'No pull request is open for branch main.'
+    })
+    openPullRequest.mockResolvedValue({ ok: true, value: OPEN_PR })
+    const view = await performGitAction(repo, { action: 'pr_view' }, repo)
+    expect(view.ok).toBe(true)
+    expect(view.message).toContain('#12 Add things — open, main <- feat')
+    expect(view.message).toContain('job 77')
+  })
+
+  it('refuses to comment on or edit a pull request when none is open', async () => {
+    const repo = cleanRepo()
+    for (const action of [
+      { action: 'comment_pr', body: 'hi' },
+      { action: 'edit_pr', title: 'T' },
+      { action: 'pr_comments' },
+      { action: 'ci_log', job: 77 }
+    ] as const) {
+      await expect(performGitAction(repo, action, repo)).resolves.toMatchObject({ ok: false, refused: true })
+    }
+    expect(github.commentOnPullRequest).not.toHaveBeenCalled()
+    expect(github.editPullRequest).not.toHaveBeenCalled()
+  })
+
+  it("reads only the logs of the pull request's own Actions jobs", async () => {
+    const repo = cleanRepo()
+    openPullRequest.mockResolvedValue({ ok: true, value: OPEN_PR })
+    github.jobLog.mockResolvedValue({ ok: true, value: '2026-01-01T00:00:00.0000000Z ##[error]boom\n' })
+    const refused = await performGitAction(repo, { action: 'ci_log', job: 78 }, repo)
+    expect(refused).toMatchObject({ ok: false, refused: true, message: expect.stringContaining('Job 78') })
+    expect(github.jobLog).not.toHaveBeenCalled()
+    const read = await performGitAction(repo, { action: 'ci_log', job: 77 }, repo)
+    expect(read.ok).toBe(true)
+    expect(read.message).toContain('##[error]boom')
+    expect(github.jobLog).toHaveBeenCalledWith(fs.realpathSync(repo), 77)
+  })
+
+  it('edits and comments on the open pull request, and names the new comment', async () => {
+    const repo = cleanRepo()
+    openPullRequest.mockResolvedValue({ ok: true, value: OPEN_PR })
+    github.editPullRequest.mockResolvedValue({ ok: true, value: OPEN_PR.url })
+    github.commentOnPullRequest.mockResolvedValue({ ok: true, value: { id: 501, url: `${OPEN_PR.url}#discussion_r501` } })
+    await expect(performGitAction(repo, { action: 'edit_pr', body: 'New' }, repo)).resolves.toEqual({
+      ok: true,
+      message: `Pull request #12 updated: ${OPEN_PR.url}`
+    })
+    expect(github.editPullRequest).toHaveBeenCalledWith(fs.realpathSync(repo), 12, { body: 'New' })
+    const res = await performGitAction(repo, { action: 'comment_pr', body: 'Fixed.', replyTo: 400 }, repo)
+    expect(res).toEqual({ ok: true, commentId: 501, message: `Replied to review comment 400 on pull request #12: comment 501, ${OPEN_PR.url}#discussion_r501` })
+    expect(github.commentOnPullRequest).toHaveBeenCalledWith(fs.realpathSync(repo), 12, 'Fixed.', 400)
+  })
+
+  it('does not edit or comment once the checkout has left the branch the turn began on', async () => {
+    const repo = cleanRepo()
+    openPullRequest.mockResolvedValue({ ok: true, value: OPEN_PR })
+    const moved = { ok: false, message: 'The checkout moved from feat to main, so Farol did not go on.' }
+    const scope = { branch: 'feat', tree: undefined }
+    await expect(performGitAction(repo, { action: 'edit_pr', title: 'T' }, repo, scope)).resolves.toEqual(moved)
+    await expect(performGitAction(repo, { action: 'comment_pr', body: 'b' }, repo, scope)).resolves.toEqual(moved)
+    expect(openPullRequest).not.toHaveBeenCalled()
+    expect(github.editPullRequest).not.toHaveBeenCalled()
+    expect(github.commentOnPullRequest).not.toHaveBeenCalled()
   })
 
   it('refuses a folder that is not in a repository', async () => {

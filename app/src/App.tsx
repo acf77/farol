@@ -30,6 +30,9 @@ import { AI_LABELS, aiFixPrompt, normalizeMode } from '@shared/ai'
 import { trimSlashes } from '@shared/project-groups'
 import { restoredAgentContext } from '@shared/agent-context'
 import { isFinishedPlan, sanitizePlan } from '@shared/questions'
+import { DEFAULT_BABYSIT_BUDGET, extendBabysit, sanitizeBabysitCard, stopBabysit } from '@shared/pr-babysit'
+import { babysitCommand, takeWakeCard } from './babysit'
+import { useBabysit, type BabysitPlace, type BabysitStart } from './hooks/useBabysit'
 import {
   defaultSettings,
   modeDefault,
@@ -56,6 +59,7 @@ import type {
   AgentMessage,
   AgentPipelineCard,
   AgentPane,
+  AgentToolCard,
   DetailLog,
   EditorState,
   Pane,
@@ -158,8 +162,10 @@ function asText(value: unknown): string {
 
 function sanitizeAgentMessage(message: AgentMessage): AgentMessage {
   const plan = sanitizePlan(message.plan)
+  const { babysit: savedBabysit, ...rest } = message
+  const babysit = sanitizeBabysitCard(savedBabysit)
   return {
-    ...message,
+    ...rest,
     text: asText(message.text),
     ...(message.tool
       ? {
@@ -190,7 +196,8 @@ function sanitizeAgentMessage(message: AgentMessage): AgentMessage {
           }
         }
       : {}),
-    ...(plan ? { plan } : {})
+    ...(plan ? { plan } : {}),
+    ...(babysit ? { babysit } : {})
   }
 }
 
@@ -307,6 +314,8 @@ function tabsFromSession(sess: ProjectSession): Tab[] {
               ...(p.effort ? { effort: p.effort } : {}),
               ...(p.autoApprove === false ? { autoApprove: false } : {}),
               ...(p.context ? { context: p.context } : {}),
+              // The session loader checked it, and left out `waking`: no woken turn survives a restart.
+              ...(p.babysit ? { babysit: p.babysit } : {}),
               messages: trimAgentMessages(
                 [
                   ...p.messages,
@@ -393,12 +402,14 @@ function toSession(tabs: Tab[], activeTab: string, selId: string | null): Projec
                 ...(p.model ? { model: p.model } : {}),
                 ...(p.effort ? { effort: p.effort } : {}),
                 ...(p.context ? { context: p.context } : {}),
+                ...(p.babysit ? { babysit: p.babysit } : {}),
                 // A restored transcript is for reading, not for replaying a
                 // whole run's output — the workspace file is rewritten often.
                 messages: p.messages.map((m) => ({
                   role: m.role,
                   text: m.text.length > MAX_SAVED_CHARS ? m.text.slice(-MAX_SAVED_CHARS) : m.text,
-                  ...(m.plan ? { plan: m.plan } : {})
+                  ...(m.plan ? { plan: m.plan } : {}),
+                  ...(m.babysit ? { babysit: m.babysit } : {})
                 }))
               }
             : { id: p.id, title: p.title, cwd: p.cwd }
@@ -448,6 +459,13 @@ function displayPath(p: string, project: Project | null): string {
  * Branch the active tab is working on. Prefer the tab's pinned branch, then
  * the worktree that owns the focused pane's cwd, then the main checkout.
  */
+/** The checkout a shell or worktree tab's chat works in: its worktree, or the project. */
+function checkoutOfOwner(owner: Tab, projectPath: string, git: GitInfo): string {
+  const pane = owner.panes[owner.focus]
+  const cwd = pane && (pane.kind === 'shell' || pane.kind === 'run') ? pane.cwd : projectPath
+  return owningWorktree(cwd || projectPath, git.worktrees ?? [])?.path ?? projectPath
+}
+
 function branchForTab(tab: Tab | undefined, projectPath: string, git: GitInfo): string {
   if (tab?.branch) return tab.branch
   const cwd = tab?.panes[tab.focus]?.cwd ?? projectPath
@@ -548,12 +566,17 @@ function applyAgentToolEvent(
     .find((item) => item.tool?.toolId === event.toolId)
   // The finishing event names the tool but repeats none of its input,
   // so the card it closes keeps the detail it was opened with.
-  const card = existing?.tool ?? { toolId: event.toolId, name: event.name }
-  const tool = {
+  const card: AgentToolCard = existing?.tool ?? { toolId: event.toolId, name: event.name, state: event.state }
+  const now = Date.now()
+  const tool: AgentToolCard = {
     ...card,
     name: event.name || card.name,
     ...(event.detail ? { detail: event.detail } : {}),
     ...(event.auto ? { auto: true } : {}),
+    // The card times the call from its first event; a call first seen finished has no duration.
+    ...(event.state === 'running' && !card.startedAt ? { startedAt: now } : {}),
+    ...(event.state !== 'running' && card.startedAt && !card.endedAt ? { endedAt: now } : {}),
+    ...(event.output ? { output: event.output, ...(event.outputLines ? { outputLines: event.outputLines } : {}) } : {}),
     state: event.state
   }
   const message = {
@@ -650,9 +673,11 @@ function applyAgentEvent(
   if (event.kind === 'tool') return applyAgentToolEvent(pane, event)
   if (event.kind === 'question') return applyAgentQuestionEvent(pane, event)
   if (event.kind === 'user') {
+    // A turn Farol woke to babysit the pull request shows as its card, not as its long prompt.
+    const babysit = takeWakeCard(event.taskId, event.text)
     return appendAgentMessages(pane, [
       ...pane.messages,
-      { role: 'user', text: event.text, at: Date.now() }
+      { role: 'user', text: event.text, at: Date.now(), ...(babysit ? { babysit } : {}) }
     ])
   }
   if (event.kind === 'provider') {
@@ -1886,6 +1911,102 @@ export function ProjectWorkspace({
     sendAgentMessage(prompt)
   }
 
+  /* --------------------------------------------------------------- babysitting */
+
+  /** The shell or worktree tab whose chat `pane` is. */
+  const ownerOfPane = useCallback((pane: AgentPane): Tab | undefined => {
+    const chat = tabsRef.current.find((tab) => tab.panes[pane.id])
+    return tabsRef.current.find((tab) => tab.id === chat?.ownerTabId)
+  }, [])
+
+  /** The checkout a chat works in, and its branch; undefined outside a Git repository. */
+  const placeOfOwner = useCallback(
+    (owner: Tab): BabysitPlace | undefined =>
+      project && gitRef.current.isRepo
+        ? { checkout: checkoutOfOwner(owner, project.path, gitRef.current), branch: branchForTab(owner, project.path, gitRef.current) }
+        : undefined,
+    [project]
+  )
+
+  const babysit = useBabysit({
+    tabs,
+    patchPane,
+    wake: (pane, prompt) => {
+      const owner = ownerOfPane(pane)
+      if (owner) sendAgentMessage(prompt, undefined, owner, undefined, undefined, 'build')
+    },
+    locate: (pane) => {
+      const owner = ownerOfPane(pane)
+      return owner && placeOfOwner(owner)
+    },
+    auto: { on: settings.autoBabysit, push: settings.gitActions }
+  })
+  const { pollSoon: pollBabysitSoon, begin: beginBabysit } = babysit
+
+  /** A line from Farol in a chat, outside any turn. */
+  const sayInChat = useCallback(
+    (paneId: string, text: string) =>
+      patchPane(paneId, (pane) => (pane.kind === 'agent' ? { ...pane, messages: [...pane.messages, { role: 'system', text }] } : pane)),
+    [patchPane]
+  )
+
+  /**
+   * Start watching the branch's open pull request from its chat. `pr`, when given, must be that
+   * pull request: babysitting never attaches to another branch's. Returns why it could not start.
+   */
+  const startBabysit = useCallback(
+    async (opts: BabysitStart, ownerOverride?: Tab): Promise<string | undefined> => {
+      const context = ensureChat(ownerOverride)
+      const place = context && placeOfOwner(context.owner)
+      if (!context || !place) return 'Open a Git project first.'
+      return beginBabysit(context.pane, place, opts)
+    },
+    [ensureChat, placeOfOwner, beginBabysit]
+  )
+
+  const stopBabysitIn = useCallback(
+    (pane: AgentPane) =>
+      patchPane(pane.id, (current) =>
+        current.kind === 'agent' && current.babysit
+          ? { ...current, babysit: { ...current.babysit, state: stopBabysit(current.babysit.state), waking: false, stoppedAt: current.messages.length } }
+          : current
+      ),
+    [patchPane]
+  )
+
+  /** After the budget ran out: watch again, with three more fixes. */
+  const keepBabysitting = useCallback(
+    (pane: AgentPane) => {
+      patchPane(pane.id, (current) => {
+        if (current.kind !== 'agent' || !current.babysit) return current
+        const { held: _held, stoppedAt: _stoppedAt, ...watch } = current.babysit
+        return { ...current, babysit: { ...watch, state: extendBabysit(watch.state) } }
+      })
+      pollBabysitSoon(pane.taskId)
+    },
+    [patchPane, pollBabysitSoon]
+  )
+
+  /** `/babysit`, `/babysit #51` or `/babysit stop` in Chat. */
+  const runBabysitCommand = useCallback(
+    (command: NonNullable<ReturnType<typeof babysitCommand>>) => {
+      const context = ensureChat()
+      if (!context) return
+      const { pane } = context
+      if (command.kind === 'stop') {
+        if (pane.babysit?.state.status === 'watching') stopBabysitIn(pane)
+        else sayInChat(pane.id, 'This chat is not babysitting a pull request.')
+        return
+      }
+      void startBabysit({ budget: DEFAULT_BABYSIT_BUDGET, push: true, reply: false, ...(command.pr !== undefined ? { pr: command.pr } : {}) }).then(
+        (refused) => {
+          if (refused) sayInChat(pane.id, refused)
+        }
+      )
+    },
+    [ensureChat, startBabysit, stopBabysitIn, sayInChat]
+  )
+
   /**
    * Hand a failed manual run to the UI chat so the user can keep talking there.
    * Agent-started runs stay out — otherwise a pipeline the chat ran and failed
@@ -2670,8 +2791,25 @@ export function ProjectWorkspace({
                     settings={settings}
                     usage={usage}
                     onRefreshUsage={onRefreshUsage}
-                    onMessage={(text, provider, model, mode) =>
-                      sendAgentMessage(text, provider, undefined, undefined, model ?? null, mode)
+                    onMessage={(text, provider, model, mode) => {
+                      const command = babysitCommand(text)
+                      if (command) runBabysitCommand(command)
+                      else sendAgentMessage(text, provider, undefined, undefined, model ?? null, mode)
+                    }}
+                    babysit={
+                      chatPane?.babysit
+                        ? {
+                            watch: chatPane.babysit,
+                            read: babysit.reads[chatPane.taskId],
+                            error: babysit.errors[chatPane.taskId],
+                            onStop: () => stopBabysitIn(chatPane),
+                            onKeepGoing: () => keepBabysitting(chatPane),
+                            onOpenChanges: () => {
+                              setSidebarTab('changes')
+                              setPipesCollapsed(false)
+                            }
+                          }
+                        : undefined
                     }
                     onAnswer={(requestId, answers) => {
                       if (chatPane) void api.agent.answer(chatPane.taskId, requestId, answers)
@@ -2872,6 +3010,22 @@ export function ProjectWorkspace({
                 provider={settings.commitMessage.agent}
                 model={settings.commitMessage.model}
                 {...gitPanel}
+                babysit={{
+                  watch: chatPane?.babysit,
+                  read: chatPane ? babysit.reads[chatPane.taskId] : undefined,
+                  turnRunning: !!chatPane && AGENT_LIVE.has(chatPane.status),
+                  blocked:
+                    chatOwner && trimSlashes(checkoutOfOwner(chatOwner, project.path, git)) !== trimSlashes(project.path)
+                      ? 'The chat in view works in another worktree. Run /babysit in its chat.'
+                      : undefined,
+                  onStart: (opts) => startBabysit(opts),
+                  onStop: () => {
+                    if (chatPane) stopBabysitIn(chatPane)
+                  },
+                  onKeepGoing: () => {
+                    if (chatPane) keepBabysitting(chatPane)
+                  }
+                }}
               />
             ) : undefined
           }
