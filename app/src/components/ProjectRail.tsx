@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
+import { Pin } from 'lucide-react'
 import type { GitInfo, Project } from '@shared/types'
 import { groupOpenProjects, trimSlashes } from '@shared/project-groups'
 import { primaryWorktreePath } from '@shared/worktree'
@@ -505,6 +506,8 @@ export default function ProjectRail({
   const [gitByPath, setGitByPath] = useState<Record<string, GitInfo>>({})
   const [groupFolded, setGroupFolded] = useState<Record<string, boolean>>({})
   const [hover, setHover] = useState(false)
+  /** Pinned: hovering the collapsed rail floats the full panel. Unpinned, only the toggle opens it. */
+  const [hoverReveal, setHoverReveal] = useState(false)
   /** The row being closed: asks whether to keep its folder or delete it. */
   const [closing, setClosing] = useState<{ path: string; branch: string } | null>(null)
   const memory = useProcSnapshot()
@@ -516,8 +519,8 @@ export default function ProjectRail({
   const memoryOpen = memoryHover.view
     ? (memoryByPath?.get(memoryHover.view.path) ?? memory?.worktrees.find((w) => w.worktree === memoryHover.view?.path))
     : undefined
-  /** Hovering the collapsed rail floats the full panel over the workspace. */
-  const peek = collapsed && hover
+  /** Hovering the collapsed rail floats the full panel over the workspace, when pinned. */
+  const peek = collapsed && hover && hoverReveal
   const slim = collapsed && !peek
 
   useEffect(() => {
@@ -548,13 +551,20 @@ export default function ProjectRail({
   const branchOf = (path: string): string => groups.flatMap((g) => g.projects).find((p) => p.project.path === path)?.branch ?? ''
   const primary = closing ? primaryWorktreePath(gitByPath[closing.path]?.worktrees ?? []) : null
 
-  // The title-row buttons go to the end of <body> once mounted (see below); a server render has no body.
+  // The title-row button goes to the end of <body> once mounted (see below); a server render has no body.
   const [titleRow, setTitleRow] = useState<HTMLElement | null>(null)
   useEffect(() => setTitleRow(document.body), [])
 
   const toggleCollapsed = (): void => {
     setHover(false)
     onSetCollapsed(!collapsed)
+  }
+
+  /** Pinning collapses the rail and shows it on hover; unpinning opens it again. */
+  const togglePinned = (): void => {
+    setHover(false)
+    setHoverReveal(!hoverReveal)
+    onSetCollapsed(!hoverReveal)
   }
 
   /* ------------------------------------------------------------ layers */
@@ -668,6 +678,33 @@ export default function ProjectRail({
       : {})
   }
 
+  /** Collapse and pin: stacked in the slim rail, in a row atop the full panel. */
+  const railControls = (vertical: boolean) => (
+    <div style={{ flex: 'none', display: 'flex', flexDirection: vertical ? 'column' : 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 4, ...noDrag }}>
+      <button
+        type="button"
+        className="bf-focus bf-icon-btn"
+        onClick={toggleCollapsed}
+        title={collapsed ? 'Show projects' : 'Hide projects'}
+        aria-label={collapsed ? 'Show projects' : 'Hide projects'}
+        style={slimButton(28, false)}
+      >
+        <ToggleIcon color={C.textMuted} />
+      </button>
+      <button
+        type="button"
+        className="bf-focus bf-icon-btn"
+        onClick={togglePinned}
+        title={hoverReveal ? 'Unpin: keep projects open' : 'Pin: collapse projects and show them on hover'}
+        aria-label="Pin projects"
+        aria-pressed={hoverReveal}
+        style={slimButton(28, false)}
+      >
+        <Pin size={13} strokeWidth={hoverReveal ? 1.6 : 1.2} color={hoverReveal ? C.text : C.textMuted} fill={hoverReveal ? C.text : 'none'} aria-hidden />
+      </button>
+    </div>
+  )
+
   const aside = (
     <aside aria-label="Projects" className="bf-side-panel" style={shellStyle}>
       <div
@@ -676,9 +713,7 @@ export default function ProjectRail({
         style={{ ...layer(slim), width: SLIM_WIDTH, alignItems: 'center', justifyContent: 'space-between', padding: '16px 0' }}
       >
         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6, minHeight: 0, overflowY: 'auto' }}>
-          <button type="button" className="bf-focus bf-icon-btn" onClick={toggleCollapsed} title="Show projects" aria-label="Show projects" style={slimButton(28, false)}>
-            <ToggleIcon color={C.textMuted} />
-          </button>
+          {railControls(true)}
           <span style={{ width: 16, height: 1, flex: 'none', background: C.hair }} />
           {groups.map((group, index) => (
             <Fragment key={group.id}>
@@ -714,7 +749,10 @@ export default function ProjectRail({
           padding: peek ? '16px 12px' : '20px 12px'
         }}
       >
-        {projectGroups}
+        <div style={{ flex: '0 1 auto', minHeight: 0, display: 'flex', flexDirection: 'column', gap: 12 }}>
+          {railControls(false)}
+          {projectGroups}
+        </div>
         {!peek && (
           <div style={{ flex: 'none', display: 'flex', flexDirection: 'column', gap: 2, ...noDrag }}>
             {memory && memory.totalFootprint > 0 && <AgentsRow memory={memory} />}
@@ -739,22 +777,13 @@ export default function ProjectRail({
   return (
     <>
       {/* In the window's title row, over the workspace toolbar's drag area. Electron reads drag and no-drag
-          areas in page order, not by z-index, so these buttons go last in the page: before the toolbar, the
-          toolbar's drag area took their clicks. */}
-      {titleRow && createPortal(
-        <div style={{ position: 'fixed', top: 0, left: 92, height: CHROME_ROW, zIndex: 31, display: 'flex', alignItems: 'center', gap: 8, ...noDrag }}>
-          <IconSlot
-            title={collapsed ? 'Show projects' : 'Hide projects'}
-            label={collapsed ? 'Show projects' : 'Hide projects'}
-            onClick={toggleCollapsed}
-          >
-            <ToggleIcon color={C.faint} />
+          areas in page order, not by z-index, so this button goes last in the page: before the toolbar, the
+          toolbar's drag area took its clicks. */}
+      {titleRow && onOpenProject && createPortal(
+        <div style={{ position: 'fixed', top: 0, left: 92, height: CHROME_ROW, zIndex: 31, display: 'flex', alignItems: 'center', ...noDrag }}>
+          <IconSlot title="Open project" label="Open project" onClick={onOpenProject}>
+            <PlusIcon color={C.faint} />
           </IconSlot>
-          {onOpenProject && (
-            <IconSlot title="Open project" label="Open project" onClick={onOpenProject}>
-              <PlusIcon color={C.faint} />
-            </IconSlot>
-          )}
         </div>,
         titleRow
       )}
@@ -762,7 +791,8 @@ export default function ProjectRail({
         <div
           onMouseEnter={() => setHover(true)}
           onMouseLeave={() => setHover(false)}
-          style={{ position: 'relative', flex: 'none', alignSelf: 'stretch', display: 'flex', flexDirection: 'column', width: SLIM_WIDTH, zIndex: peek ? 50 : undefined }}
+          // A row, so the aside stretches to the full height: its layers are absolute and give it none of its own.
+          style={{ position: 'relative', flex: 'none', alignSelf: 'stretch', display: 'flex', width: SLIM_WIDTH, zIndex: peek ? 50 : undefined }}
         >
           {aside}
         </div>
