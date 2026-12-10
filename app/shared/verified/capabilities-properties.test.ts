@@ -106,7 +106,7 @@ interface Native {
 
 /**
  * FarolCapabilities.dfy's NativeFor, by the binary Farol spawns (OpenRouter rides OpenCode or Pi). The chat
- * agent has a launch on Claude only. Kept here, not in production code, so the launches are read against it.
+ * agent has a launch on Claude and Antigravity. Kept here, not in production code, so the launches are read against it.
  */
 const NATIVE_FOR: Record<string, { plan: Native; build: Native; chatAgent: boolean }> = {
   claude: { chatAgent: true, plan: native(false, 'own'), build: native(true, 'own') },

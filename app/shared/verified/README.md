@@ -100,7 +100,7 @@ The chat agent acts only on the pull request whose head is its checked-out branc
 | 8 | `NoWakeDuringTurn`: no wake while a turn runs, and nothing is marked seen: the fresh events stay as they were. That a later step delivers them is not proved; a closed pull request or a spent budget stops it first | `babysitStep` |
 | 9 | `WakesOnlyOnFreshEvents`: a wake carries at least one event, none seen before, all marked seen after | `babysitStep` |
 | 10 | `SeenOnlyGrows`: no step forgets an event or lowers the wake count; the budget stays | `babysitStep` |
-| 11 | `UntrustedAndOwnNeverWake`: a comment from someone without write access, or one Farol posted, is never delivered | `babysitStep` |
+| 11 | `UntrustedAndOwnNeverWake`: a comment from someone without write access, or one marked `own` (an id Farol recorded as its own post), is never delivered | `babysitStep` |
 | 12 | `FailuresWaitForSettledChecks`: no failed check is delivered while a check is pending; a wake that happens once none is carries every unseen failure (a running turn or a spent budget can still withhold it) | `babysitStep` |
 | 13 | `WakesExactly`: when a step wakes, as an iff, and with exactly the fresh events | `babysitStep` |
 | 14 | `BoundedWakes`, `RunWakes`, `RunFromStartWakesAtMostBudget`: the wake count never passes the budget, for one step or any sequence of polls. `ExhaustedStops`: with fresh events and the budget spent, the step stops (`Exhausted`) instead of waking | `babysitStep` over random snapshot sequences |
@@ -116,7 +116,10 @@ Assumed, not proved:
 
 - The target Farol passes `prTargetRefusal` is the open pull request whose head is the checked-out branch, and its `jobs` are the GitHub Actions job ids among its latest commit's checks.
 - `trusted` is GitHub's `authorAssociation` `OWNER`, `MEMBER` or `COLLABORATOR`.
-- `own` means the comment's id is one Farol posted through `comment_pr`. Farol comments as the signed-in user, so authorship cannot tell its comments from the developer's: Farol must record the ids it posts. `useBabysit.ts` adds each id a `comment_pr` result reports; when a result has no id (the `gh` fallback can answer without one), it stops the watch as held instead, so Farol never wakes on its own comment.
+- `own` means the comment's id is one Farol posted through `comment_pr`. Farol comments as the signed-in user, so authorship cannot tell its comments from the developer's: Farol must record the ids it posts. `useBabysit.ts` adds each id a `comment_pr` result reports; when a result has no id (the `gh` fallback can answer without one), while the watch is watching or stopped for its budget, it stops the watch as held instead.
+- The agent comments on the pull request only through `comment_pr` while Farol babysits it. Its Build shell may also run `gh pr comment` (R5); such a comment has no recorded id, arrives as trusted and not own, and wakes the watch.
+- Each id is in `own` before the next poll reads that comment. `useBabysit.ts` records it when the `comment_pr` result arrives; a poll that reads the comment before then sees it as not own, and it wakes the watch.
+- With these assumptions, Farol does not wake on its own comment. `UntrustedAndOwnNeverWake` covers only comments marked `own`.
 - Comment ids are unique within a snapshot, and two checks of a commit with the same name are one event. The TypeScript keys events as strings (`check:<sha>:<name>`, `comment:<id>`), which are distinct because a commit sha holds no `:`.
 - `src/hooks/useBabysit.ts` runs `babysitStep` on each poll and adds the id of each comment Farol posts to `own`. The polling interval (`babysitDelay`) and how a wake reaches the agent as a message are outside the model.
 - A watch restored from disk has `wakes <= budget`, which `BoundedWakes` and `RunWakes` need: `sanitizeBabysitWatch` raises a saved budget below the wake count to it.
@@ -169,8 +172,8 @@ The rules are a ceiling. The tool policy picks a focus for each chat-agent turn:
 - `pipeline-core.test.ts`: scenarios shaped like the Full Check pipeline.
 - `graph-oracle.test.ts`: property tests that drive `graph.ts` through a set bookkeeping (the one `runner.ts` used before `VerifiedRun`) and compare every step with the verified model. They check `graph.ts`, not the runner.
 - `mandatory-properties.test.ts`: property tests that check `shared/mandatory.ts` against the theorems of `FarolMandatory.dfy`.
-- `FarolControl.dfy`, `FarolTodos.dfy`, `FarolApproval.dfy`, `FarolDelegate.dfy`, `FarolTurn.dfy`, `FarolCapabilities.dfy`, `FarolPr.dfy`: the managed Chat models.
-- `control-properties.test.ts`, `todos-properties.test.ts`, `approval-properties.test.ts`, `delegate-properties.test.ts`, `capabilities-properties.test.ts`, `fallback-properties.test.ts`, `pr-properties.test.ts`: property tests that check the TypeScript against them.
+- `FarolControl.dfy`, `FarolTodos.dfy`, `FarolApproval.dfy`, `FarolDelegate.dfy`, `FarolTurn.dfy`, `FarolCapabilities.dfy`, `FarolPr.dfy`, `FarolParity.dfy`, `FarolSession.dfy`: the managed Chat models.
+- `control-properties.test.ts`, `todos-properties.test.ts`, `approval-properties.test.ts`, `delegate-properties.test.ts`, `capabilities-properties.test.ts`, `fallback-properties.test.ts`, `pr-properties.test.ts`, `parity-properties.test.ts`, `session-properties.test.ts`: property tests that check the TypeScript against them.
 
 ## Commands (in `app/`)
 

@@ -36,8 +36,8 @@
 //   9. WakesOnlyOnFreshEvents: a wake carries at least one event, none seen before, all eligible,
 //      and all seen afterwards.
 //  10. SeenOnlyGrows: no step forgets an event or lowers the wake count; the budget never changes.
-//  11. UntrustedAndOwnNeverWake: a comment without write access, or one Farol posted, is never
-//      delivered.
+//  11. UntrustedAndOwnNeverWake: a comment without write access, or one marked `own` (an id Farol
+//      recorded as its own post), is never delivered.
 //  12. FailuresWaitForSettledChecks: no failed check is delivered while a check is pending; a wake
 //      that happens once none is carries every unseen failure. A running turn or a spent budget
 //      can still withhold that wake (WakesExactly says when it happens).
@@ -70,6 +70,12 @@
 //     useBabysit adds each id a comment_pr result reports to `own`. When the result has no id (the
 //     gh fallback can answer without one), it stops the watch with reason Held instead of keeping
 //     on, since Farol's own comment would otherwise arrive as trusted and not own and wake it.
+//   * The agent comments on the pull request only through comment_pr while Farol babysits it. Its
+//     Build shell may also run `gh pr comment` (rule R5); such a comment has no recorded id, arrives
+//     as trusted and not own, and wakes the watch. Nothing here prevents that.
+//   * Each id is in `own` before the next poll reads that comment. useBabysit records it when the
+//     comment_pr result arrives; a poll that reads the comment before then sees it as not own, and
+//     it wakes the watch.
 //   * Comment ids are unique within a snapshot, and a check name stands for one check of a commit
 //     (two checks with the same name on a commit are one event).
 //   * A snapshot is what GitHub reported at one poll. src/hooks/useBabysit.ts runs Step on each
