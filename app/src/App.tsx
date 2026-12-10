@@ -1003,6 +1003,18 @@ export function ProjectWorkspace({
   /** Which surfaces are on screen, and how Chat / Code / Terminal are split. */
   const workspace = useWorkspaceLayout()
   const { reveal, split: splitSurface, surfaces } = workspace
+
+  /** Text waiting to join the chat's draft (an element picked in the Browser), until the composer takes it. */
+  const [chatInsert, setChatInsert] = useState<{ text: string; nonce: number } | undefined>(undefined)
+  const insertSeq = useRef(0)
+  const addToChat = useCallback(
+    (text: string) => {
+      setChatInsert({ text, nonce: ++insertSeq.current })
+      reveal('chat')
+    },
+    [reveal]
+  )
+  const chatInserted = useCallback((nonce: number) => setChatInsert((prev) => (prev?.nonce === nonce ? undefined : prev)), [])
   useEffect(() => {
     if (!visible || !browserUrl) return
     reveal('browser')
@@ -2849,6 +2861,8 @@ export function ProjectWorkspace({
                     chatClearedNotice={chatClearedNotice}
                     onDismissChatCleared={() => setChatClearedNotice(false)}
                     composerRef={composerRef}
+                    insert={chatInsert}
+                    onInserted={chatInserted}
                   />
                 </ErrorBoundary>
               ),
@@ -2882,6 +2896,7 @@ export function ProjectWorkspace({
                       surfaces.includes('browser') &&
                       !(settingsOpen || paletteOpen || newTabOpen || editor)
                     }
+                    onAddToChat={addToChat}
                   />
                 </ErrorBoundary>
               ),

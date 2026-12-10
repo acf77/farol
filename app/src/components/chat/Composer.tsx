@@ -852,7 +852,9 @@ export function ComposerBox({
   hasRequired,
   placeholder,
   starters,
-  above
+  above,
+  insert,
+  onInserted
 }: {
   projectPath: string
   /** The open chat, so the todo dock can tell its own items from other chats'. */
@@ -892,6 +894,10 @@ export function ComposerBox({
   starters?: React.ReactNode
   /** Floats just above the box, apart from the todo dock: the babysit pill. */
   above?: React.ReactNode
+  /** Text another pane adds to the draft, such as an element picked in the Browser; a new nonce adds it once. */
+  insert?: { text: string; nonce: number }
+  /** The insert with this nonce is in the draft. */
+  onInserted?: (nonce: number) => void
 }) {
   const [text, setText] = useState('')
   const [attachments, setAttachments] = useState<PendingAttachment[]>([])
@@ -1058,6 +1064,17 @@ export function ComposerBox({
       })
       .finally(() => setSavingAttachments((count) => count - 1))
   }
+
+  // An insert joins the draft after what is typed; long text becomes an attachment, as a long paste does.
+  const insertedRef = useRef(0)
+  useEffect(() => {
+    if (!insert || insert.nonce === insertedRef.current) return
+    insertedRef.current = insert.nonce
+    if (isBigPaste(insert.text)) addFiles([pastedTextFile(insert.text)])
+    else setText((prev) => (prev.trim() ? `${prev.trimEnd()}\n\n${insert.text}` : insert.text))
+    onInserted?.(insert.nonce)
+    textareaRef.current?.focus()
+  })
 
   const removeAttachment = (path: string): void => {
     setAttachments((prev) => prev.filter((attachment) => attachment.path !== path))

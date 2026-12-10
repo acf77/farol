@@ -27,7 +27,7 @@ import type { Board, BoardOp, BoardResult } from './board'
 import type { IssueFilter, IssueList, IssueResult } from './board-issues'
 import type { CustomPrompt, CustomPromptSet } from './custom-prompts'
 import type { ProcSnapshot } from './proc'
-import type { BrowserBounds, BrowserEvent, BrowserState } from './browser'
+import type { BrowserBounds, BrowserEvent, BrowserState, PickedElement } from './browser'
 
 export type { AgentQuestion, AgentSkill, ProviderUsage }
 
@@ -970,6 +970,10 @@ export interface FarolApi {
     reload(checkout: string): Promise<void>
     /** Closes the checkout's page. */
     dispose(checkout: string): Promise<void>
+    /** Lets the developer point at one element of the page and click it; null when cancelled or the page left. */
+    pick(checkout: string): Promise<PickedElement | null>
+    /** Ends a pick in progress, which then answers null. */
+    cancelPick(checkout: string): Promise<void>
     /** Whether something accepts connections on this port of 127.0.0.1 (400ms limit; no other host). */
     probe(port: number): Promise<boolean>
     onState(cb: (event: BrowserEvent) => void): () => void

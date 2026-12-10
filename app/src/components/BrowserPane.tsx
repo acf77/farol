@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { Smartphone } from 'lucide-react'
-import { describeLoadFailure, EMPTY_BROWSER_STATE, type BrowserState } from '@shared/browser'
+import { MousePointerClick, Smartphone } from 'lucide-react'
+import { describeLoadFailure, EMPTY_BROWSER_STATE, pickedElementPrompt, type BrowserState } from '@shared/browser'
 import { C, ELLIPSIS, MONO, PANE } from '../theme'
 import { Glyph, StatusGlyph } from './icons'
 
@@ -148,8 +148,19 @@ function UnreachableBody({ url, failure, onReload }: { url: string; failure: str
  * A minimal browser. The page is a native view that the main process lays over this pane's body:
  * the pane only reports where that body is, and hides the view whenever it should not show
  * (and for a failed load, so the pane's own words show instead of Chromium's error page).
+ * With `onAddToChat`, the developer can pick an element of the page and add its HTML and CSS to the chat.
  */
-export default function BrowserPane({ checkout, branch, active }: { checkout: string; branch: string; active: boolean }) {
+export default function BrowserPane({
+  checkout,
+  branch,
+  active,
+  onAddToChat
+}: {
+  checkout: string
+  branch: string
+  active: boolean
+  onAddToChat?: (text: string) => void
+}) {
   const outerRef = useRef<HTMLDivElement>(null)
   const bodyRef = useRef<HTMLDivElement>(null)
   const [state, setState] = useState<BrowserState>(EMPTY_BROWSER_STATE)
@@ -159,6 +170,7 @@ export default function BrowserPane({ checkout, branch, active }: { checkout: st
   /** An address was sent before the page reported a URL: the view must exist to load it. */
   const [opened, setOpened] = useState(false)
   const [outerSize, setOuterSize] = useState({ width: 0, height: 0 })
+  const [picking, setPicking] = useState(false)
 
   useEffect(() => api.browser.onState((e) => e.checkout === checkout && setState(e.state)), [checkout])
 
@@ -195,6 +207,25 @@ export default function BrowserPane({ checkout, branch, active }: { checkout: st
       void api.browser.hide(checkout)
     }
   }, [active, checkout, iphone, showPage])
+
+  // A pick ends when the page stops showing here, so it never waits on a page nobody sees.
+  useEffect(() => {
+    if (!picking) return
+    const cancel = (): void => void api.browser.cancelPick(checkout)
+    if (!active || !showPage) cancel()
+    return cancel
+  }, [picking, active, showPage, checkout])
+
+  const pick = async (): Promise<void> => {
+    if (picking) return void api.browser.cancelPick(checkout)
+    setPicking(true)
+    try {
+      const picked = await api.browser.pick(checkout)
+      if (picked) onAddToChat?.(pickedElementPrompt(state.url, picked))
+    } finally {
+      setPicking(false)
+    }
+  }
 
   const open = async (address: string): Promise<void> => {
     const ok = await api.browser.navigate(checkout, address)
@@ -298,6 +329,11 @@ export default function BrowserPane({ checkout, branch, active }: { checkout: st
               {IPHONE_W} × {IPHONE_H}
             </span>
           )}
+          {onAddToChat && (
+            <ToolButton label={picking ? 'Cancel selecting' : 'Select an element to add to the chat'} pressed={picking} disabled={!showPage || !state.url} onClick={() => void pick()}>
+              <MousePointerClick size={14} strokeWidth={picking ? 1.3 : 1.1} color={picking ? C.text : showPage && state.url ? C.textMuted : DIM} aria-hidden />
+            </ToolButton>
+          )}
           <ToolButton label={iphone ? 'Full width' : 'iPhone size'} pressed={iphone} onClick={() => setIphone((v) => !v)}>
             <Smartphone size={14} strokeWidth={iphone ? 1.3 : 1.1} color={iphone ? C.text : C.textMuted} aria-hidden />
           </ToolButton>
@@ -308,6 +344,11 @@ export default function BrowserPane({ checkout, branch, active }: { checkout: st
               <path d="M3 3l6 6M9 3l-6 6" fill="none" stroke={C.red} strokeWidth="1.2" strokeLinecap="round" />
             </svg>
             Only http and https addresses open here.
+          </div>
+        )}
+        {picking && (
+          <div role="status" style={{ paddingLeft: 96, fontSize: 12, lineHeight: '16px', color: C.textMuted }}>
+            Click an element in the page to add its HTML and CSS to the chat. Esc cancels.
           </div>
         )}
         {state.loading && <span className="bf-browser-progress" aria-hidden />}

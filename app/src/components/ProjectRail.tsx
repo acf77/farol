@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import type { GitInfo, Project } from '@shared/types'
 import { groupOpenProjects, trimSlashes } from '@shared/project-groups'
 import { primaryWorktreePath } from '@shared/worktree'
@@ -547,6 +548,10 @@ export default function ProjectRail({
   const branchOf = (path: string): string => groups.flatMap((g) => g.projects).find((p) => p.project.path === path)?.branch ?? ''
   const primary = closing ? primaryWorktreePath(gitByPath[closing.path]?.worktrees ?? []) : null
 
+  // The title-row buttons go to the end of <body> once mounted (see below); a server render has no body.
+  const [titleRow, setTitleRow] = useState<HTMLElement | null>(null)
+  useEffect(() => setTitleRow(document.body), [])
+
   const toggleCollapsed = (): void => {
     setHover(false)
     onSetCollapsed(!collapsed)
@@ -733,20 +738,26 @@ export default function ProjectRail({
 
   return (
     <>
-      <div style={{ position: 'fixed', top: 0, left: 92, height: CHROME_ROW, zIndex: 31, display: 'flex', alignItems: 'center', gap: 8, ...noDrag }}>
-        <IconSlot
-          title={collapsed ? 'Show projects' : 'Hide projects'}
-          label={collapsed ? 'Show projects' : 'Hide projects'}
-          onClick={toggleCollapsed}
-        >
-          <ToggleIcon color={C.faint} />
-        </IconSlot>
-        {onOpenProject && (
-          <IconSlot title="Open project" label="Open project" onClick={onOpenProject}>
-            <PlusIcon color={C.faint} />
+      {/* In the window's title row, over the workspace toolbar's drag area. Electron reads drag and no-drag
+          areas in page order, not by z-index, so these buttons go last in the page: before the toolbar, the
+          toolbar's drag area took their clicks. */}
+      {titleRow && createPortal(
+        <div style={{ position: 'fixed', top: 0, left: 92, height: CHROME_ROW, zIndex: 31, display: 'flex', alignItems: 'center', gap: 8, ...noDrag }}>
+          <IconSlot
+            title={collapsed ? 'Show projects' : 'Hide projects'}
+            label={collapsed ? 'Show projects' : 'Hide projects'}
+            onClick={toggleCollapsed}
+          >
+            <ToggleIcon color={C.faint} />
           </IconSlot>
-        )}
-      </div>
+          {onOpenProject && (
+            <IconSlot title="Open project" label="Open project" onClick={onOpenProject}>
+              <PlusIcon color={C.faint} />
+            </IconSlot>
+          )}
+        </div>,
+        titleRow
+      )}
       {collapsed ? (
         <div
           onMouseEnter={() => setHover(true)}

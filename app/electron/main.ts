@@ -1314,6 +1314,14 @@ function registerBrowserIpc(): void {
     const k = key(checkout)
     return k ? browsers.navigate(k, input) : false
   })
+  ipcMain.handle('browser:pick', (_e, checkout: unknown) => {
+    const k = key(checkout)
+    return k ? browsers.pick(k) : null
+  })
+  ipcMain.handle('browser:cancelPick', (_e, checkout: unknown) => {
+    const k = key(checkout)
+    if (k) browsers.cancelPick(k)
+  })
   // Answers only "does 127.0.0.1:<port> accept a connection?"; the port is validated in the probe.
   ipcMain.handle('browser:probe', (_e, port: unknown) => probeLocalPort(port))
   for (const action of ['back', 'forward', 'reload', 'dispose'] as const) {

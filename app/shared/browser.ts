@@ -83,3 +83,35 @@ export function parseBrowserBounds(raw: unknown): BrowserBounds | null {
   const [rx, ry, rw, rh] = (values as number[]).map(Math.round)
   return { x: rx, y: ry, width: Math.max(0, rw), height: Math.max(0, rh) }
 }
+
+/** One element the developer picked in the Browser panel: where it is, its markup and the CSS that styles it. */
+export interface PickedElement {
+  selector: string
+  html: string
+  css: string
+}
+
+/** The most the page may send back for a picked element; longer text is cut. */
+export const PICK_LIMITS = { selector: 500, html: 20_000, css: 20_000 }
+
+/** A picked element from what the page answered, or null. The page is untrusted: only strings pass, cut to `PICK_LIMITS`. */
+export function parsePickedElement(raw: unknown): PickedElement | null {
+  if (!raw || typeof raw !== 'object') return null
+  const { selector, html, css } = raw as Record<string, unknown>
+  if (typeof selector !== 'string' || typeof html !== 'string' || typeof css !== 'string' || !html) return null
+  const cut = (text: string, max: number): string => (text.length > max ? `${text.slice(0, max)}\n/* … cut at ${max} characters */` : text)
+  return { selector: cut(selector, PICK_LIMITS.selector), html: cut(html, PICK_LIMITS.html), css: cut(css, PICK_LIMITS.css) }
+}
+
+/** What a picked element adds to the chat: the page, the selector, then its HTML and CSS as code blocks. */
+export function pickedElementPrompt(url: string, picked: PickedElement): string {
+  const fence = (lang: string, body: string): string => {
+    const ticks = '`'.repeat(Math.max(3, ...(body.match(/`+/g) ?? []).map((run) => run.length + 1)))
+    return `${ticks}${lang}\n${body}\n${ticks}`
+  }
+  return [
+    `Element from the Browser${url ? ` (${url})` : ''}: \`${picked.selector.replace(/`/g, '')}\``,
+    fence('html', picked.html),
+    ...(picked.css ? [fence('css', picked.css)] : [])
+  ].join('\n\n')
+}

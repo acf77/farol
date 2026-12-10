@@ -67,6 +67,9 @@ interface Props {
   userName?: string
   /** The pull request this chat watches; its pill floats above the input. */
   babysit?: Omit<BabysitPillProps, 'turnRunning'> | undefined
+  /** Text to add to the draft, such as an element picked in the Browser. */
+  insert?: { text: string; nonce: number }
+  onInserted?: (nonce: number) => void
 }
 
 const STICK_SLACK = 80
@@ -411,7 +414,9 @@ export default function ChatPane({
   onDismissChatCleared,
   composerRef,
   userName,
-  babysit
+  babysit,
+  insert,
+  onInserted
 }: Props) {
   const provider = normalizeAi(pane ? pane.provider : defaultProvider)
   const model = normalizeModel(pane ? pane.model : defaultModel)
@@ -547,6 +552,8 @@ export default function ChatPane({
         hasRequired={!isEmpty && pipelines.some((p) => p.mandatory && p.nodes.length > 0)}
         starters={isEmpty && usable && starters.length ? <StarterPills starters={starters} onPick={(prompt) => sendTextRef.current(prompt)} /> : undefined}
         above={babysit && pillVisible(babysit.watch, messages) ? <BabysitPill {...babysit} turnRunning={isBusy} /> : undefined}
+        insert={insert}
+        onInserted={onInserted}
       />
       {isEmpty && <div style={{ flex: 1, minHeight: 0 }} />}
     </div>

@@ -1,6 +1,7 @@
 import { createHash } from 'crypto'
 import { WebContentsView, type BrowserWindow } from 'electron'
-import { normalizeBrowserUrl, type BrowserBounds, type BrowserState } from '../shared/browser'
+import { normalizeBrowserUrl, parsePickedElement, type BrowserBounds, type BrowserState, type PickedElement } from '../shared/browser'
+import { CANCEL_PICK_SCRIPT, PICKER_SCRIPT, PICKER_WORLD } from '../shared/browser-picker'
 import { secureBrowserContents } from './browser-security'
 
 const MAX_VIEWS = 16
@@ -79,6 +80,41 @@ export class BrowserManager {
     if (!wc) return
     if (wc.isLoading()) wc.stop()
     else wc.reload()
+  }
+
+  /**
+   * Lets the developer pick one element of the checkout's page. Null when cancelled, or when the page
+   * navigates, closes or crashes first: a pick never outlives the page it began on.
+   */
+  async pick(checkout: string): Promise<PickedElement | null> {
+    const wc = this.views.get(checkout)?.webContents
+    if (!wc || wc.isDestroyed() || !wc.getURL()) return null
+    wc.focus() // So Escape reaches the picker.
+    let stop = (): void => {}
+    const gone = new Promise<null>((resolve) => {
+      const end = (): void => resolve(null)
+      wc.once('did-navigate', end)
+      wc.once('render-process-gone', end)
+      wc.once('destroyed', end)
+      stop = () => {
+        wc.removeListener('did-navigate', end)
+        wc.removeListener('render-process-gone', end)
+        wc.removeListener('destroyed', end)
+      }
+    })
+    try {
+      return parsePickedElement(await Promise.race([wc.executeJavaScriptInIsolatedWorld(PICKER_WORLD, [{ code: PICKER_SCRIPT }], true), gone]))
+    } catch {
+      return null
+    } finally {
+      stop()
+    }
+  }
+
+  /** Ends a pick in progress on the checkout's page, which then answers null. */
+  cancelPick(checkout: string): void {
+    const wc = this.views.get(checkout)?.webContents
+    if (wc && !wc.isDestroyed()) void wc.executeJavaScriptInIsolatedWorld(PICKER_WORLD, [{ code: CANCEL_PICK_SCRIPT }]).catch(() => {})
   }
 
   state(checkout: string): BrowserState | null {
