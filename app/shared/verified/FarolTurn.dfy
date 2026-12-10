@@ -16,7 +16,9 @@
 //      attempt. Switching to a fallback resets the same-model count (switchToFallback follows
 //      `sameModelAttempts = 0`), so each fallback also gets one run and up to 3 retries: at most
 //      SAME_MODEL_RETRIES + 1 runs per model. A queued follow-up, or an empty chain, ends the
-//      turn (NeedsAttention).
+//      turn (NeedsAttention). A usage limit (usageLimit in shared/provider-failure.ts: a spent
+//      quota, not a transient rate limit) skips the same-model retries and goes straight to the
+//      next fallback, or ends the turn.
 //   7. Otherwise the same-model count resets and the turn finishes:
 //      Plan: Git reads run first (a read or a hook block is a retry); a finished plan, or a
 //            reply with a valid pipelines line, completes; any other ending is a repair.
@@ -47,6 +49,8 @@
 //   4. OnlyRepairsCostAttempts: a retry costs an attempt only for a repair (unreadable questions,
 //      an invalid pick or Plan ending, failed validation, a blocking hook), and then exactly one.
 //   5. ClosingTurnOnce: once the closing todo turn was asked for, the message never asks again.
+//   6. UsageLimitSkipsSameModel: a usage limit never retries the same model; it moves to the next
+//      fallback at no attempt's cost, or ends the turn.
 //
 // Not yet tied to the code: this model is to be compiled (like FarolPipeline.dfy) and run by
 // agent-controller.ts through a VerifiedTurn wrapper, which needs `bun run build:verified`. Until
@@ -90,7 +94,7 @@ module FarolTurn {
     todoClosing: bool)
 
   datatype Questions = NoQuestions | Asked | Unreadable
-  datatype Stop = NoStop | AgentStop | ProviderStop
+  datatype Stop = NoStop | AgentStop | ProviderStop | UsageLimit
   datatype Validation = Passed | Failed | Stopped | Cancelled
   // performGitActions, then the cancel check after it.
   datatype Git = GitDone | GitRead | GitRepair | GitCancelled
@@ -144,10 +148,11 @@ module FarolTurn {
     if s.gitReads + 1 > MAX_GIT_READS then Halt(NeedsAttention) else Continue(s.(gitReads := s.gitReads + 1))
   }
 
-  // shouldRetryAfterError and switchToFallback
-  function ErrorRetry(s: State, guidance: bool): Next {
+  // shouldRetryAfterError and switchToFallback. A usage limit skips the same-model retries: a
+  // spent quota does not come back within a backoff.
+  function ErrorRetry(s: State, guidance: bool, limited: bool): Next {
     if guidance then Halt(NeedsAttention)
-    else if s.sameModel + 1 <= SAME_MODEL_RETRIES then Continue(s.(sameModel := s.sameModel + 1))
+    else if !limited && s.sameModel + 1 <= SAME_MODEL_RETRIES then Continue(s.(sameModel := s.sameModel + 1))
     else if s.fallbacks > 0 then Continue(s.(sameModel := 0, fallbacks := s.fallbacks - 1))
     else Halt(NeedsAttention)
   }
@@ -192,7 +197,7 @@ module FarolTurn {
     else if o.questions == Unreadable then Repair(s)
     else if o.resumeRefused && !s.resumeAbandoned then Continue(s.(resumeAbandoned := true))
     else if o.stop == AgentStop then Halt(NeedsAttention)
-    else if o.stop == ProviderStop || !o.exitOk then ErrorRetry(s, o.guidance)
+    else if o.stop == ProviderStop || o.stop == UsageLimit || !o.exitOk then ErrorRetry(s, o.guidance, o.stop == UsageLimit)
     else
       var s' := s.(sameModel := 0);
       if s.mode == Plan then FinishPlan(s', o) else FinishBuild(s', o)
@@ -296,6 +301,19 @@ module FarolTurn {
   lemma ClosingTurnOnce(s: State, o: Observation)
     requires s.todoClosing && Step(s, o).Continue?
     ensures Step(s, o).s.todoClosing
+  {
+  }
+
+  // 6. A usage limit never retries the same model: it moves to the next fallback at no
+  //    attempt's cost, or ends the turn.
+  lemma UsageLimitSkipsSameModel(s: State, o: Observation)
+    requires !o.superseded && !o.cancelled && o.questions == NoQuestions
+    requires !(o.resumeRefused && !s.resumeAbandoned)
+    requires o.stop == UsageLimit
+    ensures Step(s, o).Continue? ==>
+      s.fallbacks > 0 && Step(s, o).s == s.(sameModel := 0, fallbacks := s.fallbacks - 1)
+    ensures Step(s, o).Halt? ==> Step(s, o).end == NeedsAttention
+    ensures !o.guidance && s.fallbacks == 0 ==> Step(s, o) == Halt(NeedsAttention)
   {
   }
 }

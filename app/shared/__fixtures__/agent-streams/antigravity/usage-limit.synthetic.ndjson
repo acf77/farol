@@ -1,0 +1,2 @@
+{"event":"init","conversation_id":"00000000-0000-4000-8000-000000000001","init":{"cwd":"/work"}}
+{"event":"result","result":{"status":"ERROR","conversation_id":"00000000-0000-4000-8000-000000000001","error":"quota exceeded for this model; try again later"}}

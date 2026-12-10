@@ -1,0 +1,5 @@
+{"event":"init","conversation_id":"00000000-0000-4000-8000-000000000001","init":{"cwd":"/work"}}
+{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"po"}}
+{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"ng"}}
+{"event":"step_update","step_update":{"step_index":1,"state":"DONE","step_type":"agent_response"}}
+{"event":"result","result":{"status":"SUCCESS","conversation_id":"00000000-0000-4000-8000-000000000001"}}

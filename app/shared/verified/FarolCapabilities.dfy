@@ -31,13 +31,52 @@
 //   6. FallbackNoWiderThanAction: a fallback runs only what the Git action itself would have been
 //      allowed to run, for the chat agent in Build.
 //   7. FallbackKeepsGate: a fallback write never runs while a change waits for validation.
+//   8. PlanNeverWrites: in Plan, the native setting of every harness (NativeFor) allows no write and
+//      no shell, so Farol runs it as it is, with no confinement of its own.
+//   9. BuildWithinCeiling: in Build, what Farol runs (Launch) never allows more than Rules: writes and
+//      the shell are held to the run's folder, by Claude's or Codex's own sandbox or by Farol's
+//      confinement on every other CLI; and Launch runs exactly when Grant does (for a harness that has
+//      a launch for the role), so it fails closed with BuildFailsClosed.
+//   10. NoFakedMode: a harness with no native setting for a mode and role is refused; what Farol runs
+//      stays within Rules even if every call is approved, so no limit rests on how an approval is
+//      answered; and a run that approves every call and can write or run commands is Build, inside a
+//      sandbox.
+//   11. NativeGivesTheRules: a native setting gives exactly its mode's write and shell rules.
+//
+// Native settings (NativeFor, theorems 8 to 11). Each harness's own setting for each mode and role,
+// reduced to what it enforces: can write, has a shell, who confines them, asks before tools. Plan is
+// each CLI's own read-only setting (Claude: permission mode plan and no Bash or edit tools; Codex:
+// read-only sandbox and features.shell_tool=false; Cursor: --mode=plan; Antigravity: --mode plan
+// without --dangerously-skip-permissions; OpenCode: the plan agent with every tool but reading denied;
+// OMP and Pi: a reading-only --tools list). Build subagents on Codex (approval_policy=never), Cursor
+// (--force), OpenCode (--auto), OMP (--auto-approve), Pi (never asks) and Antigravity
+// (--dangerously-skip-permissions) approve every call, and Claude does too (dontAsk) unless Ask first
+// is on. That is a declared full-access mode held to the run's folder by a sandbox (Codex's or Claude's
+// own, Farol's for the rest), not a restricted mode imitated by answering approvals; NativeFor models it
+// as ApprovesAll with writes and a shell. Cursor's Build turns its own sandbox off (--sandbox disabled)
+// because it runs inside Farol's. The chat agent has a launch only on Claude (managedAiCommand refuses
+// every other harness, by managedGitRefusal), so NativeFor is None there. OpenRouter is OpenCode or Pi.
+//
+// Every native setting approves every call it allows (ApprovesAll) except Antigravity's Plan, which asks
+// and, headless, is answered no (Asks).
+//
+// Ask first (Claude, Build, with Farol's MCP server, for the chat agent or a Claude subagent) changes
+// only the approval: permission mode default and Farol's permission tool, so Asks. NativeFor gives the
+// wider ApprovesAll; Within does not depend on approval, so the theorems cover both.
+//
+// capabilities-properties.test.ts holds NativeFor as a table, reads the native settings each real launch
+// builds (subagentCommand on every harness, managedAiCommand on Claude, both modes, Ask first on and
+// off) and checks that they equal the table; that a Build launch's own confinement is the table's
+// (Codex's workspace-write with no extra writable roots, Claude's sandbox with no unsandboxed retry),
+// and every other harness needs Farol's (needsFarolSandbox); and that OMP's and Pi's tool lists and
+// Claude's --tools hold nothing beyond reading, editing and the shell (Claude adds web fetch and search).
 //
 // capabilities-properties.test.ts reads what each real launch allows (the CLI flags, tool lists and
 // permission rules subagentCommand and managedAiCommand build) and checks the shell half of Rules
 // against it, in both modes: for a subagent on every harness (OpenRouter on both CLIs), and for the
 // chat agent on Claude, the only harness managedAiCommand launches (it refuses every other, by
-// managedGitRefusal). It does not read edits from any launch: Rules' `edit` is not checked against
-// the code here (ai.test.ts pins the edit tools, without reference to Rules). The test checks that the code agrees with Rules
+// managedGitRefusal). Edits are read only through the native settings (theorems 8 to 11, below), which
+// NativeGivesTheRules ties to Rules' `edit`. The test checks that the code agrees with Rules
 // and Grant for the shell; the lemmas are about Rules and Grant themselves, so together they say the
 // shell follows rules that are uniform and fail closed. The test reads network
 // only from the flags that close it (Codex's network_access=false, a read-only sandbox); it does not
@@ -61,6 +100,19 @@
 //   * Every supported CLI has a read-only mode, which Plan runs use (subagentCommand), so Plan
 //     needs no confinement. delegateRefusal never refuses Plan for confinement (the test checks
 //     that); that this is safe rests on this assumption, which no test checks.
+//   * Each native setting enforces what NativeFor says it does: the test checks that the launch passes
+//     the setting, not that the CLI honours it. In particular Cursor's --mode=plan (under --force) and
+//     Antigravity's --mode plan run no shell command and write nothing. For Antigravity this is the
+//     weakest link: its docs give plan mode read-only tools, but if plan mode would run a command after
+//     asking, only headless agy's own "no" to every question keeps the shell closed, which is a limit
+//     resting on an approval answer (the CLI's, not Farol's) that NoFakedMode takes as given.
+//     OpenCode's deny rules hold under --auto (an `ask` rule would not), a --tools list is the whole
+//     set of tools OMP and Pi offer, and Claude's --tools is the whole set of built-ins it offers.
+//   * Farol's confinement (subagent-sandbox.ts) holds a Build run on Cursor, OpenCode, OMP, Pi and
+//     Antigravity, and every process it starts, to its folder; launchRefusal and delegateRefusal start
+//     no such run without it (BuildFailsClosed, checked against delegateRefusal by the test).
+//   * Tools from a developer's own CLI config (OpenCode MCP servers or plugins in Build, for one) are
+//     outside NativeFor; in Build they run inside the same confinement.
 //   * `confines` is true only when the launch really confines writes and the shell to the run's
 //     folder: Claude and Codex by their own sandbox, every other CLI by Farol's (macOS only).
 //   * That confinement also denies writes to .git and .farol inside the folder and leaves the
@@ -143,6 +195,136 @@ module FarolCapabilities {
     && (IsRead(k) || !t.outstanding)
   }
 
+  // ------------------------------------------------------------ native settings
+
+  // The CLI Farol spawns. OpenRouter runs on HOpenCode or HPi.
+  datatype Harness = HClaude | HCodex | HCursor | HOpenCode | HOmp | HPi | HAntigravity
+
+  function CliOf(h: Harness): Cli {
+    match h
+    case HClaude => Claude
+    case HCodex => Codex
+    case _ => OtherCli
+  }
+
+  // Who holds a run's writes and shell to its folder.
+  datatype Confiner = Unconfined | OwnSandbox | FarolSandbox
+
+  // Asks: a tool call the setting does not allow outright waits for an answer (Farol's approval tool;
+  // headless agy, which has no one to ask, answers no). ApprovesAll: every call the setting allows runs
+  // without asking (approval_policy=never, --force, --auto, --auto-approve,
+  // --dangerously-skip-permissions, permission mode dontAsk or plan, Pi's no prompts at all).
+  datatype Approval = Asks | ApprovesAll
+
+  // What a provider's own setting enforces: whether the run can write files, has a shell, who confines
+  // them to its folder, and whether it asks before tools.
+  datatype Native = Native(write: bool, shell: bool, confine: Confiner, approval: Approval)
+
+  // The native settings each launch passes, by harness, mode and role. None: Farol has no launch for it
+  // (the chat agent runs only on Claude: managedAiCommand refuses every other harness, by managedGitRefusal).
+  function NativeFor(h: Harness, m: Mode, r: Role): Option<Native> {
+    if r == ChatAgent && h != HClaude then None
+    else match h
+      // Plan: --permission-mode plan, --tools without Bash or edit tools. Build: --tools with Edit, Write,
+      // NotebookEdit and Bash, permission mode dontAsk, Bash in Claude Code's sandbox, --restricted.
+      case HClaude => Some(Native(m == Build, m == Build, OwnSandbox, ApprovesAll))
+      // Plan: --sandbox read-only and features.shell_tool=false. Build: --sandbox workspace-write with no
+      // writable_roots or temp folders. Both: approval_policy=never.
+      case HCodex => Some(Native(m == Build, m == Build, OwnSandbox, ApprovesAll))
+      // Plan: --mode=plan. Build: --sandbox disabled. Both: --force.
+      case HCursor => Some(Native(m == Build, m == Build, Unconfined, ApprovesAll))
+      // Plan: --agent plan with every tool but reading denied, the shell too. Build: the build agent, no
+      // rule. Both: --auto.
+      case HOpenCode => Some(Native(m == Build, m == Build, Unconfined, ApprovesAll))
+      // Plan: --tools read,glob,grep,lsp. Build: adds edit,write,notebook,bash. Both: --auto-approve.
+      case HOmp => Some(Native(m == Build, m == Build, Unconfined, ApprovesAll))
+      // Plan: --tools read,grep,find,ls. Build: adds edit,write,bash. Pi never asks.
+      case HPi => Some(Native(m == Build, m == Build, Unconfined, ApprovesAll))
+      // Plan: --mode plan, which headless agy holds by denying what it would ask about. Build:
+      // --dangerously-skip-permissions, no --sandbox.
+      case HAntigravity => Some(Native(m == Build, m == Build, Unconfined, if m == Build then ApprovesAll else Asks))
+  }
+
+  // How a harness's own setting answers tool calls: Antigravity's Plan is the only one that asks.
+  function OwnApproval(h: Harness, m: Mode): Approval {
+    if h == HAntigravity && m == Plan then Asks else ApprovesAll
+  }
+
+  // Who confines a harness's own setting: Claude and Codex by their own sandbox, every other CLI not at all.
+  function OwnConfiner(h: Harness): Confiner {
+    if h == HClaude || h == HCodex then OwnSandbox else Unconfined
+  }
+
+  // What Farol runs: the native setting, with Farol's confinement added where it writes or has a shell and
+  // the provider does not confine it; refused (None) where Farol cannot confine it or has no launch.
+  function Launch(h: Harness, m: Mode, r: Role, canConfine: bool): Option<Native> {
+    match NativeFor(h, m, r)
+    case None => None
+    case Some(n) =>
+      if (n.write || n.shell) && n.confine == Unconfined then
+        (if canConfine then Some(n.(confine := FarolSandbox)) else None)
+      else Some(n)
+  }
+
+  // A native setting allows no more than the caps: no write or shell they withhold, and any write or
+  // shell held to the run's folder. Whether it asks plays no part.
+  predicate Within(n: Native, c: Caps) {
+    (n.write ==> c.edit) && (n.shell ==> c.shell) && ((n.write || n.shell) ==> n.confine != Unconfined)
+  }
+
+  // NativeFor in closed form, proved case by case so the theorems below need no case split on h.
+  lemma NativeShape(h: Harness, m: Mode, r: Role)
+    ensures NativeFor(h, m, r) ==
+      (if r == ChatAgent && h != HClaude then None
+       else Some(Native(m == Build, m == Build, OwnConfiner(h), OwnApproval(h, m))))
+  {
+    if r == ChatAgent && h != HClaude {
+      assert NativeFor(h, m, r) == None;
+    } else {
+      match h {
+        case HClaude => assert NativeFor(h, m, r) == Some(Native(m == Build, m == Build, OwnSandbox, ApprovesAll));
+        case HCodex => assert NativeFor(h, m, r) == Some(Native(m == Build, m == Build, OwnSandbox, ApprovesAll));
+        case HCursor => assert NativeFor(h, m, r) == Some(Native(m == Build, m == Build, Unconfined, ApprovesAll));
+        case HOpenCode => assert NativeFor(h, m, r) == Some(Native(m == Build, m == Build, Unconfined, ApprovesAll));
+        case HOmp => assert NativeFor(h, m, r) == Some(Native(m == Build, m == Build, Unconfined, ApprovesAll));
+        case HPi => assert NativeFor(h, m, r) == Some(Native(m == Build, m == Build, Unconfined, ApprovesAll));
+        case HAntigravity =>
+          assert NativeFor(h, m, r) == Some(Native(m == Build, m == Build, Unconfined, if m == Build then ApprovesAll else Asks));
+      }
+    }
+  }
+
+  // Launch in closed form, from NativeShape.
+  lemma LaunchShape(h: Harness, m: Mode, r: Role, canConfine: bool)
+    ensures Launch(h, m, r, canConfine) ==
+      (if r == ChatAgent && h != HClaude then None
+       else if m == Plan then Some(Native(false, false, OwnConfiner(h), OwnApproval(h, Plan)))
+       else if OwnConfiner(h) == OwnSandbox then Some(Native(true, true, OwnSandbox, ApprovesAll))
+       else if canConfine then Some(Native(true, true, FarolSandbox, ApprovesAll))
+       else None)
+  {
+    NativeShape(h, m, r);
+    if r == ChatAgent && h != HClaude {
+      assert NativeFor(h, m, r) == None;
+    } else {
+      var n := Native(m == Build, m == Build, OwnConfiner(h), OwnApproval(h, m));
+      assert NativeFor(h, m, r) == Some(n);
+      if m == Plan {
+        assert !n.write && !n.shell;
+        assert Launch(h, m, r, canConfine) == Some(n);
+      } else if OwnConfiner(h) == OwnSandbox {
+        assert OwnApproval(h, m) == ApprovesAll;
+        assert n.confine != Unconfined;
+        assert Launch(h, m, r, canConfine) == Some(n);
+      } else {
+        assert OwnApproval(h, m) == ApprovesAll;
+        assert n.write && n.confine == Unconfined;
+        assert canConfine ==> Launch(h, m, r, canConfine) == Some(n.(confine := FarolSandbox));
+        assert !canConfine ==> Launch(h, m, r, canConfine) == None;
+      }
+    }
+  }
+
   // ---------------------------------------------------------------- THEOREMS
 
   // 1. A run gets its mode and role's rules, or is refused; Plan is never refused.
@@ -201,5 +383,102 @@ module FarolCapabilities {
     requires FallbackAllowed(m, r, k, o, t) && !IsRead(k)
     ensures !t.outstanding
   {
+  }
+
+  // 8. In Plan, every harness's native setting allows no write and no shell, so Plan needs no
+  //    confinement: Farol runs the native setting as it is.
+  lemma {:isolate_assertions} PlanNeverWrites(h: Harness, r: Role, canConfine: bool)
+    ensures NativeFor(h, Plan, r).Some? ==> !NativeFor(h, Plan, r).value.write && !NativeFor(h, Plan, r).value.shell
+    ensures Launch(h, Plan, r, canConfine) == NativeFor(h, Plan, r)
+  {
+    NativeShape(h, Plan, r);
+    LaunchShape(h, Plan, r, canConfine);
+    if r == ChatAgent && h != HClaude {
+      assert NativeFor(h, Plan, r) == None;
+      assert Launch(h, Plan, r, canConfine) == None;
+    } else {
+      var n := Native(false, false, OwnConfiner(h), OwnApproval(h, Plan));
+      assert NativeFor(h, Plan, r) == Some(n);
+      assert Launch(h, Plan, r, canConfine) == Some(n);
+    }
+  }
+
+  // 9. In Build, what Farol runs never allows more than Rules: writes and the shell are held to the run's
+  //    folder, by the provider's own sandbox (Claude, Codex) or by Farol's (every other CLI). It runs
+  //    exactly when Grant does (for a harness that has a launch for the role), so it fails closed as
+  //    BuildFailsClosed says.
+  lemma {:isolate_assertions} BuildWithinCeiling(h: Harness, r: Role, canConfine: bool)
+    ensures Launch(h, Build, r, canConfine).Some? ==> Within(Launch(h, Build, r, canConfine).value, Rules(Build, r))
+    ensures Launch(h, Build, r, canConfine).Some? ==>
+              Launch(h, Build, r, canConfine).value.confine == (if CliOf(h) == OtherCli then FarolSandbox else OwnSandbox)
+    ensures Launch(h, Build, r, canConfine).Some? <==>
+              NativeFor(h, Build, r).Some? && Grant(Build, r, Confines(CliOf(h), canConfine)).Some?
+  {
+    NativeShape(h, Build, r);
+    LaunchShape(h, Build, r, canConfine);
+    var rules := Rules(Build, r);
+    assert rules.edit && rules.shell;
+    assert OwnConfiner(h) == OwnSandbox <==> CliOf(h) != OtherCli;
+    assert Confines(CliOf(h), canConfine) <==> CliOf(h) != OtherCli || canConfine;
+    assert Grant(Build, r, Confines(CliOf(h), canConfine)).Some? <==> Confines(CliOf(h), canConfine);
+    if r == ChatAgent && h != HClaude {
+      assert NativeFor(h, Build, r) == None;
+      assert Launch(h, Build, r, canConfine) == None;
+    } else if CliOf(h) != OtherCli {
+      var n := Native(true, true, OwnSandbox, ApprovesAll);
+      assert Launch(h, Build, r, canConfine) == Some(n);
+      assert Within(n, rules);
+    } else if canConfine {
+      var n := Native(true, true, FarolSandbox, ApprovesAll);
+      assert Launch(h, Build, r, canConfine) == Some(n);
+      assert Within(n, rules);
+    } else {
+      assert Launch(h, Build, r, canConfine) == None;
+      assert !Confines(CliOf(h), canConfine);
+    }
+  }
+
+  // 10. No faked mode. A harness with no native setting for a mode and role is refused. What Farol runs
+  //     stays within Rules even when every call is approved, so no limit rests on how an approval is
+  //     answered. Where a run approves every call and can write or run commands, that is Build's declared
+  //     full access, held to the run's folder by a sandbox.
+  lemma {:isolate_assertions} NoFakedMode(h: Harness, m: Mode, r: Role, canConfine: bool)
+    ensures NativeFor(h, m, r).None? ==> Launch(h, m, r, canConfine).None?
+    ensures Launch(h, m, r, canConfine).Some? ==>
+              Within(Launch(h, m, r, canConfine).value.(approval := ApprovesAll), Rules(m, r))
+    ensures Launch(h, m, r, canConfine).Some? && Launch(h, m, r, canConfine).value.approval == ApprovesAll
+            && (Launch(h, m, r, canConfine).value.write || Launch(h, m, r, canConfine).value.shell)
+            ==> m == Build && Launch(h, m, r, canConfine).value.confine != Unconfined
+  {
+    NativeShape(h, m, r);
+    LaunchShape(h, m, r, canConfine);
+    match Launch(h, m, r, canConfine) {
+      case None =>
+      case Some(n) =>
+        assert NativeFor(h, m, r).Some?;
+        if m == Plan {
+          PlanNeverWrites(h, r, canConfine);
+          assert n == Native(false, false, OwnConfiner(h), OwnApproval(h, Plan));
+          assert Within(n.(approval := ApprovesAll), Rules(m, r));
+        } else {
+          BuildWithinCeiling(h, r, canConfine);
+          assert Within(n, Rules(m, r));
+          assert n.(approval := ApprovesAll).confine == n.confine;
+          assert Within(n.(approval := ApprovesAll), Rules(m, r));
+        }
+    }
+  }
+
+  // 11. A native setting gives exactly its mode's rules for writes and the shell, never fewer: a harness
+  //     does not narrow them either (R3).
+  lemma {:isolate_assertions} NativeGivesTheRules(h: Harness, m: Mode, r: Role)
+    ensures NativeFor(h, m, r).Some? ==>
+              NativeFor(h, m, r).value.write == Rules(m, r).edit && NativeFor(h, m, r).value.shell == Rules(m, r).shell
+  {
+    NativeShape(h, m, r);
+    if NativeFor(h, m, r).Some? {
+      assert NativeFor(h, m, r).value == Native(m == Build, m == Build, OwnConfiner(h), OwnApproval(h, m));
+      assert Rules(m, r).edit == (m == Build) && Rules(m, r).shell == (m == Build);
+    }
   }
 }

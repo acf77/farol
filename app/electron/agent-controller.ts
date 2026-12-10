@@ -436,7 +436,7 @@ const SUBAGENT_DEADLINE_MS = SUBAGENT_DEADLINE_HOURS * 60 * 60 * 1000
 /** Cap pipeline activity retained for prompt context. */
 const MAX_PIPELINE_RUNS = 40
 
-import { providerFailure } from '../shared/provider-failure'
+import { providerFailure, usageLimit } from '../shared/provider-failure'
 import { CHECKOUT_LOCKED, checkoutLocked, insideCheckout, repositoryOf, trackWork } from './checkout-lock'
 import { waitUntil } from './wait-until'
 
@@ -2540,12 +2540,13 @@ export class AgentController {
    * user message takes priority over an automatic retry — returning false
    * here lets `finishOrContinue` drain it instead of silently retrying.
    * Every attempt is logged to disk and waits out a backoff delay first, so
-   * a rate limit is not immediately hammered again.
+   * a rate limit is not immediately hammered again. A usage limit skips
+   * straight to the chain (FarolTurn.dfy's UsageLimitSkipsSameModel).
    */
-  private async shouldRetryAfterError(task: Task, attempt: number, reason: string): Promise<boolean> {
+  private async shouldRetryAfterError(task: Task, attempt: number, reason: string, usageLimited = false): Promise<boolean> {
     if (task.guidance.length) return false
     task.sameModelAttempts += 1
-    if (task.sameModelAttempts <= SAME_MODEL_RETRIES) {
+    if (!usageLimited && task.sameModelAttempts <= SAME_MODEL_RETRIES) {
       this.status(
         task,
         'working',
@@ -2662,18 +2663,7 @@ export class AgentController {
       scan.blockedByProvider = true
     }
     if (this.abandonResume(task, scan, code)) return { kind: 'retry', opening, rewindAttempt: true }
-    if (scan.blocked) {
-      // Same model first (up to SAME_MODEL_RETRIES), then the next rung down
-      // the chain — nothing was produced to repair, so the attempt counter
-      // does not move either way.
-      if (scan.blockedByProvider && (await this.shouldRetryAfterError(task, attempt, scan.blocked))) {
-        return { kind: 'retry', opening, rewindAttempt: true }
-      }
-      // A follow-up may already be queued with a switched provider (e.g. after
-      // a usage limit). Surface the stop, then continue that message.
-      this.finishOrContinue(task, attempt, 'needs-attention', `Agent stopped: ${scan.blocked}`)
-      return { kind: 'done' }
-    }
+    if (scan.blocked) return this.cycleAfterBlocked(task, attempt, scan, scan.blocked, opening)
     if (code !== 0) {
       if (await this.shouldRetryAfterError(task, attempt, `exit code ${code}`)) {
         return { kind: 'retry', opening, rewindAttempt: true }
@@ -2683,6 +2673,30 @@ export class AgentController {
     }
     task.sameModelAttempts = 0
     return this.finishCycleAttempt(task, attempt, scan)
+  }
+
+  /**
+   * A run that stopped on a blocker. A provider failure retries the same model first (up to
+   * SAME_MODEL_RETRIES), then the next rung down the chain; nothing was produced to repair, so the
+   * attempt counter does not move either way. A usage limit (a spent quota) skips the same-model
+   * retries: no backoff clears it.
+   */
+  private async cycleAfterBlocked(
+    task: Task,
+    attempt: number,
+    scan: CycleScan,
+    blocked: string,
+    opening: Opening
+  ): Promise<CycleAttemptResult> {
+    const limit = scan.blockedByProvider ? usageLimit(`${scan.noise}\n${scan.output}`) : null
+    const reason = limit?.resetsAt ? `${blocked} (resets ${new Date(limit.resetsAt).toLocaleString()})` : blocked
+    if (scan.blockedByProvider && (await this.shouldRetryAfterError(task, attempt, reason, !!limit))) {
+      return { kind: 'retry', opening, rewindAttempt: true }
+    }
+    // A follow-up may already be queued with a switched provider (e.g. after
+    // a usage limit). Surface the stop, then continue that message.
+    this.finishOrContinue(task, attempt, 'needs-attention', `Agent stopped: ${reason}`)
+    return { kind: 'done' }
   }
 
   private async runCycleAttempt(

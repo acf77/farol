@@ -477,14 +477,14 @@ describe('AgentController', () => {
     const run = vi.fn().mockResolvedValue(result(true))
     const seen: string[] = []
     // Every rung gets 4 tries (the original attempt plus 3 retries) before
-    // Farol moves on: a usage limit on the first two rungs, a bad exit on
-    // the third.
+    // Farol moves on: a transient rate limit on the first two rungs, a bad
+    // exit on the third. (A usage limit skips these retries; see below.)
     const execute = vi
       .fn()
       .mockImplementation(async (req: AgentTaskRequest, _prompt: string, output: (c: string) => void) => {
         seen.push(`${req.provider}:${req.model ?? ''}`)
         if (seen.length <= 8) {
-          output('Claude usage limit reached\n')
+          output('Error: rate limit reached\n')
           return 1
         }
         return 2
@@ -555,6 +555,43 @@ describe('AgentController', () => {
 
     expect(events.some((event) => event.kind === 'provider')).toBe(false)
     expect(execute).toHaveBeenCalledTimes(1)
+  })
+
+  it('skips same-model retries on a usage limit and falls back at once', async () => {
+    const events: AgentTaskEvent[] = []
+    const execute = vi.fn().mockImplementation(async (req: AgentTaskRequest, _prompt: string, output: (c: string) => void) => {
+      if (req.provider === 'codex') {
+        output(`${PIPELINES_MARKER} []\n`)
+        return 0
+      }
+      output("You've hit your usage limit. Try again in 2 hours 5 minutes.\n")
+      return 1
+    })
+    const controller = new AgentController({ run: vi.fn() }, (event) => events.push(event), execute)
+
+    controller.start({ ...request, fallbacks: [{ agent: 'codex' }] })
+    await vi.waitFor(() =>
+      expect(events.some((event) => event.kind === 'status' && event.status === 'completed')).toBe(true)
+    )
+    expect(execute).toHaveBeenCalledTimes(2)
+    expect(execute.mock.calls[1][0].provider).toBe('codex')
+  })
+
+  it('ends on a usage limit with no fallback, saying when it resets', async () => {
+    const events: AgentTaskEvent[] = []
+    const execute = vi.fn().mockImplementation(async (_req: AgentTaskRequest, _prompt: string, output: (c: string) => void) => {
+      output('Claude AI usage limit reached|1893456000\n')
+      return 1
+    })
+    const controller = new AgentController({ run: vi.fn() }, (event) => events.push(event), execute)
+
+    controller.start(request)
+    await vi.waitFor(() =>
+      expect(events.some((event) => event.kind === 'status' && event.status === 'needs-attention')).toBe(true)
+    )
+    expect(execute).toHaveBeenCalledTimes(1)
+    const last = events.filter((event) => event.kind === 'status').at(-1)
+    expect(last).toMatchObject({ message: expect.stringContaining(`resets ${new Date(1893456000 * 1000).toLocaleString()}`) })
   })
 
   it('ignores the blocked marker inside fenced code or mid-sentence', async () => {
@@ -1126,7 +1163,8 @@ describe('AgentController', () => {
       .fn()
       .mockImplementation(async (req: AgentTaskRequest, _prompt, output: (chunk: string) => void) => {
         calls += 1
-        if (calls <= SAME_MODEL_RETRIES + 1) {
+        // A spent quota gets no same-model retries, so the first run ends the turn.
+        if (calls === 1) {
           output("You've hit your session limit · resets 2pm\n")
           return 1
         }
@@ -1167,7 +1205,7 @@ describe('AgentController', () => {
       .fn()
       .mockImplementation(async (req: AgentTaskRequest, _prompt, output: (chunk: string) => void) => {
         calls += 1
-        if (calls <= SAME_MODEL_RETRIES + 1) {
+        if (calls === 1) {
           output('Error: usage limit reached\n')
           return 1
         }
@@ -1218,7 +1256,8 @@ describe('AgentController', () => {
       .fn()
       .mockImplementation(async (req: AgentTaskRequest, prompt: string, output: (chunk: string) => void) => {
         calls += 1
-        if (calls <= SAME_MODEL_RETRIES + 1) {
+        // A spent quota gets no same-model retries, so the first run ends the turn.
+        if (calls === 1) {
           output("You've hit your session limit · resets 8:20pm\n")
           return 1
         }
