@@ -130,6 +130,36 @@ that tab stops watching without cancelling the run.
   run's output so far as context. If that CLI isn't on PATH the step fails with
   a note saying so.
 
+- **GitHub sign-in** — open the account menu, choose **Sign in with GitHub**
+  and enter the code on GitHub. Then choose **Install app** and select the
+  repositories you want Farol to use. An organization owner may need to approve
+  the installation. **Check repository access** checks the board and PR target
+  (`upstream` when present). For forks, include the repository you push to as well.
+  Use **Manage access** to change the selection.
+
+  Desktop builds with remote pipelines disabled use a GitHub App directly.
+  Sign in again after upgrading from the old OAuth App. Farol stores the
+  expiring user and refresh tokens together in encrypted desktop storage.
+  Signing out removes the local credentials. To revoke authorization at GitHub,
+  choose **Review or revoke on GitHub** and revoke Farol under Authorized GitHub Apps.
+  Separately configured Git and CLI credentials can still provide access outside
+  the installation, including through Farol's existing Git and PR fallbacks.
+
+  **Build setup** — [register a GitHub App](https://github.com/settings/apps/new)
+  with **Enable Device Flow** and **Expire user authorization tokens** enabled.
+  Disable webhooks if this app only serves the desktop. Allow installation on
+  other accounts for a public distribution. Grant repository read/write access
+  to Issues, Pull requests and Contents, and read access to Metadata, Checks,
+  Actions and Commit statuses. Repository selection and the user's own permissions
+  both limit access. No app private key, client secret or installation token
+  belongs in the build.
+
+  In `app/.env.local`, set `MAIN_VITE_GITHUB_CLIENT_ID` to the public client ID
+  and `MAIN_VITE_GITHUB_APP_SLUG` to the name after `github.com/apps/` in the
+  app's public URL. Restart the dev server. For release builds use the repository
+  Actions variables `GITHUB_CLIENT_ID` and `GITHUB_APP_SLUG`. The desktop process
+  also reads the two `MAIN_VITE_` variables at launch if unset at build time.
+
 - **Remote pipelines** — set *Runs on* to *Remote* in the pipeline editor and the
   shell steps run in a fresh, non-persistent sandbox on the Farol service instead
   of on this machine. The sandbox gets a snapshot of the current checkout:

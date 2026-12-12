@@ -10,6 +10,8 @@ export type SecretName =
   | 'remoteSession'
   /** The GitHub token the service handed back at sign-in, as JSON (see `shared/github-grant.ts`). */
   | 'githubGrant'
+  /** Desktop GitHub App authorization, separate from the remote service's grant. */
+  | 'githubAppGrant'
   | 'anthropicAdminKey'
   | 'openaiAdminKey'
   | 'openrouterManagementKey'

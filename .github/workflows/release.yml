@@ -64,6 +64,9 @@ jobs:
       - name: Build
         if: steps.version.outputs.release == 'true'
         run: npm run release
+        env:
+          MAIN_VITE_GITHUB_APP_SLUG: ${{ vars.GITHUB_APP_SLUG }}
+          MAIN_VITE_GITHUB_CLIENT_ID: ${{ vars.GITHUB_CLIENT_ID }}
 
       # electron-builder uploads in parallel and can split the files over several
       # draft releases, so it only builds; gh publishes one release with every file.

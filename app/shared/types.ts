@@ -24,7 +24,7 @@ import type { ProviderUsage } from './usage'
 import type { SpendKeyStatus, SpendProvider, SpendReport } from './spend'
 import type { Todo } from './todos'
 import type { Board, BoardOp, BoardResult } from './board'
-import type { IssueFilter, IssueList, IssueResult } from './board-issues'
+import type { IssueAction, IssueFilter, IssueList, IssueResult } from './board-issues'
 import type { CustomPrompt, CustomPromptSet } from './custom-prompts'
 import type { ProcSnapshot } from './proc'
 import type { BrowserEvent, PickedElement } from './browser'
@@ -688,6 +688,7 @@ export interface FarolApi {
     importIssues(projectPath: string, numbers: number[]): Promise<IssueResult>
     /** Bring linked tickets in line with GitHub; a board with no issues asks nothing. */
     syncIssues(projectPath: string): Promise<IssueResult>
+    issueAction(projectPath: string, id: string, action: IssueAction): Promise<IssueResult>
     /** Read one linked ticket's issue again. */
     refreshIssue(projectPath: string, ticketId: string): Promise<IssueResult>
     onChanged(cb: (event: { key: string; board: Board }) => void): () => void
@@ -901,10 +902,12 @@ export interface FarolApi {
   agentModels: {
     refresh(force?: boolean): Promise<SettingsResult>
   }
-  /** Signing in to the built-in remote pipeline service. */
+  /** Desktop GitHub account and optional remote pipeline service. */
   remote: {
     /** Who the stored session belongs to. */
     account(): Promise<RemoteAccount>
+    repositoryAccess(projectPath: string): Promise<string>
+    githubSettings(page: 'install' | 'manage' | 'authorizations'): Promise<{ error?: string }>
     /** Start signing in with GitHub; opens the browser. */
     signInStart(): Promise<RemoteSignInStart>
     /** Wait for the browser approval, then keep the session. */

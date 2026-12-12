@@ -3,7 +3,6 @@ import type { Project } from '@shared/types'
 import { C, MONO } from '../theme'
 import type { View } from '../types'
 import { SURFACES, SURFACE_LABEL, type Surface } from '../workspace-layout'
-import { REMOTE_ENABLED } from '@shared/features'
 import { gitBadge, type GitRailState } from '../git-rail'
 import AccountMenu from './AccountMenu'
 import { CHROME_ROW } from './side-panel'
@@ -423,7 +422,7 @@ export default function Toolbar({
           <SettingsIcon size={14} />
         </button>
 
-        {REMOTE_ENABLED && <AccountMenu />}
+        <AccountMenu projectPath={project?.path} />
       </div>
 
     </div>

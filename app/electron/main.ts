@@ -39,7 +39,7 @@ import { checkJev, clearJev, saveJevKey } from './jev'
 import { clearProviderKey, saveProviderKey } from './provider-keys'
 import { onPaymentRequired } from './billing-links'
 import { openBilling, remoteBilling } from './billing'
-import { cancelRemoteSignIn, remoteAccount, signOutRemote, startRemoteSignIn, waitRemoteSignIn } from './remote'
+import { cancelRemoteSignIn, githubSettingsPage, remoteAccount, signOutRemote, startRemoteSignIn, waitRemoteSignIn } from './remote'
 import { configureJevLogs } from './jev-log'
 import { configureAgentFailureLogs } from './agent-failure-log'
 import { listProjectDir, listProjectFiles, readProjectFile, saveChatAttachment, writeProjectFile } from './files'
@@ -67,8 +67,9 @@ import { appendTail, plainText } from '../shared/terminal'
 import { AgentController } from './agent-controller'
 import { createTodoStore } from './todos'
 import { createBoardStore } from './board'
-import { createIssueService, MAX_IMPORT, NoGitHubRemote } from './board-issues'
-import { fetchIssue, GitHubUnavailable, issuesChangedSince, listIssueLabels, listOpenIssues, repoRef } from './github-api'
+import { MAX_IMPORT } from '../shared/board-issues'
+import { createIssueService, NoGitHubRemote } from './board-issues'
+import { repositoryAccess, createIssue, closeIssue, fetchIssue, GitHubUnavailable, issuesChangedSince, listIssueLabels, listOpenIssues, repoRef } from './github-api'
 import { createCustomPromptStore } from './custom-prompts'
 import { mergeTodos, parseTodos } from '../shared/todos'
 import { boardOpsFrom } from '../shared/board'
@@ -156,6 +157,12 @@ const issues = createIssueService(boards, {
   listOpen: listOpenIssues,
   labels: listIssueLabels,
   changedSince: issuesChangedSince,
+  create: createIssue,
+  close: closeIssue,
+  confirm: async (message, detail) => {
+    const answer = await dialog.showMessageBox({ type: 'question', message, detail, buttons: ['Cancel', 'Confirm'], cancelId: 0, defaultId: 0 })
+    return answer.response === 1
+  },
   fetch: fetchIssue
 })
 const agents = new AgentController(
@@ -1007,6 +1014,16 @@ function registerIssuesIpc(): void {
     if (!isIssueNumbers(numbers)) throw new Error('Invalid issue numbers')
     return issues.import(checkout, numbers)
   })
+  ipcMain.handle('board:issueAction', async (_e, path: unknown, id: unknown, action: unknown) => {
+    const checkout = await openCheckout(path)
+    if (typeof id !== 'string' || !/^T-\d{1,6}$/.test(id) || !action || typeof action !== 'object' || !('kind' in action))
+      throw new Error('Invalid ticket action')
+    const { kind } = action
+    if (kind === 'create') return issues.act(checkout, id, { kind })
+    if ((kind === 'link' || kind === 'close') && 'number' in action && typeof action.number === 'number' && isIssueNumbers([action.number]))
+      return issues.act(checkout, id, { kind, number: action.number })
+    throw new Error('Invalid issue action')
+  })
   ipcMain.handle('board:syncIssues', async (_e, projectPath: unknown) => issues.sync(await openCheckout(projectPath)))
   ipcMain.handle('board:refreshIssue', async (_e, projectPath: unknown, ticketId: unknown) => {
     const checkout = await openCheckout(projectPath)
@@ -1288,6 +1305,12 @@ function registerRemoteIpc(): void {
   ipcMain.handle('remote:signInStart', () => startRemoteSignIn())
   ipcMain.handle('remote:signInWait', () => waitRemoteSignIn())
   ipcMain.handle('remote:signInCancel', () => cancelRemoteSignIn())
+  ipcMain.handle('remote:repositoryAccess', async (_e, path: unknown) => repositoryAccess(await openCheckout(path)))
+  ipcMain.handle('remote:githubSettings', async (_e, page: unknown) => {
+    const url = githubSettingsPage(page)
+    if (!url) return { error: 'Set MAIN_VITE_GITHUB_APP_SLUG to the GitHub App slug to enable installation.' }
+    return await openInBrowser(url) ? {} : { error: 'Could not open GitHub in your browser.' }
+  })
   ipcMain.handle('remote:account', () => remoteAccount())
   ipcMain.handle('remote:signOut', () => signOutRemote())
   ipcMain.handle('remote:billing', () => remoteBilling())

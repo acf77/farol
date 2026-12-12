@@ -6,6 +6,10 @@ vi.mock('./remote', () => ({ githubFetch: vi.fn() }))
 
 import { isSafeBranchName } from '../shared/git-status'
 import {
+  repositoryAccess,
+  closeIssue,
+  createIssue,
+  listIssueLabels,
   commentPullRequestApi,
   editPullRequestApi,
   fetchIssue,
@@ -130,6 +134,50 @@ describe('issues', () => {
   })
 
   afterEach(() => fetchMock.mockReset())
+
+  it('checks the upstream repository against the user’s GitHub App installation', async () => {
+    const remotes = 'origin\thttps://github.com/fork/repo.git (fetch)\nupstream\thttps://github.com/Org/repo.git (fetch)\n'
+    git('main\n', remotes)
+    const installation = { id: 12, account: { login: 'org' } }
+    fetchMock.mockResolvedValueOnce(reply(200, { installations: [installation] }))
+      .mockResolvedValueOnce(reply(200, { repositories: [{ full_name: 'org/repo' }] }))
+    expect(await repositoryAccess('/repo')).toContain('Org/repo is accessible')
+    expect(fetchMock.mock.calls[1]?.[0]).toBe('/user/installations/12/repositories?per_page=100&page=1')
+    fetchMock.mockResolvedValueOnce(reply(200, { installations: [installation] }))
+      .mockResolvedValueOnce(reply(200, { repositories: [] }))
+    expect(await repositoryAccess('/repo')).toContain('No access')
+    fetchMock.mockResolvedValueOnce(reply(200, { installations: [] }))
+    expect(await repositoryAccess('/repo')).toContain('Install the app')
+  })
+
+  it('follows next links past ten pages and refuses a partial sync', async () => {
+    function more(n: number) {
+      const response = reply(200, [raw(n)])
+      response.headers.set('link', '<https://api.github.com/next>; rel="next"')
+      return response
+    }
+    for (let n = 1; n <= 10; n++) fetchMock.mockResolvedValueOnce(more(n))
+    fetchMock.mockResolvedValueOnce(reply(200, [raw(11)]))
+    expect((await issuesChangedSince(ref, 0)).issues).toHaveLength(11)
+    fetchMock.mockResolvedValueOnce(more(1)).mockResolvedValueOnce(reply(403, { message: 'Rate limited' }))
+    await expect(issuesChangedSince(ref, 0)).rejects.toThrow('Rate limited')
+    fetchMock.mockResolvedValueOnce(more(1)).mockResolvedValueOnce(reply(200, [{ name: 'later' }]))
+    expect(await listIssueLabels(ref)).toEqual(['later'])
+  })
+
+  it('publishes the saved text and closes only the requested issue', async () => {
+    fetchMock.mockResolvedValueOnce(reply(201, raw(2))).mockResolvedValueOnce(reply(200, raw(2, { state: 'closed' })))
+    expect((await createIssue(ref, 'Issue 2', 'text')).issue.number).toBe(2)
+    expect((await closeIssue(ref, 2)).state).toBe('closed')
+    expect(fetchMock).toHaveBeenCalledWith('/repos/lighthouse/farol/issues', expect.objectContaining({
+      method: 'POST', body: JSON.stringify({ title: 'Issue 2', body: 'text' })
+    }))
+    expect(fetchMock).toHaveBeenCalledWith('/repos/lighthouse/farol/issues/2', expect.objectContaining({
+      method: 'PATCH', body: JSON.stringify({ state: 'closed', state_reason: 'completed' })
+    }))
+    fetchMock.mockResolvedValueOnce(reply(200, raw(3, { state: 'closed' })))
+    await expect(closeIssue(ref, 2)).rejects.toThrow()
+  })
 
   it('reads an issue, and drops pull requests and issues that answer from another repository', () => {
     expect(issueFromApi(raw(5), ref)).toEqual({

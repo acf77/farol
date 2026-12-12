@@ -407,10 +407,6 @@ export async function commentPullRequestApi(
 
 /* ------------------------------------------------------------------ issues */
 
-/** Pages of 100 an issue listing reads at most: enough for any board, bounded for any repository. */
-const ISSUE_PAGES = 5
-const SYNC_PAGES = 10
-
 const time = (value: unknown): number | undefined => {
   const at = typeof value === 'string' ? Date.parse(value) : NaN
   return Number.isFinite(at) ? at : undefined
@@ -449,31 +445,71 @@ function listingError(ref: IssueRepo, res: Response, body: ApiBody): GitHubReply
   return res.status === 404 ? new GitHubReply(`GitHub could not find ${ref.owner}/${ref.repo}, or this sign-in has no access to it.`) : refusal(res, body)
 }
 
-/** Every page of an issue listing, up to `pages`, with GitHub's clock at the first answer. */
-async function issuePages(ref: IssueRepo, query: URLSearchParams, pages: number): Promise<{ issues: GitHubIssue[]; serverTime?: number }> {
-  const issues: GitHubIssue[] = []
-  let serverTime: number | undefined
-  for (let page = 1; page <= pages; page++) {
-    query.set('per_page', '100')
+/** Keep the original repository and filters. Return the clock only after the last page. */
+async function pages(ref: IssueRepo, path: string, query: URLSearchParams, consume: (entry: unknown) => void): Promise<number | undefined> {
+  query.set('per_page', '100')
+  let firstDate: number | undefined
+  for (let page = 1; ; page++) {
     query.set('page', String(page))
-    const { res, body, date } = await request(`${issuesPath(ref)}?${query}`)
+    const { res, body, date } = await request(`${path}?${query}`)
     if (!res.ok) throw listingError(ref, res, body)
-    serverTime ??= date
     if (!Array.isArray(body)) throw badReply()
-    issues.push(...(body as unknown[]).flatMap((entry) => issueFromApi(entry, ref) ?? []))
-    if ((body as unknown[]).length < 100) break
+    if (page === 1) firstDate = date
+    body.forEach(consume)
+    const link = res.headers.get('link')
+    if (link ? !link.includes('rel="next"') : body.length < 100) return firstDate
   }
-  return { issues, ...(serverTime !== undefined ? { serverTime } : {}) }
 }
 
-let me: { login: string; at: number } | null = null
+async function issuePages(ref: IssueRepo, query: URLSearchParams): Promise<{ issues: GitHubIssue[]; serverTime?: number }> {
+  const issues = new Map<number, GitHubIssue>()
+  const serverTime = await pages(ref, issuesPath(ref), query, (entry) => {
+    if (isObj(entry) && 'pull_request' in entry) return
+    const issue = issueFromApi(entry, ref)
+    if (!issue) throw badReply()
+    issues.set(issue.number, issue)
+  })
+  return { issues: [...issues.values()], serverTime }
+}
 
-/** The signed-in GitHub account's login, asked once in a while. */
+// GitHub reports installations separately from user authorization. Only expose the
+// selected checkout's result to the renderer, even when the user has many installations.
+async function findAccessEntry(path: string, field: 'installations' | 'repositories', matches: (entry: Obj) => boolean) {
+  for (let page = 1; ; page++) {
+    const data = await call(`${path}?per_page=100&page=${page}`)
+    if (!isObj(data) || !Array.isArray(data[field])) throw badReply()
+    const entries: unknown[] = data[field]
+    const match = entries.find((entry): entry is Obj => isObj(entry) && matches(entry))
+    if (match || entries.length < 100) return match
+  }
+}
+
+export async function repositoryAccess(checkout: string): Promise<string> {
+  try {
+    const { owner, repo } = await repoRef(checkout)
+    const name = `${owner}/${repo}`
+    const installation = await findAccessEntry('/user/installations', 'installations', (item) =>
+      isObj(item.account) && typeof item.account.login === 'string' && item.account.login.toLowerCase() === owner.toLowerCase()
+    )
+    if (!installation) return `No installation visible for ${owner}. Install the app or ask an owner for access.`
+    if (installation.suspended_at) return `The GitHub App is suspended for ${owner}.`
+    const id = installation.id
+    if (typeof id !== 'number' || !Number.isSafeInteger(id) || id <= 0) throw badReply()
+    const available = await findAccessEntry(`/user/installations/${id}/repositories`, 'repositories', (item) =>
+      typeof item.full_name === 'string' && item.full_name.toLowerCase() === name.toLowerCase()
+    )
+    if (!available) return `No access to ${name}. Check repository selection and your GitHub permissions.`
+    return `${name} is accessible through the GitHub App.`
+  } catch (error) {
+    if (error instanceof GitHubSignInRequired) return 'Sign in again to check repository access.'
+    return 'Could not check access. Check the GitHub remote and connection.'
+  }
+}
+
+/** Resolve the current login on each listing so switching accounts also switches the filter. */
 async function githubLogin(): Promise<string> {
-  if (me && Date.now() - me.at < 10 * 60_000) return me.login
   const user = await call('/user')
   if (!isObj(user) || typeof user.login !== 'string' || !user.login) throw badReply()
-  me = { login: user.login, at: Date.now() }
   return user.login
 }
 
@@ -482,20 +518,42 @@ export async function listOpenIssues(ref: IssueRepo, filter: IssueFilter): Promi
   const query = new URLSearchParams({ state: 'open', sort: 'updated', direction: 'desc' })
   if (filter.scope === 'mine') query.set('assignee', await githubLogin())
   if (filter.label) query.set('labels', filter.label)
-  return issuePages(ref, query, ISSUE_PAGES)
+  return issuePages(ref, query)
 }
 
 /** Every issue changed since `since` (GitHub's clock), open or closed: one listing covers a whole sync. */
 export async function issuesChangedSince(ref: IssueRepo, since: number): Promise<{ issues: GitHubIssue[]; serverTime?: number }> {
   const query = new URLSearchParams({ state: 'all', sort: 'updated', direction: 'asc', since: new Date(since).toISOString() })
-  return issuePages(ref, query, SYNC_PAGES)
+  return issuePages(ref, query)
 }
 
 /** The repository's label names, for the import panel's menu. */
 export async function listIssueLabels(ref: IssueRepo): Promise<string[]> {
-  const body = await call(`/repos/${encodeURIComponent(ref.owner)}/${encodeURIComponent(ref.repo)}/labels?per_page=100`)
-  if (!Array.isArray(body)) throw badReply()
-  return body.flatMap((label) => (isObj(label) && typeof label.name === 'string' ? [label.name] : []))
+  const labels: string[] = []
+  await pages(ref, `/repos/${encodeURIComponent(ref.owner)}/${encodeURIComponent(ref.repo)}/labels`, new URLSearchParams(), (entry) => {
+    if (isObj(entry) && typeof entry.name === 'string') labels.push(entry.name)
+  })
+  return labels
+}
+
+export async function createIssue(ref: IssueRepo, title: string, body: string) {
+  const { res, body: data, date } = await request(issuesPath(ref), {
+    method: 'POST', headers: JSON_HEADERS, redirect: 'error', body: JSON.stringify({ title, body })
+  })
+  if (!res.ok) throw refusal(res, data)
+  const issue = issueFromApi(data, ref)
+  if (!issue) throw badReply()
+  return { issue, serverTime: date }
+}
+
+export async function closeIssue(ref: IssueRepo, number: number): Promise<GitHubIssue> {
+  const data = await call(`${issuesPath(ref)}/${number}`, {
+    method: 'PATCH', headers: JSON_HEADERS, redirect: 'error',
+    body: JSON.stringify({ state: 'closed', state_reason: 'completed' })
+  })
+  const issue = issueFromApi(data, ref)
+  if (issue?.number !== number || issue.state !== 'closed') throw badReply()
+  return issue
 }
 
 /** One issue as GitHub has it now, or "gone" when it was deleted or moved to another repository. */
@@ -512,6 +570,9 @@ export async function fetchIssue(ref: IssueRepo, number: number): Promise<{ issu
   if (!res.ok) throw refusal(res, body)
   if (isObj(body) && 'pull_request' in body) return { issue: 'gone', ...at }
   const issue = issueFromApi(body, ref)
-  return { issue: issue ?? 'gone', ...at }
+  if (issue?.number === number) return { issue, ...at }
+  if (isObj(body) && typeof body.html_url === 'string' && body.html_url.toLowerCase() !== `https://github.com/${ref.owner}/${ref.repo}/issues/${number}`.toLowerCase())
+    return { issue: 'gone', ...at }
+  throw badReply()
 }
 

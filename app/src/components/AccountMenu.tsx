@@ -1,4 +1,5 @@
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
+import { REMOTE_ENABLED } from '@shared/features'
 import type { RemoteAccount } from '@shared/types'
 import { C, MONO } from '../theme'
 import { PAYMENT_NOT_SEEN, PLAN_LABEL } from '@shared/billing'
@@ -10,8 +11,8 @@ import { UserIcon } from './icons'
 import { CHROME_ROW } from './side-panel'
 
 /**
- * The header's account avatar. Its popover shows who this machine is signed in
- * to the remote pipeline service as, or offers Sign in with GitHub when it is not.
+ * The toolbar shows the shared GitHub device code even when remote runs are off.
+ * Only service-backed accounts have a billing plan.
  */
 
 const noDrag = { WebkitAppRegion: 'no-drag' } as React.CSSProperties
@@ -44,12 +45,45 @@ function Avatar({ account, size }: { account: RemoteAccount | null; size: number
   return <UserIcon size={Math.round(size * 0.6)} />
 }
 
-export default function AccountMenu({ liquid }: { liquid?: boolean }) {
+function GitHubAccess({ projectPath }: { projectPath?: string }) {
+  const [message, setMessage] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  async function run(action: 'check' | 'install' | 'manage' | 'authorizations') {
+    setBusy(true)
+    try {
+      const api = window.farol.remote
+      if (action === 'check') {
+        if (projectPath) setMessage(await api.repositoryAccess(projectPath))
+      } else {
+        const result = await api.githubSettings(action)
+        setMessage(result.error ?? 'Continue on GitHub. Check access again when finished.')
+      }
+    } catch {
+      setMessage('Could not open GitHub or check repository access.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div style={{ display: 'grid', gap: 8, marginTop: 12 }}>
+      <span style={{ color: C.textMuted, lineHeight: 1.45 }}>Install the app on GitHub and select the repositories Farol can access.</span>
+      {projectPath && <Button variant="secondary" disabled={busy} onClick={() => void run('check')}>Check repository access</Button>}
+      <div style={{ display: 'flex', gap: 8 }}>
+        <Button variant="secondary" disabled={busy} onClick={() => void run('install')}>Install app</Button>
+        <Button variant="secondary" disabled={busy} onClick={() => void run('manage')}>Manage access</Button>
+      </div>
+      <Button variant="secondary" disabled={busy} onClick={() => void run('authorizations')}>Review or revoke on GitHub</Button>
+      {message && <span role="status" style={{ lineHeight: 1.45 }}>{message}</span>}
+    </div>
+  )
+}
+
+export default function AccountMenu({ liquid, projectPath }: { liquid?: boolean; projectPath?: string }) {
   const { account, userCode, busy, error, menuOpen: open } = useRemoteAccount()
 
   const { billing, notSeen } = useRemoteBilling()
-
-  useEffect(() => remoteAccount.refresh(), [])
 
   useEffect(() => {
     if (!open) return
@@ -65,6 +99,7 @@ export default function AccountMenu({ liquid }: { liquid?: boolean }) {
 
   // The plan is only worth asking for while signed in.
   useEffect(() => {
+    if (!REMOTE_ENABLED) return
     if (signedInLogin === undefined) {
       remoteBilling.reset()
       return
@@ -73,7 +108,7 @@ export default function AccountMenu({ liquid }: { liquid?: boolean }) {
   }, [signedInLogin])
 
   useEffect(() => {
-    if (open && signedInLogin !== undefined) remoteBilling.refresh()
+    if (REMOTE_ENABLED && open && signedInLogin !== undefined) remoteBilling.refresh()
   }, [open, signedInLogin])
 
   const label = signedIn ? `Account: ${signedIn.login}` : 'Account: not signed in'
@@ -143,7 +178,7 @@ export default function AccountMenu({ liquid }: { liquid?: boolean }) {
               color: C.text
             }}
           >
-            {signedIn ? (
+            {signedIn && !userCode ? (
               <>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                   <Avatar account={account} size={36} />
@@ -156,6 +191,7 @@ export default function AccountMenu({ liquid }: { liquid?: boolean }) {
                     </div>
                   </div>
                 </div>
+                {!REMOTE_ENABLED && <GitHubAccess key={signedIn.login} projectPath={projectPath} />}
                 {billing?.state === 'ok' && (
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginTop: 10 }}>
                     <span
@@ -184,10 +220,10 @@ export default function AccountMenu({ liquid }: { liquid?: boolean }) {
                 )}
                 <div role="separator" style={{ height: 1, background: C.border, margin: '12px -12px 10px' }} />
                 <Button variant="secondary" disabled={busy} onClick={() => void remoteAccount.signOut()} style={{ width: '100%' }}>
-                  Sign out
+                  Sign out on this device
                 </Button>
               </>
-            ) : account?.state === 'error' ? (
+            ) : account?.state === 'error' && !userCode ? (
               <>
                 <div style={{ color: C.textSoft, lineHeight: 1.45 }}>{account.message}</div>
                 <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
@@ -201,7 +237,7 @@ export default function AccountMenu({ liquid }: { liquid?: boolean }) {
               </>
             ) : userCode ? (
               <>
-                <div style={{ color: C.textSoft, lineHeight: 1.45 }}>Enter this code on the GitHub page that opened:</div>
+                <div style={{ color: C.textSoft, lineHeight: 1.45 }}>Enter this code on the GitHub page that opened.</div>
                 <div
                   style={{
                     fontFamily: MONO,
@@ -222,7 +258,7 @@ export default function AccountMenu({ liquid }: { liquid?: boolean }) {
             ) : (
               <>
                 <div style={{ color: C.textSoft, lineHeight: 1.45 }}>
-                  {(account?.state === 'signedOut' && account.message) || 'Sign in to run remote pipelines.'}
+                  {(account?.state === 'signedOut' && account.message) || (REMOTE_ENABLED ? 'Sign in to run remote pipelines.' : 'Sign in to use GitHub issues and pull requests.')}
                 </div>
                 <Button
                   variant="primary"
@@ -234,7 +270,7 @@ export default function AccountMenu({ liquid }: { liquid?: boolean }) {
                 </Button>
               </>
             )}
-            {error && <div style={{ color: C.red, marginTop: 8, lineHeight: 1.45 }}>{error}</div>}
+            {error && <div role="alert" style={{ color: C.red, marginTop: 8, lineHeight: 1.45 }}>{error}</div>}
           </div>
         </>
       )}

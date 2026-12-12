@@ -138,7 +138,7 @@ describe('githubGitEnv', () => {
   it('goes after the git configuration the environment already holds', async () => {
     vi.stubEnv('GIT_CONFIG_COUNT', '2')
     githubToken.mockResolvedValue('tok')
-    await expect(githubGitEnv()).toMatchObject({
+    await expect(githubGitEnv()).resolves.toMatchObject({
       GIT_CONFIG_COUNT: '4',
       GIT_CONFIG_KEY_2: 'credential.https://github.com.helper',
       GIT_CONFIG_VALUE_2: '',

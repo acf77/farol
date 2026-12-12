@@ -2,7 +2,7 @@
  * @vitest-environment jsdom
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { Project } from '@shared/types'
 import type { View } from '../types'
 import type { GitRailState } from '../git-rail'
@@ -33,9 +33,51 @@ function mount(view: View | null, project: Project | null = null) {
 const checked = (label: string): string | null =>
   screen.getByRole('radio', { name: label }).getAttribute('aria-checked')
 
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+})
 
 describe('Toolbar view switcher', () => {
+  it('displays the device code, cancellation and errors without remote pipelines', async () => {
+    let cancel!: () => void
+    const remote = {
+      account: vi.fn(async () => ({ state: 'signedOut' })),
+      signInStart: vi.fn().mockResolvedValueOnce({ userCode: 'ABCD-1234' }).mockResolvedValueOnce({ error: 'Device flow disabled' }),
+      signInWait: () => new Promise((resolve) => { cancel = () => resolve({ error: 'Sign-in cancelled.' }) }),
+      signInCancel: async () => cancel()
+    }
+    vi.stubGlobal('farol', { remote })
+    mount('chat')
+    fireEvent.click(screen.getByTitle('Account: not signed in'))
+    fireEvent.click(screen.getByText('Sign in with GitHub'))
+    expect(await screen.findByText('ABCD-1234')).toBeTruthy()
+    fireEvent.click(screen.getByText('Cancel'))
+    fireEvent.click(await screen.findByText('Sign in with GitHub'))
+    expect(await screen.findByText('Device flow disabled')).toBeTruthy()
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  })
+
+  it('checks the active repository and delegates installation and revocation to GitHub', async () => {
+    const remote = {
+      account: vi.fn(async () => ({ state: 'signedIn', login: 'octo' })),
+      repositoryAccess: vi.fn(async () => 'No installation visible for octo.'),
+      githubSettings: vi.fn(async () => ({}))
+    }
+    vi.stubGlobal('farol', { remote })
+    mount('chat', { name: 'repo', path: '/repo', display: '~/repo' })
+    fireEvent.click(screen.getByTitle('Account: not signed in'))
+    fireEvent.click(await screen.findByText('Check repository access'))
+    expect(await screen.findByText('No installation visible for octo.')).toBeTruthy()
+    expect(remote.repositoryAccess).toHaveBeenCalledWith('/repo')
+    for (const [button, page] of [['Install app', 'install'], ['Manage access', 'manage'], ['Review or revoke on GitHub', 'authorizations']] as const) {
+      fireEvent.click(screen.getByText(button))
+      await waitFor(() => expect(remote.githubSettings).toHaveBeenLastCalledWith(page))
+    }
+    fireEvent.keyDown(document, { key: 'Escape' })
+  })
+
   it('offers Chat · Browser right after Browser', () => {
     mount('chat')
     const labels = screen.getAllByRole('radio').map((el) => el.textContent)
