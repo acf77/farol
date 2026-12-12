@@ -1,7 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type {
   AgentTaskEvent,
-  BrowserEvent,
   FarolApi,
   GitActionEvent,
   GitChanged,
@@ -15,6 +14,7 @@ import type {
   ShellExit,
   UpdateStatus
 } from '../shared/types'
+import type { BrowserEvent } from '../shared/browser'
 import type { ProcSnapshot } from '../shared/proc'
 
 /** Subscribe to a main-process channel; returns an unsubscribe function. */
@@ -202,8 +202,6 @@ const api: FarolApi = {
     onSettings: (cb) => on('ui:settings', () => cb())
   },
   browser: {
-    show: (checkout, bounds) => ipcRenderer.invoke('browser:show', checkout, bounds),
-    hide: (checkout) => ipcRenderer.invoke('browser:hide', checkout),
     navigate: (checkout, input) => ipcRenderer.invoke('browser:navigate', checkout, input),
     back: (checkout) => ipcRenderer.invoke('browser:back', checkout),
     forward: (checkout) => ipcRenderer.invoke('browser:forward', checkout),

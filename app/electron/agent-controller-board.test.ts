@@ -107,7 +107,7 @@ describe('AgentController board', () => {
     controller.start(request)
     await vi.waitFor(() => expect(events.some(isCompleted)).toBe(true))
 
-    const prompt = execute.mock.calls[0]?.[1] ?? ''
+    const prompt = execute.mock.calls[0]?.[4]?.appendSystemPrompt ?? ''
     expect(prompt).toContain(`put one line ${BOARD_MARKER}`)
     expect(prompt).toContain('- T-1 (high) Existing ticket')
     expect(prompt).toContain('next number, T-2')
@@ -138,7 +138,7 @@ describe('AgentController board', () => {
     events.length = 0
     controller.start({ ...request, prompt: 'Try again' })
     await vi.waitFor(() => expect(events.some(isCompleted)).toBe(true))
-    expect(execute.mock.calls[1]?.[1]).toContain(`Your last ${BOARD_MARKER} line was refused, so nothing changed: No ticket T-9.`)
+    expect(execute.mock.calls[1]?.[4]?.appendSystemPrompt).toContain(`Your last ${BOARD_MARKER} line was refused, so nothing changed: No ticket T-9.`)
   })
 
   it('leaves the board out without a store', async () => {
@@ -150,7 +150,7 @@ describe('AgentController board', () => {
 
     controller.start(request)
     await vi.waitFor(() => expect(events.some(isCompleted)).toBe(true))
-    expect(execute.mock.calls[0]?.[1]).not.toContain(BOARD_MARKER)
+    expect(execute.mock.calls[0]?.[4]?.appendSystemPrompt).not.toContain(BOARD_MARKER)
     expect(boardCards(events)).toEqual([])
   })
 })

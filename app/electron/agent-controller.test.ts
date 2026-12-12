@@ -228,7 +228,7 @@ describe('AgentController', () => {
 
     expect(run).toHaveBeenCalledTimes(1)
     expect(execute).toHaveBeenCalledTimes(2)
-    expect(execute.mock.calls[1][1]).toContain('Fix it ⟨this chat')
+    expect(execute.mock.calls[1][4]?.appendSystemPrompt).toContain('Fix it ⟨this chat')
     const messages = events.flatMap((event) => (event.kind === 'status' ? [event.message] : []))
     expect(messages.filter((message) => /Running|checking|passed/.test(message))).toEqual([
       'Running Validate',
@@ -363,7 +363,7 @@ describe('AgentController', () => {
     expect(prompt).toContain('Just before your final marker')
   })
 
-  it('adds the active custom instructions after the task and before Farol\'s instructions', async () => {
+  it('sends active custom instructions before Farol rules in the system prompt', async () => {
     const block = '<custom_instructions>\n### Terse\nAnswer briefly.\n</custom_instructions>'
     const prompts = { activeBlock: vi.fn().mockResolvedValue(block) }
     const execute = selecting()
@@ -373,11 +373,11 @@ describe('AgentController', () => {
     await vi.waitFor(() => expect(execute).toHaveBeenCalled())
 
     expect(prompts.activeBlock).toHaveBeenCalledWith(request.checkout)
-    const prompt: string = execute.mock.calls[0][1]
-    expect(prompt.startsWith(`${request.prompt}\n\n${block}\nWork only in`)).toBe(true)
+    const prompt: string = execute.mock.calls[0][4]?.appendSystemPrompt
+    expect(prompt.startsWith(`\n${block}\nWork only in`)).toBe(true)
   })
 
-  it('leaves the prompt unchanged when no custom prompt is active', async () => {
+  it('keeps a short Claude request separate from the catalog and policy', async () => {
     const execute = selecting()
     const controller = new AgentController(
       { run: vi.fn() },
@@ -387,12 +387,15 @@ describe('AgentController', () => {
       { activeBlock: vi.fn().mockResolvedValue('') }
     )
 
-    controller.start(request)
+    controller.start({ ...request, prompt: 'reply:ok' })
     await vi.waitFor(() => expect(execute).toHaveBeenCalled())
 
-    const prompt: string = execute.mock.calls[0][1]
+    expect(execute.mock.calls[0][1]).toBe('reply:ok')
+    const prompt: string = execute.mock.calls[0][4]?.appendSystemPrompt
     expect(prompt).not.toContain('custom_instructions')
-    expect(prompt.startsWith(`${request.prompt}\nWork only in`)).toBe(true)
+    expect(prompt.startsWith('Work only in')).toBe(true)
+    expect(prompt).toContain('Available Farol pipelines')
+    expect(prompt).toContain('Allowed capability families')
   })
 
   it('re-reads custom instructions every turn and never carries them into the chat', async () => {
@@ -412,7 +415,7 @@ describe('AgentController', () => {
     expect(controller.message(request.id, 'now tidy up')).toEqual({ ok: true })
     await vi.waitFor(() => expect(execute).toHaveBeenCalledTimes(2))
 
-    const followUp: string = execute.mock.calls[1][1]
+    const followUp: string = execute.mock.calls[1][4]?.appendSystemPrompt
     expect(followUp).toContain(second)
     expect(followUp).not.toContain('First rule.')
     expect(followUp.match(/<custom_instructions>/g)).toHaveLength(1)
@@ -430,7 +433,7 @@ describe('AgentController', () => {
 
     controller.start(request)
     await vi.waitFor(() => expect(execute).toHaveBeenCalled())
-    expect(execute.mock.calls[0][1]).not.toContain('custom_instructions')
+    expect(execute.mock.calls[0][4]?.appendSystemPrompt).not.toContain('custom_instructions')
   })
 
   it('injects the checkout list into Plan mode and reloads it on follow-up', async () => {
@@ -698,12 +701,12 @@ describe('AgentController', () => {
       expect(events.some((event) => event.kind === 'status' && event.status === 'completed')).toBe(true)
     )
 
-    expect(execute.mock.calls[0][1]).toContain('Validate [id: validate]')
-    expect(execute.mock.calls[0][1]).toContain('Lint [id: lint]')
-    expect(execute.mock.calls[0][1]).toContain('npm run lint')
-    expect(execute.mock.calls[0][1]).toContain('select every relevant validation pipeline from the catalog below')
-    expect(execute.mock.calls[0][1]).toContain('```mermaid')
-    expect(execute.mock.calls[0][1]).toContain('After changing files in Build mode')
+    expect(execute.mock.calls[0][4]?.appendSystemPrompt).toContain('Validate [id: validate]')
+    expect(execute.mock.calls[0][4]?.appendSystemPrompt).toContain('Lint [id: lint]')
+    expect(execute.mock.calls[0][4]?.appendSystemPrompt).toContain('npm run lint')
+    expect(execute.mock.calls[0][4]?.appendSystemPrompt).toContain('select every relevant validation pipeline from the catalog below')
+    expect(execute.mock.calls[0][4]?.appendSystemPrompt).toContain('```mermaid')
+    expect(execute.mock.calls[0][4]?.appendSystemPrompt).toContain('After changing files in Build mode')
     expect(run.mock.calls.map((call) => call[0].id)).toEqual(['validate', 'lint'])
   })
 
@@ -719,8 +722,8 @@ describe('AgentController', () => {
     )
 
     expect(execute).toHaveBeenCalledTimes(1)
-    expect(execute.mock.calls[0][1]).toContain('If you made no file changes, select none')
-    expect(execute.mock.calls[0][1]).toContain(`${'FAROL_PIPELINES:'} []`)
+    expect(execute.mock.calls[0][4]?.appendSystemPrompt).toContain('If you made no file changes, select none')
+    expect(execute.mock.calls[0][4]?.appendSystemPrompt).toContain(`${'FAROL_PIPELINES:'} []`)
     expect(run).not.toHaveBeenCalled()
     expect(
       events.some(
@@ -782,8 +785,8 @@ describe('AgentController', () => {
     expect(run).toHaveBeenCalledTimes(2)
     expect(execute.mock.calls[1][1]).toContain('one test failed')
     expect(execute.mock.calls[1][1]).toContain('Farol validation attempt 1 of 3 failed')
-    expect(execute.mock.calls[1][1]).toContain('Farol pipeline activity for this chat:')
-    expect(execute.mock.calls[1][1]).toMatch(
+    expect(execute.mock.calls[1][4]?.appendSystemPrompt).toContain('Farol pipeline activity for this chat:')
+    expect(execute.mock.calls[1][4]?.appendSystemPrompt).toMatch(
       /Validate \(validate\) started at .*; finished at .*; status FAILED; duration \d+ms; run id run-false\./
     )
     const statuses = events.flatMap((event) => (event.kind === 'status' ? [event.status] : []))
@@ -1571,8 +1574,8 @@ describe('AgentController', () => {
     )
 
     expect(run.mock.calls.map((call) => call[0].id)).toEqual(['lint', 'validate'])
-    expect(execute.mock.calls[0][1]).toContain('[mandatory]')
-    expect(execute.mock.calls[0][1]).toContain('Mandatory pipelines')
+    expect(execute.mock.calls[0][4]?.appendSystemPrompt).toContain('[mandatory]')
+    expect(execute.mock.calls[0][4]?.appendSystemPrompt).toContain('Mandatory pipelines')
   })
 
   it('does not auto-run mandatory pipelines when no files changed', async () => {
@@ -1854,11 +1857,11 @@ describe('AgentController', () => {
     )
 
     expect(selectTools).not.toHaveBeenCalled()
-    expect(execute.mock.calls[0][1]).toMatch(/Focus "full"/)
-    expect(execute.mock.calls[0][1]).toMatch(/Allowed capability families:.*shell/)
-    expect(execute.mock.calls[0][1]).not.toContain('all shell commands and code execution')
-    expect(execute.mock.calls[0][1]).not.toMatch(/Do not use:.*web fetch\/search/i)
-    expect(execute.mock.calls[0][1]).toContain('Run git or gh in the shell only as a fallback')
+    expect(execute.mock.calls[0][4]?.appendSystemPrompt).toMatch(/Focus "full"/)
+    expect(execute.mock.calls[0][4]?.appendSystemPrompt).toMatch(/Allowed capability families:.*shell/)
+    expect(execute.mock.calls[0][4]?.appendSystemPrompt).not.toContain('all shell commands and code execution')
+    expect(execute.mock.calls[0][4]?.appendSystemPrompt).not.toMatch(/Do not use:.*web fetch\/search/i)
+    expect(execute.mock.calls[0][4]?.appendSystemPrompt).toContain('Git actions are off')
   })
 
   it('does not treat CreateGoal as a code change', async () => {
@@ -1913,7 +1916,7 @@ describe('AgentController', () => {
 
     expect(run).not.toHaveBeenCalled()
     expect(execute).toHaveBeenCalledTimes(1)
-    expect(execute.mock.calls[0][1]).toContain('FAROL_QUESTIONS:')
+    expect(execute.mock.calls[0][4]?.appendSystemPrompt).toContain('FAROL_QUESTIONS:')
     const asked = events.find((event) => event.kind === 'question')
     expect(asked).toMatchObject({ kind: 'question', questions: [dbQuestion] })
   })
@@ -2031,7 +2034,7 @@ describe('AgentController', () => {
 
     expect(store.load).toHaveBeenNthCalledWith(1, request.checkout)
     expect(store.load).toHaveBeenNthCalledWith(2, request.checkout)
-    expect(execute.mock.calls[1][1]).toContain('Retry item')
+    expect(execute.mock.calls[1][4]?.appendSystemPrompt).toContain('Retry item')
   })
 
   it('keeps a control marker split across output chunks', async () => {
@@ -2365,7 +2368,7 @@ describe('AgentController context usage and fresh start', () => {
 })
 
 describe('AgentController effort', () => {
-  async function completed(controller: AgentController, events: AgentTaskEvent[], count: number) {
+  async function completed(events: AgentTaskEvent[], count: number) {
     await vi.waitFor(() =>
       expect(events.filter((e) => e.kind === 'status' && e.status === 'completed')).toHaveLength(count)
     )
@@ -2377,15 +2380,15 @@ describe('AgentController effort', () => {
     const controller = new AgentController({ run: vi.fn() }, (event) => events.push(event), execute)
 
     controller.start({ ...request, effort: 'high' })
-    await completed(controller, events, 1)
+    await completed(events, 1)
     expect(execute.mock.calls[0][0].effort).toBe('high')
 
     expect(controller.message(request.id, 'again', undefined, undefined, undefined, undefined, undefined, undefined, undefined, 'low')).toEqual({ ok: true })
-    await completed(controller, events, 2)
+    await completed(events, 2)
     expect(execute.mock.calls[1][0].effort).toBe('low')
 
     expect(controller.message(request.id, 'once more')).toEqual({ ok: true })
-    await completed(controller, events, 3)
+    await completed(events, 3)
     expect(execute.mock.calls[2][0].effort).toBeUndefined()
   })
 })

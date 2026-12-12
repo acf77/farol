@@ -27,7 +27,7 @@ import type { Board, BoardOp, BoardResult } from './board'
 import type { IssueFilter, IssueList, IssueResult } from './board-issues'
 import type { CustomPrompt, CustomPromptSet } from './custom-prompts'
 import type { ProcSnapshot } from './proc'
-import type { BrowserBounds, BrowserEvent, BrowserState, PickedElement } from './browser'
+import type { BrowserEvent, PickedElement } from './browser'
 
 export type { AgentQuestion, AgentSkill, ProviderUsage }
 
@@ -958,11 +958,8 @@ export interface FarolApi {
   ui: {
     onSettings(cb: () => void): () => void
   }
-  /** The Browser panel. A checkout's page is a native view that the main process places over `bounds`. */
+  /** The Browser panel. Each checkout owns an isolated guest. */
   browser: {
-    /** Shows the checkout's page at `bounds` (window CSS pixels), starting it on first use. */
-    show(checkout: string, bounds: BrowserBounds): Promise<BrowserState | null>
-    hide(checkout: string): Promise<void>
     /** Opens an http(s) address; false when it is not one. */
     navigate(checkout: string, input: string): Promise<boolean>
     back(checkout: string): Promise<void>

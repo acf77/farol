@@ -204,6 +204,7 @@ export type AgentToolReport = {
 
 /** Resume a CLI's saved conversation, and learn the id of the one a run used. */
 export interface AgentSessionIo {
+  appendSystemPrompt?: string
   resume?: string
   onSession(id: string): void
   /** The latest context reading, as the run reports it. */
@@ -2720,7 +2721,8 @@ export class AgentController {
     // Decided per run: a fallback or a provider switch since the opening was
     // chosen means this CLI has no session and needs the rebuilt history.
     const resume = resumableSession(task.context, cliFor(task.request.provider, openRouterAgent()), task.request.cwd)
-    const prompt = this.prompt(task, opening, resume !== undefined)
+    const lead = this.lead(task, opening, resume !== undefined)
+    const supplement = this.supplement(task, resume !== undefined)
     // What the agent said, which is what the markers are read from, and
     // everything it printed, which is where provider failures show up.
     const scan: CycleScan = {
@@ -2748,7 +2750,9 @@ export class AgentController {
     const policy = await this.resolveToolPolicy(task, opening.text, attempt)
     task.runAutoApproves = this.autoApproves(task, task.request.provider)
     const clause = toolPolicyPrompt(policy)
-    const effective = clause ? `${prompt}\n\n${clause}` : prompt
+    const instructions = clause ? `${supplement}\n\n${clause}` : supplement
+    const separate = task.request.provider === 'claude'
+    const effective = separate ? lead : `${lead}\n${instructions}`
     const sink = this.cycleSink(task, scan)
     task.activeScan = scan
     task.delegateToolIds = []
@@ -2758,6 +2762,7 @@ export class AgentController {
     const { provider, model } = task.request
     const session: AgentSessionIo = {
       ...(resume ? { resume } : {}),
+      ...(separate ? { appendSystemPrompt: instructions } : {}),
       onSession: (id) => this.recordSession(task, provider, id),
       onUsage: (usage) => this.recordUsage(task, provider, model, usage)
     }
@@ -2944,7 +2949,7 @@ export class AgentController {
       .join('\n\n')
   }
 
-  private prompt(task: Task, opening: Opening, resuming: boolean): string {
+  private supplement(task: Task, resuming: boolean): string {
     const plan = task.request.mode === 'plan'
     const mandatoryIds = mandatoryPipelines(task.request.pipelines).map((pipeline) => pipeline.id)
     const mandatoryNote = mandatoryIds.length
@@ -2973,15 +2978,15 @@ export class AgentController {
     ]
       .filter(Boolean)
       .join('\n')
-    // A resumed CLI session already holds the rules an earlier turn of it was sent. Send them again only
-    // when they changed (mode, Git actions, catalog, custom instructions) or the session is new.
-    const sendRules = !resuming || task.rulesSent !== rules
+    // Claude rebuilds its system prompt on each launch. Other CLIs retain the previous
+    // user message on resume, so they only need rules that changed.
+    const claude = task.request.provider === 'claude'
+    const sendRules = claude || !resuming || task.rulesSent !== rules
     task.rulesSent = rules
     return [
-      this.lead(task, opening, resuming),
       !sendRules
         ? `Farol's standing rules for this chat are unchanged since your last request in this session.`
-        : resuming
+        : resuming && !claude
           ? `Farol's standing rules for this chat follow. They replace any earlier copy in this session.\n${rules}`
           : rules,
       this.pipelineHistory(task),
@@ -3075,6 +3080,7 @@ export class AgentController {
       ...(child ? {} : { effort: normalizeEffort(task.request.effort) }),
       tools: opts?.tools,
       resume: opts?.session?.resume,
+      appendSystemPrompt: opts?.session?.appendSystemPrompt,
       mcp,
       askApproval
     }

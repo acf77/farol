@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { MousePointerClick, Smartphone } from 'lucide-react'
 import { describeLoadFailure, EMPTY_BROWSER_STATE, pickedElementPrompt, type BrowserState } from '@shared/browser'
 import { C, ELLIPSIS, MONO, PANE } from '../theme'
-import { Glyph, StatusGlyph } from './icons'
+import { Glyph } from './icons'
 
 const api = window.farol
 
@@ -114,17 +114,6 @@ function EmptyBody({ branch, onOpen }: { branch: string; onOpen: (address: strin
   )
 }
 
-function LoadingBody({ url }: { url: string }) {
-  return (
-    <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 12, padding: 32 }}>
-      <StatusGlyph status="running" />
-      <div style={lightMuted}>
-        Loading <span style={{ ...mono, color: C.text }}>{splitUrl(url).host + splitUrl(url).rest}</span>
-      </div>
-    </div>
-  )
-}
-
 function UnreachableBody({ url, failure, onReload }: { url: string; failure: string; onReload: () => void }) {
   return (
     <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 14, padding: 24 }}>
@@ -144,12 +133,7 @@ function UnreachableBody({ url, failure, onReload }: { url: string; failure: str
   )
 }
 
-/**
- * A minimal browser. The page is a native view that the main process lays over this pane's body:
- * the pane only reports where that body is, and hides the view whenever it should not show
- * (and for a failed load, so the pane's own words show instead of Chromium's error page).
- * With `onAddToChat`, the developer can pick an element of the page and add its HTML and CSS to the chat.
- */
+/** The guest stays in the DOM under menus and dialogs, including during a failed load and retry. */
 export default function BrowserPane({
   checkout,
   branch,
@@ -162,51 +146,30 @@ export default function BrowserPane({
   onAddToChat?: (text: string) => void
 }) {
   const outerRef = useRef<HTMLDivElement>(null)
-  const bodyRef = useRef<HTMLDivElement>(null)
   const [state, setState] = useState<BrowserState>(EMPTY_BROWSER_STATE)
   const [draft, setDraft] = useState<string | null>(null)
   const [refused, setRefused] = useState(false)
   const [iphone, setIphone] = useState(false)
-  /** An address was sent before the page reported a URL: the view must exist to load it. */
-  const [opened, setOpened] = useState(false)
   const [outerSize, setOuterSize] = useState({ width: 0, height: 0 })
   const [picking, setPicking] = useState(false)
 
   useEffect(() => api.browser.onState((e) => e.checkout === checkout && setState(e.state)), [checkout])
 
   const failed = !!state.failure
-  const showPage = (opened || !!state.url) && !failed
+  const showPage = !!state.guest && !failed
   const frame =
     iphone && showPage && outerSize.width > 0 && outerSize.height > 0 ? fitIphone(outerSize.width, outerSize.height) : null
 
   useEffect(() => {
     const outer = outerRef.current
-    const body = bodyRef.current
-    if (!active || !showPage || !outer || !body) {
-      if (active) void api.browser.hide(checkout)
-      return
-    }
-    let live = true
-    const place = (): void => {
-      const outerRect = outer.getBoundingClientRect()
-      setOuterSize({ width: outerRect.width, height: outerRect.height })
-      const r = body.getBoundingClientRect()
-      void api.browser
-        .show(checkout, { x: r.left, y: r.top, width: r.width, height: r.height })
-        .then((s) => live && s && setState(s))
-    }
-    place()
-    const observer = new ResizeObserver(place)
+    if (!outer || !iphone || !showPage || !active) return
+    const observer = new ResizeObserver(() => {
+      const { width, height } = outer.getBoundingClientRect()
+      setOuterSize({ width, height })
+    })
     observer.observe(outer)
-    observer.observe(body)
-    window.addEventListener('resize', place)
-    return () => {
-      live = false
-      observer.disconnect()
-      window.removeEventListener('resize', place)
-      void api.browser.hide(checkout)
-    }
-  }, [active, checkout, iphone, showPage])
+    return () => observer.disconnect()
+  }, [active, iphone, showPage])
 
   // A pick ends when the page stops showing here, so it never waits on a page nobody sees.
   useEffect(() => {
@@ -232,7 +195,6 @@ export default function BrowserPane({
     setRefused(!ok)
     if (ok) {
       setDraft(null)
-      setOpened(true)
     }
   }
 
@@ -366,21 +328,21 @@ export default function BrowserPane({
           background: frame ? '#111110' : undefined
         }}
       >
-        {failed ? (
-          <UnreachableBody url={state.url} failure={state.failure} onReload={reloadOrStop} />
-        ) : !showPage ? (
-          <EmptyBody branch={branch} onOpen={(address) => void open(address)} />
-        ) : (
-          <div
-            ref={bodyRef}
-            style={
-              frame
+        {failed && <UnreachableBody url={state.url} failure={state.failure} onReload={reloadOrStop} />}
+        {active && !state.guest && <EmptyBody branch={branch} onOpen={(address) => void open(address)} />}
+        {state.guest && (
+          <webview
+            partition={state.guest.partition}
+            src={state.guest.src}
+            style={{
+              display: failed ? 'none' : 'flex',
+              minWidth: 0,
+              minHeight: 0,
+              ...(frame
                 ? { width: frame.width, height: frame.height, flex: 'none', borderRadius: 22, overflow: 'hidden', boxShadow: '0 8px 32px #00000073' }
-                : { flex: 1, alignSelf: 'stretch', minHeight: 0 }
-            }
-          >
-            {state.loading && !frame && state.url && <LoadingBody url={state.url} />}
-          </div>
+                : { flex: 1, alignSelf: 'stretch' })
+            }}
+          />
         )}
       </div>
     </section>

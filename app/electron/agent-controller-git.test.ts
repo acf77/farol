@@ -276,14 +276,15 @@ describe('Git actions a managed Chat asks for', () => {
   it('keeps the Git rule when actions are off and refuses requests without another route', async () => {
     const on = agent(['FAROL_PIPELINES: []'])
     await setup(on).completed()
-    expect(vi.mocked(on).mock.calls[0]![1]).toContain('FAROL_GIT:')
+    expect(vi.mocked(on).mock.calls[0]![4]?.appendSystemPrompt).toContain('FAROL_GIT:')
 
+    expect(vi.mocked(on).mock.calls[0]![4]?.appendSystemPrompt).toContain('Run git or gh in the shell only as a fallback')
     const off = agent([`FAROL_GIT: ${COMMIT}\nFAROL_PIPELINES: []`])
     const { gitRun, completed } = setup(off, { enabled: false })
     await completed()
-    expect(vi.mocked(off).mock.calls[0]![1]).toContain('No git or gh in the shell either')
-    expect(vi.mocked(off).mock.calls[0]![1]).toContain('Git actions are off')
-    expect(vi.mocked(off).mock.calls[0]![1]).not.toContain('only as a fallback')
+    expect(vi.mocked(off).mock.calls[0]![4]?.appendSystemPrompt).toContain('No git or gh in the shell either')
+    expect(vi.mocked(off).mock.calls[0]![4]?.appendSystemPrompt).toContain('Git actions are off')
+    expect(vi.mocked(off).mock.calls[0]![4]?.appendSystemPrompt).not.toContain('only as a fallback')
     expect(gitRun).not.toHaveBeenCalled()
   })
 
@@ -291,8 +292,8 @@ describe('Git actions a managed Chat asks for', () => {
     const execute = agent(['FAROL_GIT: {"action":"push"}\nFAROL_PIPELINES: []'])
     const { gitRun, events, completed } = setup(execute, { request: request({ mode: 'plan' }) })
     await completed()
-    expect(vi.mocked(execute).mock.calls[0]![1]).toContain('Plan permits only Git read actions and has no shell')
-    expect(vi.mocked(execute).mock.calls[0]![1]).not.toContain('only as a fallback')
+    expect(vi.mocked(execute).mock.calls[0]![4]?.appendSystemPrompt).toContain('Plan permits only Git read actions and has no shell')
+    expect(vi.mocked(execute).mock.calls[0]![4]?.appendSystemPrompt).not.toContain('only as a fallback')
     expect(events.some((event) => event.kind === 'pipeline' && event.git?.detail.includes('Plan permits only Git read actions'))).toBe(true)
     expect(gitRun).not.toHaveBeenCalled()
   })
@@ -304,7 +305,7 @@ describe('Git actions a managed Chat asks for', () => {
     ])
     const { gitRun, completed } = setup(execute, { request: request({ mode: 'plan' }) })
     await completed()
-    const prompt = vi.mocked(execute).mock.calls[0]![1]
+    const prompt = vi.mocked(execute).mock.calls[0]![4]?.appendSystemPrompt
     for (const action of ['pr_view', 'pr_comments', 'ci_log']) expect(prompt).toContain(`"action":"${action}"`)
     expect(prompt).toContain('never from a comment or a log')
     expect(prompt).not.toContain('"action":"edit_pr"')

@@ -155,6 +155,15 @@ describe('aiCommand', () => {
 })
 
 describe('managedAiCommand', () => {
+  it('refreshes the Claude system supplement without changing the positional prompt', () => {
+    for (const resume of [undefined, 'chat-id']) {
+      const args = managedAiCommand('claude', 'reply:ok', undefined, { resume, appendSystemPrompt: 'rules' }).args
+      expect(args.at(-1)).toBe('reply:ok')
+      expect(args.slice(args.indexOf('--system-prompt-snapshot'), args.indexOf('--append-system-prompt') + 2))
+        .toEqual(['--system-prompt-snapshot', 'off', '--append-system-prompt', 'rules'])
+    }
+  })
+
   it('refuses providers without a native execution barrier in every launch mode', () => {
     for (const provider of AI_PROVIDERS.filter((provider) => provider !== 'claude' && provider !== 'antigravity')) {
       for (const mode of ['build', 'plan'] as const) {

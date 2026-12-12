@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { describeLoadFailure, isHttpUrl, normalizeBrowserUrl, parseBrowserBounds, parsePickedElement, pickedElementPrompt, PICK_LIMITS } from './browser'
+import { describeLoadFailure, isHttpUrl, normalizeBrowserUrl, parsePickedElement, pickedElementPrompt, PICK_LIMITS } from './browser'
 
 describe('isHttpUrl', () => {
   it('allows http and https only', () => {
@@ -30,24 +30,6 @@ describe('normalizeBrowserUrl', () => {
     for (const bad of ['file:///etc/passwd', 'javascript:alert(1)', 'data:text/html,x', 'a b', '', 42, null]) {
       expect(normalizeBrowserUrl(bad)).toBeNull()
     }
-  })
-})
-
-describe('parseBrowserBounds', () => {
-  it('rounds to whole pixels', () => {
-    expect(parseBrowserBounds({ x: 1.4, y: 2.6, width: 100.2, height: 50.5 })).toEqual({
-      x: 1,
-      y: 3,
-      width: 100,
-      height: 51
-    })
-  })
-
-  it('refuses bad numbers', () => {
-    expect(parseBrowserBounds({ x: 0, y: 0, width: Infinity, height: 1 })).toBeNull()
-    expect(parseBrowserBounds({ x: 0, y: 0, width: 1e9, height: 1 })).toBeNull()
-    expect(parseBrowserBounds({ x: 0, y: 0, width: 1 })).toBeNull()
-    expect(parseBrowserBounds(null)).toBeNull()
   })
 })
 

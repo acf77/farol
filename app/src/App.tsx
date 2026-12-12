@@ -956,8 +956,6 @@ interface ProjectWorkspaceProps {
   /** A link the app asked to open in the Browser panel. */
   browserUrl: string | null
   onBrowserUrlHandled: () => void
-  /** The Projects panel floats over the workspace; the Browser's native page would cover it. */
-  railFloating: boolean
   /** Report this checkout's git state to the project rail; null when it is not a repository. */
   onGitStateChange: (projectPath: string, state: GitRailState | null) => void
   onOpenProject: () => void
@@ -974,8 +972,8 @@ interface ProjectWorkspaceProps {
   onAgentUnreadChange?: (projectPath: string, unread: boolean) => void
 }
 
-/** A terminal keeps its PTY scrollback while off screen; chat and code mount only when shown. */
-const KEEP_MOUNTED: readonly Surface[] = ['terminal']
+/** Keep terminal scrollback and the live browser guest when the workspace changes layouts. */
+const KEEP_MOUNTED: readonly Surface[] = ['terminal', 'browser']
 
 export function ProjectWorkspace({
   project,
@@ -983,7 +981,6 @@ export function ProjectWorkspace({
   workspaceAction,
   browserUrl,
   onBrowserUrlHandled,
-  railFloating,
   onGitStateChange,
   onOpenProject,
   onOpenPath,
@@ -1000,8 +997,6 @@ export function ProjectWorkspace({
   const [tabs, setTabs] = useState<Tab[]>([])
   const [activeTab, setActiveTab] = useState<string>('')
   const [newTabOpen, setNewTabOpen] = useState(false)
-  /** The toolbar's split menu drops over the workspace; the Browser's native page would cover it. */
-  const [splitMenuOpen, setSplitMenuOpen] = useState(false)
   const [newTabError, setNewTabError] = useState<string | null>(null)
   const [creating, setCreating] = useState(false)
 
@@ -2787,7 +2782,6 @@ export function ProjectWorkspace({
         git={gitRail}
         sourceControlOpen={sourceControlOpen}
         onToggleSourceControl={git.isRepo ? toggleSourceControl : undefined}
-        onSplitMenuChange={setSplitMenuOpen}
       />
 
       <div style={{ flex: 1, minHeight: 0, display: 'flex' }}>
@@ -2897,11 +2891,7 @@ export function ProjectWorkspace({
                   <BrowserPane
                     checkout={project.path}
                     branch={runBranch}
-                    active={
-                      visible &&
-                      surfaces.includes('browser') &&
-                      !(settingsOpen || paletteOpen || newTabOpen || editor || railFloating || splitMenuOpen)
-                    }
+                    active={visible && surfaces.includes('browser')}
                     onAddToChat={addToChat}
                   />
                 </ErrorBoundary>
@@ -3118,7 +3108,6 @@ export default function App() {
   const [projects, setProjects] = useState<Project[]>([])
   const [activePath, setActivePath] = useState<string | null>(null)
   const [projectsCollapsed, setProjectsCollapsed] = useState(false)
-  const [railFloating, setRailFloating] = useState(false)
   /** Each open checkout's last git report, for the rail's link lines. */
   const [gitStates, setGitStates] = useState<ReadonlyMap<string, GitRailState>>(() => new Map())
   const setGitState = useCallback(
@@ -3359,7 +3348,6 @@ export default function App() {
         onNewChat={(path) => requestWorkspaceAction(path, 'chat')}
         collapsed={projectsCollapsed}
         onSetCollapsed={setProjectsCollapsed}
-        onFloatingChange={setRailFloating}
         gitStates={gitStates}
         onOpenChanges={(path) => requestWorkspaceAction(path, 'changes')}
         onOpenProject={openProject}
@@ -3403,7 +3391,6 @@ export default function App() {
                 visible={visible}
                 browserUrl={browserUrl}
                 onBrowserUrlHandled={clearBrowserUrl}
-                railFloating={railFloating}
                 workspaceAction={
                   workspaceAction.path === project.path
                     ? { kind: workspaceAction.kind, nonce: workspaceAction.nonce }

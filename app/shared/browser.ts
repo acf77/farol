@@ -1,6 +1,8 @@
 /** Pure helpers and shapes for the Browser panel. */
 
 export interface BrowserState {
+  /** Stable webview attributes. Navigations update url without resetting the guest. */
+  guest?: { partition: string; src: string }
   url: string
   title: string
   loading: boolean
@@ -8,13 +10,6 @@ export interface BrowserState {
   canGoForward: boolean
   /** Chromium's name for why the last page load failed, such as `ERR_CONNECTION_REFUSED`; empty when it did not. */
   failure: string
-}
-
-export interface BrowserBounds {
-  x: number
-  y: number
-  width: number
-  height: number
 }
 
 export interface BrowserEvent {
@@ -41,8 +36,6 @@ export function describeLoadFailure(url: string, failure: string): string {
   if (failure === 'ERR_INTERNET_DISCONNECTED') return 'The network is off. Connect and reload.'
   return 'The page did not load. Check the address and reload.'
 }
-
-const MAX_BOUND = 20000
 
 /** True when `url` parses as http or https. */
 export function isHttpUrl(url: string): boolean {
@@ -72,16 +65,6 @@ export function normalizeBrowserUrl(input: unknown): string | null {
   } catch {
     return null
   }
-}
-
-/** Whole-pixel bounds, or null when any number is missing, not finite, or out of range. */
-export function parseBrowserBounds(raw: unknown): BrowserBounds | null {
-  if (!raw || typeof raw !== 'object') return null
-  const { x, y, width, height } = raw as Record<string, unknown>
-  const values = [x, y, width, height]
-  if (!values.every((v) => typeof v === 'number' && Number.isFinite(v) && Math.abs(v) <= MAX_BOUND)) return null
-  const [rx, ry, rw, rh] = (values as number[]).map(Math.round)
-  return { x: rx, y: ry, width: Math.max(0, rw), height: Math.max(0, rh) }
 }
 
 /** One element the developer picked in the Browser panel: where it is, its markup and the CSS that styles it. */

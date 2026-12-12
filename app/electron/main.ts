@@ -79,7 +79,7 @@ import { scopedRuntimeId } from '../shared/runtime'
 import net from 'net'
 import { BrowserManager } from './browser'
 import { probeLocalPort } from './port-probe'
-import { isHttpUrl, normalizeBrowserUrl, parseBrowserBounds } from '../shared/browser'
+import { isHttpUrl, normalizeBrowserUrl } from '../shared/browser'
 import { randomBytes } from 'crypto'
 import os from 'os'
 import { ProcRegistry } from './proc-sessions'
@@ -95,7 +95,6 @@ function send(channel: string, payload: unknown): void {
 }
 
 const browsers = new BrowserManager(
-  () => win,
   (checkout, state) => send('browser:state', { checkout, state })
 )
 
@@ -213,11 +212,14 @@ function createWindow(): void {
     ...(icon ? { icon } : {}),
     webPreferences: {
       preload: path.join(__dirname, '../preload/index.js'),
+      webviewTag: true,
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: false
     }
   })
+
+  browsers.watch(win.webContents)
 
   const loadRenderer = (): void => {
     if (!win || win.isDestroyed()) return
@@ -1299,17 +1301,6 @@ function registerRemoteIpc(): void {
 /** Browser pages are keyed by checkout path. The key names a view and a session only; it is never opened as a path. */
 function registerBrowserIpc(): void {
   const key = (v: unknown): string | null => (typeof v === 'string' && v && v.length <= 4096 ? v : null)
-  ipcMain.handle('browser:show', (_e, checkout: unknown, bounds: unknown) => {
-    const k = key(checkout)
-    const b = parseBrowserBounds(bounds)
-    if (!k || !b) return null
-    browsers.show(k, b)
-    return browsers.state(k)
-  })
-  ipcMain.handle('browser:hide', (_e, checkout: unknown) => {
-    const k = key(checkout)
-    if (k) browsers.hide(k)
-  })
   ipcMain.handle('browser:navigate', (_e, checkout: unknown, input: unknown) => {
     const k = key(checkout)
     return k ? browsers.navigate(k, input) : false

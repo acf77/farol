@@ -78,8 +78,7 @@ describe('Toolbar view switcher', () => {
 })
 
 describe('Toolbar split menu', () => {
-  it('reports opening and closing, so the Browser page can step aside', () => {
-    const onSplitMenuChange = vi.fn()
+  it('opens over the browser and closes on Escape', () => {
     render(
       <Toolbar
         project={{ path: '/repo' } as Project}
@@ -93,13 +92,12 @@ describe('Toolbar split menu', () => {
         onInstallUpdate={vi.fn()}
         onOpenSettings={vi.fn()}
         onOpenCommands={vi.fn()}
-        onSplitMenuChange={onSplitMenuChange}
       />
     )
     fireEvent.click(screen.getByRole('button', { name: 'Configure split' }))
-    expect(onSplitMenuChange).toHaveBeenLastCalledWith(true)
+    expect(screen.getByRole('menu', { name: 'Split panel' })).toBeTruthy()
     fireEvent.keyDown(screen.getByRole('menu', { name: 'Split panel' }), { key: 'Escape' })
-    expect(onSplitMenuChange).toHaveBeenLastCalledWith(false)
+    expect(screen.queryByRole('menu', { name: 'Split panel' })).toBeNull()
   })
 })
 

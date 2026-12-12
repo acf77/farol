@@ -466,7 +466,8 @@ function managedClaudeCommand(
   resume?: string,
   mcp?: McpServerEntry,
   askApproval?: boolean,
-  effort?: AgentEffort
+  effort?: AgentEffort,
+  appendSystemPrompt?: string
 ): AiCommand {
   const ask = !!(askApproval && mcp && !plan)
   return {
@@ -481,6 +482,8 @@ function managedClaudeCommand(
         'stream-json',
         '--verbose',
         ...effortArgv('claude', effort),
+        // The catalog, mode and checkout context can change between resumed turns.
+        ...(appendSystemPrompt ? ['--system-prompt-snapshot', 'off', '--append-system-prompt', appendSystemPrompt] : []),
         '--restricted',
         '--strict-mcp-config',
         '--disable-slash-commands',
@@ -603,6 +606,7 @@ export function managedToolRefusal(name: string, input: unknown, mode?: AgentMod
 }
 
 export interface ManagedAiOptions {
+  appendSystemPrompt?: string
   mode?: AgentMode
   tools?: string[]
   resume?: string
@@ -623,7 +627,7 @@ export function managedAiCommand(provider: AiProvider, prompt: string, model?: s
   const plan = mode === 'plan'
   const ceiling = managedClaudeTools(modeCeiling(plan))
   const tools = requested === undefined ? ceiling : ceiling.filter((tool) => requested.includes(tool))
-  return managedClaudeCommand(prompt, model, plan, tools.join(','), resumeId?.trim() || undefined, mcp, askApproval, effort)
+  return managedClaudeCommand(prompt, model, plan, tools.join(','), resumeId?.trim() || undefined, mcp, askApproval, effort, opts?.appendSystemPrompt)
 }
 
 /**
