@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react'
 import type { Board } from '@shared/board'
-import { repoName, ticketForIssue, type GitHubIssue, type IssueFilter, type IssueList, type IssueResult } from '@shared/board-issues'
+import { MAX_IMPORT, repoName, ticketForIssue, type GitHubIssue, type IssueFilter, type IssueList, type IssueResult } from '@shared/board-issues'
+import { useRemoteAccount } from '../remote-account'
 import { ago } from '@shared/ago'
 import { BARE_BUTTON, C, MONO } from '../theme'
 import { shortAge } from '../board-view'
@@ -23,6 +24,8 @@ type Listing = { state: 'loading' } | { state: 'ready'; list: IssueList }
  * imported issues land at the top of Backlog and the panel closes.
  */
 export default function ImportIssuesPanel({ board, load, onImport, onSignIn, onClose }: Props) {
+  const { account } = useRemoteAccount()
+  const login = account?.state === 'signedIn' ? account.login : null
   const [filter, setFilter] = useState<IssueFilter>({ scope: 'mine' })
   const [listing, setListing] = useState<Listing>({ state: 'loading' })
   const [chosen, setChosen] = useState<ReadonlySet<number>>(() => new Set())
@@ -47,7 +50,7 @@ export default function ImportIssuesPanel({ board, load, onImport, onSignIn, onC
   )
   useEffect(() => {
     read(filter)
-  }, [read, filter])
+  }, [read, filter, login])
   useEffect(() => () => void (asked.current += 1), [])
 
   const list = listing.state === 'ready' ? listing.list : null
@@ -59,7 +62,7 @@ export default function ImportIssuesPanel({ board, load, onImport, onSignIn, onC
     setChosen((prev) => {
       const next = new Set(prev)
       if (next.has(number)) next.delete(number)
-      else next.add(number)
+      else if (next.size < MAX_IMPORT) next.add(number)
       return next
     })
 
@@ -190,7 +193,7 @@ export default function ImportIssuesPanel({ board, load, onImport, onSignIn, onC
                 </span>
               ) : (
                 <span style={{ fontSize: 12, lineHeight: '16px', fontWeight: 300, color: C.faint }}>
-                  Imported issues land in Backlog. GitHub keeps the title, text and open or closed; the board keeps column, order and priority.
+                  {picked.length === MAX_IMPORT && <strong>Limit of {MAX_IMPORT} per import. </strong>}Imported issues land in Backlog. GitHub keeps the title, text and open or closed; the board keeps column, order and priority.
                 </span>
               )}
               <button

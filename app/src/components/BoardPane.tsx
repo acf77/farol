@@ -38,6 +38,7 @@ interface Props {
   onImportIssues?: () => void
   /** The import panel is open. */
   importing?: boolean
+  issueStatus?: React.ReactNode
 }
 
 type DropTarget = { column: BoardColumn; before?: string }
@@ -61,6 +62,7 @@ export default function BoardPane({
   onApply,
   onWorkInChat,
   onImportIssues,
+  issueStatus,
   importing = false
 }: Props) {
   const [adding, setAdding] = useState<BoardColumn | null>(null)
@@ -155,6 +157,7 @@ export default function BoardPane({
       style={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column', gap: 24, padding: '28px 32px 0', background: C.app, overflow: 'hidden' }}
     >
       {header}
+      {issueStatus}
       {error && <Message tone="error">Could not read the board: {error}</Message>}
       {failure && (
         <Message tone="error">

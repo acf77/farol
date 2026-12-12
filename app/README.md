@@ -131,17 +131,18 @@ that tab stops watching without cancelling the run.
   a note saying so.
 
 - **GitHub sign-in** — open the account menu, choose **Sign in with GitHub**
-  and enter the code on GitHub. Then choose **Install app** and select the
-  repositories you want Farol to use. An organization owner may need to approve
-  the installation. **Check repository access** checks the board and PR target
-  (`upstream` when present). For forks, include the repository you push to as well.
-  Use **Manage access** to change the selection.
+  and enter the code on GitHub. The menu checks the board and PR target
+  (`upstream` when present). Choose **Install Farol** for your own account or
+  **Request access** to continue on GitHub for an organization. An organization
+  owner may need to approve. For another person's repository, ask the owner to
+  install Farol. Use **Manage repository access** to change the selection.
+  For forks, include the repository you push to as well.
 
   Desktop builds with remote pipelines disabled use a GitHub App directly.
   Sign in again after upgrading from the old OAuth App. Farol stores the
   expiring user and refresh tokens together in encrypted desktop storage.
   Signing out removes the local credentials. To revoke authorization at GitHub,
-  choose **Review or revoke on GitHub** and revoke Farol under Authorized GitHub Apps.
+  choose **Review GitHub authorization** and revoke Farol under Authorized GitHub Apps.
   Separately configured Git and CLI credentials can still provide access outside
   the installation, including through Farol's existing Git and PR fallbacks.
 

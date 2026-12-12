@@ -1,13 +1,14 @@
 import { useEffect, useState } from 'react'
 import { REMOTE_ENABLED } from '@shared/features'
-import type { RemoteAccount } from '@shared/types'
-import { C, MONO } from '../theme'
+import { ArrowUpRight, CircleCheck, LogOut, Plus, Settings2, ShieldCheck } from 'lucide-react'
+import type { RemoteAccount, RepositoryAccess } from '@shared/types'
+import { BARE_BUTTON, C, ELLIPSIS, EYEBROW, MONO } from '../theme'
 import { PAYMENT_NOT_SEEN, PLAN_LABEL } from '@shared/billing'
 import { remoteAccount, useRemoteAccount } from '../remote-account'
 import { remoteBilling, useRemoteBilling } from '../remote-billing'
 import { BillingButton } from './BillingButton'
-import { Button } from './controls'
-import { UserIcon } from './icons'
+import { Button, CopyCode } from './controls'
+import { RefreshIcon, Spinner, UserIcon } from './icons'
 import { CHROME_ROW } from './side-panel'
 
 /**
@@ -45,38 +46,92 @@ function Avatar({ account, size }: { account: RemoteAccount | null; size: number
   return <UserIcon size={Math.round(size * 0.6)} />
 }
 
-function GitHubAccess({ projectPath }: { projectPath?: string }) {
-  const [message, setMessage] = useState('')
-  const [busy, setBusy] = useState(false)
+const row: React.CSSProperties = {
+  ...BARE_BUTTON, padding: '0 10px', display: 'flex', alignItems: 'center', gap: 10, width: '100%', color: C.textSoft
+}
+const divider = { height: 1, background: C.hair, margin: '8px 10px' }
+const links = [
+  { action: 'manage', label: 'Manage repository access', Icon: Settings2 },
+  { action: 'install', label: 'Install on another account', Icon: Plus },
+  { action: 'authorizations', label: 'Review GitHub authorization', Icon: ShieldCheck }
+] as const
 
-  async function run(action: 'check' | 'install' | 'manage' | 'authorizations') {
-    setBusy(true)
-    try {
-      const api = window.farol.remote
-      if (action === 'check') {
-        if (projectPath) setMessage(await api.repositoryAccess(projectPath))
-      } else {
-        const result = await api.githubSettings(action)
-        setMessage(result.error ?? 'Continue on GitHub. Check access again when finished.')
-      }
-    } catch {
-      setMessage('Could not open GitHub or check repository access.')
-    } finally {
-      setBusy(false)
+function GitHubAccess({ projectPath, login }: { projectPath?: string; login: string }) {
+  const [access, setAccess] = useState<RepositoryAccess>()
+  const [failure, setFailure] = useState('')
+  const [revision, setRevision] = useState(0)
+
+  useEffect(() => {
+    if (!projectPath) return
+    let live = true
+    const refresh = () => setRevision((value) => value + 1)
+    setAccess(undefined)
+    void window.farol.remote.repositoryAccess(projectPath).then((result) => {
+      if (!live) return
+      setAccess(result)
+      if (result.state === 'signedOut') remoteAccount.refresh()
+    }, () => {
+      if (live) setAccess({ state: 'error' })
+    })
+    window.addEventListener('focus', refresh)
+    return () => {
+      live = false
+      window.removeEventListener('focus', refresh)
     }
+  }, [projectPath, revision])
+
+  async function open(action: typeof links[number]['action']) {
+    setFailure('')
+    const result = await window.farol.remote.githubSettings(action).catch(() => ({ error: 'Could not open GitHub.' }))
+    setFailure(result.error ?? '')
   }
 
+  const target = access && 'owner' in access ? access : null
+  const own = target?.owner.toLowerCase() === login.toLowerCase()
+  const install = access?.state === 'uninstalled'
+  const primary = install ? 'install' : access?.state === 'excluded' ? 'manage' : null
+
   return (
-    <div style={{ display: 'grid', gap: 8, marginTop: 12 }}>
-      <span style={{ color: C.textMuted, lineHeight: 1.45 }}>Install the app on GitHub and select the repositories Farol can access.</span>
-      {projectPath && <Button variant="secondary" disabled={busy} onClick={() => void run('check')}>Check repository access</Button>}
-      <div style={{ display: 'flex', gap: 8 }}>
-        <Button variant="secondary" disabled={busy} onClick={() => void run('install')}>Install app</Button>
-        <Button variant="secondary" disabled={busy} onClick={() => void run('manage')}>Manage access</Button>
-      </div>
-      <Button variant="secondary" disabled={busy} onClick={() => void run('authorizations')}>Review or revoke on GitHub</Button>
-      {message && <span role="status" style={{ lineHeight: 1.45 }}>{message}</span>}
-    </div>
+    <>
+      <div role="separator" style={divider} />
+      {projectPath && (
+        <div style={{ padding: '2px 10px 12px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+            <span style={{ ...EYEBROW, color: C.textMuted }}>Current repository</span>
+            <button type="button" className="bf-focus bf-icon-btn" aria-label="Check repository access" title="Check repository access"
+              disabled={!access} onClick={() => setRevision((n) => n + 1)}
+              style={{ ...BARE_BUTTON, color: C.textMuted, width: 24, height: 24, display: 'grid', placeItems: 'center', borderRadius: 6, cursor: 'pointer' }}>
+              {access ? <RefreshIcon size={13} /> : <Spinner />}
+            </button>
+          </div>
+          <div role="status" style={{ fontSize: 13, lineHeight: '19px', color: C.textMuted }}>
+            {target && <div style={{ fontSize: 15, lineHeight: '22px', color: C.text, overflowWrap: 'anywhere', marginBottom: 4 }}>{target.owner}/{target.repo}</div>}
+            {!access && 'Checking access…'}
+            {access?.state === 'connected' && (
+              <span style={{ display: 'flex', alignItems: 'center', gap: 6, color: C.green }}><CircleCheck size={14} />Connected</span>
+            )}
+            {access?.state === 'error' && 'Couldn’t check access. Check your connection and GitHub remote.'}
+            {access?.state === 'signedOut' && 'Sign in again to check access.'}
+            {access?.state === 'suspended' && 'The GitHub App is suspended. Ask the account owner to restore access.'}
+            {primary && own && 'Select this repository when configuring Farol on GitHub.'}
+            {install && !own && 'Choose the organization on GitHub to request access. For a personal repository, ask its owner to install Farol.'}
+            {primary === 'manage' && !own && 'Ask the owner to add this repository to Farol and confirm you have access.'}
+          </div>
+          {primary && (
+            <Button size="md" variant="primary" onClick={() => void open(primary)} style={{ width: '100%', marginTop: 12 }}>
+              {install ? (own ? 'Install Farol' : 'Request access') : 'Manage repository access'} <ArrowUpRight size={14} />
+            </Button>
+          )}
+        </div>
+      )}
+      {links.map(({ action, label, Icon }) => action !== primary && (
+        <button key={action} type="button" className="bf-focus bf-menu-item" style={row} onClick={() => void open(action)}>
+          <Icon size={15} strokeWidth={1.6} color={C.textMuted} />{label}
+          <ArrowUpRight size={13} color={C.textMuted} style={{ marginLeft: 'auto' }} />
+        </button>
+      ))}
+      {failure && <div role="alert" style={{ color: C.red, padding: '4px 10px', overflowWrap: 'anywhere' }}>{failure}</div>}
+    </>
   )
 }
 
@@ -158,40 +213,40 @@ export default function AccountMenu({ liquid, projectPath }: { liquid?: boolean;
 
       {open && (
         <>
-          <div aria-hidden onClick={() => remoteAccount.setMenuOpen(false)} style={{ position: 'fixed', inset: 0, zIndex: 40 }} />
+          <div aria-hidden onClick={() => remoteAccount.setMenuOpen(false)} style={{ ...noDrag, position: 'fixed', inset: 0, zIndex: 40 }} />
           <div
             role="dialog"
             aria-label="Account"
             style={{
               ...noDrag,
-              position: 'absolute',
+              position: 'fixed',
               top: CHROME_ROW,
-              right: 16,
+              right: 24,
               zIndex: 50,
-              width: 268,
+              width: 'min(308px, calc(100vw - 48px))',
+              boxSizing: 'border-box',
+              maxHeight: `calc(100vh - ${CHROME_ROW + 20}px)`,
+              overflowY: 'auto',
               background: liquid ? C.panel : C.sidebar,
               border: `1px solid ${C.border}`,
               borderRadius: 12,
               boxShadow: '0 12px 32px rgba(0,0,0,0.5)',
-              padding: 12,
-              fontSize: 12,
+              padding: signedIn && !userCode ? 6 : 16,
+              fontSize: 13,
+              lineHeight: '20px',
               color: C.text
             }}
           >
             {signedIn && !userCode ? (
               <>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '10px 10px 2px' }}>
                   <Avatar account={account} size={36} />
                   <div style={{ minWidth: 0 }}>
-                    <div style={{ fontWeight: 600, fontSize: 13, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                      {signedIn.displayName || signedIn.login}
-                    </div>
-                    <div style={{ color: C.textMuted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                      @{signedIn.login}
-                    </div>
+                    <div style={{ ...ELLIPSIS, fontWeight: 500, fontSize: 15 }}>{signedIn.displayName || signedIn.login}</div>
+                    <div style={{ ...ELLIPSIS, color: C.textMuted }}>{signedIn.displayName ? `@${signedIn.login}` : 'GitHub'}</div>
                   </div>
                 </div>
-                {!REMOTE_ENABLED && <GitHubAccess key={signedIn.login} projectPath={projectPath} />}
+                {!REMOTE_ENABLED && <GitHubAccess key={signedIn.login} login={signedIn.login} projectPath={projectPath} />}
                 {billing?.state === 'ok' && (
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginTop: 10 }}>
                     <span
@@ -218,10 +273,10 @@ export default function AccountMenu({ liquid, projectPath }: { liquid?: boolean;
                     </Button>
                   </div>
                 )}
-                <div role="separator" style={{ height: 1, background: C.border, margin: '12px -12px 10px' }} />
-                <Button variant="secondary" disabled={busy} onClick={() => void remoteAccount.signOut()} style={{ width: '100%' }}>
-                  Sign out on this device
-                </Button>
+                <div role="separator" style={divider} />
+                <button type="button" className="bf-focus bf-menu-item" disabled={busy} onClick={() => void remoteAccount.signOut()} style={row}>
+                  <LogOut size={15} strokeWidth={1.6} color={C.textMuted} />Sign out on this device
+                </button>
               </>
             ) : account?.state === 'error' && !userCode ? (
               <>
@@ -237,19 +292,11 @@ export default function AccountMenu({ liquid, projectPath }: { liquid?: boolean;
               </>
             ) : userCode ? (
               <>
-                <div style={{ color: C.textSoft, lineHeight: 1.45 }}>Enter this code on the GitHub page that opened.</div>
-                <div
-                  style={{
-                    fontFamily: MONO,
-                    fontSize: 18,
-                    fontWeight: 600,
-                    letterSpacing: 2,
-                    textAlign: 'center',
-                    margin: '10px 0',
-                    userSelect: 'text'
-                  }}
-                >
-                  {userCode}
+                <div style={{ fontSize: 16, fontWeight: 500, marginBottom: 6 }}>Authorize Farol</div>
+                <div style={{ color: C.textMuted }}>Enter this code on the GitHub page that opened.</div>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', margin: '16px 0' }}>
+                  <span style={{ fontFamily: MONO, fontSize: 21, letterSpacing: '0.08em', userSelect: 'all' }}>{userCode}</span>
+                  <CopyCode code={userCode} />
                 </div>
                 <Button variant="secondary" onClick={remoteAccount.cancelSignIn} style={{ width: '100%' }}>
                   Cancel
@@ -257,11 +304,13 @@ export default function AccountMenu({ liquid, projectPath }: { liquid?: boolean;
               </>
             ) : (
               <>
-                <div style={{ color: C.textSoft, lineHeight: 1.45 }}>
+                <div style={{ fontSize: 16, fontWeight: 500, marginBottom: 6 }}>Connect GitHub</div>
+                <div style={{ color: C.textMuted }}>
                   {(account?.state === 'signedOut' && account.message) || (REMOTE_ENABLED ? 'Sign in to run remote pipelines.' : 'Sign in to use GitHub issues and pull requests.')}
                 </div>
                 <Button
                   variant="primary"
+                  size="md"
                   disabled={busy}
                   onClick={() => void remoteAccount.signIn()}
                   style={{ width: '100%', marginTop: 10 }}

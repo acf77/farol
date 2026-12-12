@@ -10,6 +10,7 @@ import ActivityDot from './ActivityDot'
 import { SettingsIcon } from './icons'
 
 interface Props {
+  active?: boolean
   project: Project | null
   /** The preset the layout matches; null once the panels are split some other way. */
   view: View | null
@@ -200,6 +201,7 @@ function SplitMenu({
 }
 
 export default function Toolbar({
+  active = true,
   project,
   view,
   onView,
@@ -422,7 +424,7 @@ export default function Toolbar({
           <SettingsIcon size={14} />
         </button>
 
-        <AccountMenu projectPath={project?.path} />
+        {active && <AccountMenu projectPath={project?.path} />}
       </div>
 
     </div>

@@ -17,6 +17,9 @@ import {
   type TicketIssue
 } from './board'
 
+export const MAX_IMPORT = 100
+export type IssueAction = { kind: 'create' } | { kind: 'link' | 'close'; number: number }
+
 /** An issue as Farol reads it from GitHub. Pull requests are never issues here. */
 export interface GitHubIssue {
   number: number
@@ -93,7 +96,7 @@ function placeFirst(tickets: Ticket[], ticket: Ticket): Ticket[] {
  * so importing twice changes nothing. The first import records the repository and GitHub's clock,
  * which later syncs start from.
  */
-export function importIssues(board: Board, repo: IssueRepo, issues: GitHubIssue[], serverTime: number, now: number): BoardResult {
+export function importIssues(board: Board, repo: IssueRepo, issues: GitHubIssue[], serverTime: number | undefined, now: number): BoardResult {
   const mismatch = repoMismatch(board, repo)
   if (mismatch) return { ok: false, error: mismatch }
   const fresh: GitHubIssue[] = []
@@ -124,6 +127,23 @@ export function importIssues(board: Board, repo: IssueRepo, issues: GitHubIssue[
   for (const ticket of made) changes.push({ kind: 'add', id: ticket.id, column: 'backlog' })
   const github: BoardGitHub = board.github ?? { owner: repo.owner, repo: repo.repo, syncedAt: serverTime }
   return { ok: true, board: { ...board, next, tickets, github }, changes }
+}
+
+export function linkIssue(board: Board, repo: IssueRepo, original: Ticket, issue: GitHubIssue, serverTime: number | undefined, now: number): BoardResult {
+  const mismatch = repoMismatch(board, repo)
+  if (mismatch) return { ok: false, error: mismatch }
+  const ticket = board.tickets.find((t) => t.id === original.id)
+  if (!ticket || ticket.issue || ticket.title !== original.title || ticket.description !== original.description)
+    return { ok: false, error: `Ticket changed. Check GitHub issue #${issue.number} before trying again.` }
+  const existing = ticketForIssue(board, issue.number)
+  if (existing) return { ok: false, error: `Already linked to ${existing.id}.` }
+  const linked: Ticket = {
+    ...ticket, title: titleOf(issue), description: textOf(issue), changedAt: now,
+    issue: { number: issue.number, url: issue.url, state: issue.state, syncedAt: now }
+  }
+  delete linked.lostIssue
+  const github = board.github ?? { ...repo, syncedAt: serverTime }
+  return { ok: true, board: { ...board, github, tickets: replaceTicket(board.tickets, linked) }, changes: [{ kind: 'update', id: ticket.id }] }
 }
 
 const replaceTicket = (tickets: Ticket[], ticket: Ticket): Ticket[] => tickets.map((t) => (t.id === ticket.id ? ticket : t))

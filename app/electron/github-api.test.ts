@@ -141,13 +141,17 @@ describe('issues', () => {
     const installation = { id: 12, account: { login: 'org' } }
     fetchMock.mockResolvedValueOnce(reply(200, { installations: [installation] }))
       .mockResolvedValueOnce(reply(200, { repositories: [{ full_name: 'org/repo' }] }))
-    expect(await repositoryAccess('/repo')).toContain('Org/repo is accessible')
+    expect(await repositoryAccess('/repo')).toEqual({ state: 'connected', owner: 'Org', repo: 'repo' })
     expect(fetchMock.mock.calls[1]?.[0]).toBe('/user/installations/12/repositories?per_page=100&page=1')
     fetchMock.mockResolvedValueOnce(reply(200, { installations: [installation] }))
       .mockResolvedValueOnce(reply(200, { repositories: [] }))
-    expect(await repositoryAccess('/repo')).toContain('No access')
+    expect(await repositoryAccess('/repo')).toMatchObject({ state: 'excluded' })
     fetchMock.mockResolvedValueOnce(reply(200, { installations: [] }))
-    expect(await repositoryAccess('/repo')).toContain('Install the app')
+    expect(await repositoryAccess('/repo')).toMatchObject({ state: 'uninstalled' })
+    fetchMock.mockResolvedValueOnce(reply(200, { installations: [{ ...installation, suspended_at: DATE }] }))
+    expect(await repositoryAccess('/repo')).toMatchObject({ state: 'suspended' })
+    fetchMock.mockResolvedValueOnce(reply(503, {}))
+    expect(await repositoryAccess('/repo')).toEqual({ state: 'error' })
   })
 
   it('follows next links past ten pages and refuses a partial sync', async () => {

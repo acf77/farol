@@ -3,9 +3,8 @@ import type { RemoteAccount } from '@shared/types'
 import { errorMessage } from '@shared/jev'
 
 /**
- * Who this machine is signed in to the remote pipeline service as, shared by the
- * header's account menu and the pipeline editor. Signing in from either opens the
- * account menu, which shows the GitHub code.
+ * The board, Git panel and toolbar share one sign-in. The account menu
+ * shows the GitHub code and any errors regardless of where sign-in began.
  */
 
 export interface RemoteAccountState {
@@ -31,11 +30,15 @@ function set(patch: Partial<RemoteAccountState>): void {
 
 const api = () => window.farol.remote
 
+let lookup = 0
+
 export const remoteAccount = {
   refresh(): void {
-    void api()
-      .account()
-      .then((account) => set({ account }), (err: unknown) => set({ error: errorMessage(err) }))
+    const request = ++lookup
+    void api().account().then(
+      (account) => { if (request === lookup) set({ account }) },
+      (err: unknown) => { if (request === lookup) set({ error: errorMessage(err) }) }
+    )
   },
 
   async signIn(): Promise<void> {
@@ -56,7 +59,7 @@ export const remoteAccount = {
   },
 
   cancelSignIn(): void {
-    void api().signInCancel()
+    void api().signInCancel().catch(() => set({ error: 'Could not cancel sign-in.' }))
   },
 
   async signOut(): Promise<void> {

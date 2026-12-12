@@ -63,6 +63,43 @@ function settingsButtonStyle(variant: BtnVariant): React.CSSProperties {
   }
 }
 
+export function CopyCode({ code }: { code: string }) {
+  const [copied, setCopied] = useState(false)
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
+  useEffect(() => () => clearTimeout(timer.current), [])
+  return (
+    <button
+      type="button"
+      className="bf-focus bf-hover-fill"
+      aria-label="Copy code"
+      onClick={async () => {
+        try {
+          await navigator.clipboard.writeText(code)
+        } catch {
+          return
+        }
+        setCopied(true)
+        clearTimeout(timer.current)
+        timer.current = setTimeout(() => setCopied(false), 1400)
+      }}
+      style={{
+        flex: 'none',
+        minWidth: 52,
+        padding: '4px 9px',
+        borderRadius: 7,
+        border: `1px solid ${C.hair}`,
+        background: C.panel,
+        color: C.textSoft,
+        fontFamily: 'inherit',
+        fontSize: 12,
+        cursor: 'pointer'
+      }}
+    >
+      {copied ? 'Copied' : 'Copy'}
+    </button>
+  )
+}
+
 export function Button({
   variant = 'secondary',
   size = 'sm',

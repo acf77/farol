@@ -61,6 +61,10 @@ export {
   normalizeModel
 } from './ai'
 
+export type RepositoryAccess =
+  | { state: 'connected' | 'uninstalled' | 'excluded' | 'suspended'; owner: string; repo: string }
+  | { state: 'signedOut' | 'error' }
+
 export interface Project {
   name: string
   /** Absolute path on disk. */
@@ -906,7 +910,7 @@ export interface FarolApi {
   remote: {
     /** Who the stored session belongs to. */
     account(): Promise<RemoteAccount>
-    repositoryAccess(projectPath: string): Promise<string>
+    repositoryAccess(projectPath: string): Promise<RepositoryAccess>
     githubSettings(page: 'install' | 'manage' | 'authorizations'): Promise<{ error?: string }>
     /** Start signing in with GitHub; opens the browser. */
     signInStart(): Promise<RemoteSignInStart>

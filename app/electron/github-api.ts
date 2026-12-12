@@ -9,7 +9,7 @@ import type { GitHubIssue, IssueFilter, IssueRepo } from '../shared/board-issues
 import { isSafeBranchName } from '../shared/git-status'
 import type { PrComment, PrConversation, PrReview, PrThread } from '../shared/pull-request'
 import { GitHubSignInRequired } from '../shared/remote'
-import type { MergeStrategy } from '../shared/types'
+import type { MergeStrategy, RepositoryAccess } from '../shared/types'
 import { execCli } from './exec-cli'
 import { githubFetch } from './remote'
 
@@ -484,25 +484,23 @@ async function findAccessEntry(path: string, field: 'installations' | 'repositor
   }
 }
 
-export async function repositoryAccess(checkout: string): Promise<string> {
+export async function repositoryAccess(checkout: string): Promise<RepositoryAccess> {
   try {
     const { owner, repo } = await repoRef(checkout)
     const name = `${owner}/${repo}`
     const installation = await findAccessEntry('/user/installations', 'installations', (item) =>
       isObj(item.account) && typeof item.account.login === 'string' && item.account.login.toLowerCase() === owner.toLowerCase()
     )
-    if (!installation) return `No installation visible for ${owner}. Install the app or ask an owner for access.`
-    if (installation.suspended_at) return `The GitHub App is suspended for ${owner}.`
+    if (!installation) return { state: 'uninstalled', owner, repo }
+    if (installation.suspended_at) return { state: 'suspended', owner, repo }
     const id = installation.id
     if (typeof id !== 'number' || !Number.isSafeInteger(id) || id <= 0) throw badReply()
     const available = await findAccessEntry(`/user/installations/${id}/repositories`, 'repositories', (item) =>
       typeof item.full_name === 'string' && item.full_name.toLowerCase() === name.toLowerCase()
     )
-    if (!available) return `No access to ${name}. Check repository selection and your GitHub permissions.`
-    return `${name} is accessible through the GitHub App.`
+    return { state: available ? 'connected' : 'excluded', owner, repo }
   } catch (error) {
-    if (error instanceof GitHubSignInRequired) return 'Sign in again to check repository access.'
-    return 'Could not check access. Check the GitHub remote and connection.'
+    return { state: error instanceof GitHubSignInRequired ? 'signedOut' : 'error' }
   }
 }
 

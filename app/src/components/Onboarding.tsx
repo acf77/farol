@@ -3,7 +3,7 @@ import type { AgentScanResult } from '@shared/types'
 import { AI_LABELS, type AiProvider } from '@shared/ai'
 import type { AppSettings } from '@shared/settings'
 import { C, UI, MONO } from '../theme'
-import { Button } from './controls'
+import { Button, CopyCode } from './controls'
 import { REMOTE_ENABLED } from '@shared/features'
 import { remoteAccount, useRemoteAccount } from '../remote-account'
 import farolMark from '../assets/farol-mark.png'
@@ -164,39 +164,6 @@ function DefaultButton({ isDefault, onClick }: { isDefault: boolean; onClick: ()
 const heading: React.CSSProperties = { fontSize: 22, fontWeight: 600, letterSpacing: '-0.01em' }
 const lede: React.CSSProperties = { fontSize: 13, lineHeight: 1.55, color: C.textMuted, textWrap: 'pretty' }
 const sectionLabel: React.CSSProperties = { fontSize: 11, fontWeight: 600, letterSpacing: '0.06em', color: C.faint }
-
-function CopyCode({ code }: { code: string }) {
-  const [copied, setCopied] = useState(false)
-  const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
-  useEffect(() => () => clearTimeout(timer.current), [])
-  return (
-    <button
-      type="button"
-      className="bf-focus bf-hover-fill"
-      aria-label="Copy code"
-      onClick={() => {
-        void navigator.clipboard?.writeText(code).catch(() => {})
-        setCopied(true)
-        clearTimeout(timer.current)
-        timer.current = setTimeout(() => setCopied(false), 1400)
-      }}
-      style={{
-        flex: 'none',
-        minWidth: 52,
-        padding: '4px 9px',
-        borderRadius: 7,
-        border: `1px solid ${C.hair}`,
-        background: C.panel,
-        color: C.textSoft,
-        fontFamily: UI,
-        fontSize: 12,
-        cursor: 'pointer'
-      }}
-    >
-      {copied ? 'Copied' : 'Copy'}
-    </button>
-  )
-}
 
 function Welcome({ onNext }: { onNext: () => void }) {
   const { account, busy, userCode, error } = useRemoteAccount()

@@ -36,6 +36,21 @@ function worktree(over: Partial<TicketWorktree> = {}): TicketWorktree {
 }
 
 describe('TicketPanel', () => {
+  it('sends only the selected issue action and shows a refused link', async () => {
+    const onIssue = vi.fn().mockResolvedValue({ ok: false, message: 'Already linked to T-1.' })
+    render(<TicketPanel ticket={ticket} onApply={vi.fn()} onClose={vi.fn()} onWorkInChat={vi.fn()} onIssue={onIssue} />)
+    const link = screen.getByRole('button', { name: 'Link issue…' })
+    fireEvent.click(link)
+    expect(onIssue).not.toHaveBeenCalled()
+    fireEvent.change(screen.getByLabelText('GitHub issue number'), { target: { value: '12' } })
+    fireEvent.click(link)
+    expect(onIssue).toHaveBeenCalledWith({ kind: 'link', number: 12 })
+    expect(await screen.findByText(/Already linked/)).toBeTruthy()
+    fireEvent.click(screen.getByText('Create issue on GitHub…'))
+    expect(onIssue).toHaveBeenLastCalledWith({ kind: 'create' })
+    await waitFor(() => expect((link as HTMLButtonElement).disabled).toBe(false))
+  })
+
   it('shows the ticket and where it came from', () => {
     mount()
     expect(screen.getByText('T-12')).toBeTruthy()

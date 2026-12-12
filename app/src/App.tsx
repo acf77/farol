@@ -89,6 +89,7 @@ import WorkspaceGrid from './components/WorkspaceGrid'
 import BrowserPane from './components/BrowserPane'
 import ProjectRail, { remoteRowStatus } from './components/ProjectRail'
 import Sidebar from './components/Sidebar'
+import { useIssueSync } from './hooks/useIssueSync'
 import BoardPane from './components/BoardPane'
 import TicketPanel from './components/TicketPanel'
 import ImportIssuesPanel from './components/ImportIssuesPanel'
@@ -1052,26 +1053,8 @@ export function ProjectWorkspace({
     setTicketId(id)
     if (id) setImportOpen(false)
   }, [])
-  const hasLinkedIssues = board.board.tickets.some((ticket) => ticket.issue)
-  // Linked tickets follow GitHub while the board is in sight: on showing it, on coming back to the
-  // window, and every two minutes. Never in the background.
-  useEffect(() => {
-    if (!visible || !boardOnScreen || !hasLinkedIssues) return
-    const sync = (): void => void api.board.syncIssues(project.path).catch(() => {})
-    sync()
-    const timer = window.setInterval(sync, 2 * 60_000)
-    window.addEventListener('focus', sync)
-    return () => {
-      window.clearInterval(timer)
-      window.removeEventListener('focus', sync)
-    }
-  }, [visible, boardOnScreen, hasLinkedIssues, project.path])
-  // An opened linked ticket is read again: the only way to learn its issue was deleted or moved.
-  const openIssueTicket = openTicket?.issue ? openTicket.id : null
-  useEffect(() => {
-    if (openIssueTicket) void api.board.refreshIssue(project.path, openIssueTicket).catch(() => {})
-  }, [openIssueTicket, project.path])
   const [boardFilter, setBoardFilter] = useBoardFilter(project.path)
+  const issueStatus = useIssueSync(project.path, board.board, visible && boardOnScreen, openTicket?.issue ? openTicket.id : null)
   /** Set once the session, git state and pipelines are in, so a handed-over message can start a chat. */
   const [projectLoaded, setProjectLoaded] = useState(false)
   const [paletteOpen, setPaletteOpen] = useState(false)
@@ -2766,6 +2749,7 @@ export function ProjectWorkspace({
       }}
     >
       <Toolbar
+        active={visible}
         project={project}
         view={workspace.view}
         onView={workspace.show}
@@ -2918,6 +2902,7 @@ export function ProjectWorkspace({
                         : undefined
                     }
                     importing={importOpen}
+                    issueStatus={issueStatus}
                     branch={git.isRepo && !git.detached && !git.bare ? git.branch || null : null}
                     filter={boardFilter}
                     onFilter={setBoardFilter}
@@ -2968,6 +2953,7 @@ export function ProjectWorkspace({
           <TicketPanel
             key={openTicket.id}
             ticket={openTicket}
+            onIssue={git.isRepo ? (action) => api.board.issueAction(project.path, openTicket.id, action) : undefined}
             onApply={board.apply}
             onClose={() => setTicketId(null)}
             onWorkInChat={workOnTicket}
@@ -3117,7 +3103,7 @@ export default function App() {
   const { account: remoteAcct } = useRemoteAccount()
   const { paymentRequired } = useRemoteBilling()
   useEffect(() => {
-    if (REMOTE_ENABLED) remoteAccount.refresh()
+    remoteAccount.refresh()
   }, [])
   const [workspaceAction, setWorkspaceAction] = useState<{
     path: string

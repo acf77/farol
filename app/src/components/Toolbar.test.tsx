@@ -62,19 +62,45 @@ describe('Toolbar view switcher', () => {
   it('checks the active repository and delegates installation and revocation to GitHub', async () => {
     const remote = {
       account: vi.fn(async () => ({ state: 'signedIn', login: 'octo' })),
-      repositoryAccess: vi.fn(async () => 'No installation visible for octo.'),
+      repositoryAccess: vi.fn().mockResolvedValueOnce({ state: 'uninstalled', owner: 'team', repo: 'repo' })
+        .mockResolvedValue({ state: 'connected', owner: 'team', repo: 'repo' }),
       githubSettings: vi.fn(async () => ({}))
     }
     vi.stubGlobal('farol', { remote })
     mount('chat', { name: 'repo', path: '/repo', display: '~/repo' })
     fireEvent.click(screen.getByTitle('Account: not signed in'))
-    fireEvent.click(await screen.findByText('Check repository access'))
-    expect(await screen.findByText('No installation visible for octo.')).toBeTruthy()
+    expect(await screen.findByText('team/repo')).toBeTruthy()
     expect(remote.repositoryAccess).toHaveBeenCalledWith('/repo')
-    for (const [button, page] of [['Install app', 'install'], ['Manage access', 'manage'], ['Review or revoke on GitHub', 'authorizations']] as const) {
+    fireEvent.click(screen.getByText('Request access'))
+    expect(remote.githubSettings).toHaveBeenCalledWith('install')
+    fireEvent.focus(window)
+    expect(await screen.findByText('Connected')).toBeTruthy()
+    expect(screen.queryByText('Request access')).toBeNull()
+    for (const [button, page] of [['Install on another account', 'install'], ['Manage repository access', 'manage'], ['Review GitHub authorization', 'authorizations']] as const) {
       fireEvent.click(screen.getByText(button))
       await waitFor(() => expect(remote.githubSettings).toHaveBeenLastCalledWith(page))
     }
+    fireEvent.keyDown(document, { key: 'Escape' })
+  })
+
+  it('distinguishes a failed check from access that needs the owner’s approval', async () => {
+    const remote = {
+      account: vi.fn(async () => ({ state: 'signedIn', login: 'octo' })),
+      repositoryAccess: vi.fn().mockRejectedValueOnce(new Error('Offline'))
+        .mockResolvedValueOnce({ state: 'excluded', owner: 'team', repo: 'repo' })
+        .mockResolvedValueOnce({ state: 'uninstalled', owner: 'Octo', repo: 'repo' }),
+      githubSettings: vi.fn(async () => ({}))
+    }
+    vi.stubGlobal('farol', { remote })
+    mount('chat', { name: 'repo', path: '/repo', display: '~/repo' })
+    fireEvent.click(screen.getByRole('button', { name: /^Account:/ }))
+    expect(await screen.findByText(/Couldn’t check access/)).toBeTruthy()
+    expect(screen.queryByText('Request access')).toBeNull()
+    fireEvent.click(screen.getByLabelText('Check repository access'))
+    expect(await screen.findByText(/Ask the owner/)).toBeTruthy()
+    fireEvent.click(screen.getByLabelText('Check repository access'))
+    fireEvent.click(await screen.findByText('Install Farol'))
+    expect(remote.githubSettings).toHaveBeenCalledWith('install')
     fireEvent.keyDown(document, { key: 'Escape' })
   })
 

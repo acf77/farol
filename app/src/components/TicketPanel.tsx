@@ -11,6 +11,7 @@ import {
   type BoardResult,
   type Ticket
 } from '@shared/board'
+import type { IssueAction, IssueResult } from '@shared/board-issues'
 import { branchNameError } from '@shared/worktree'
 import { BARE_BUTTON, C, ELLIPSIS, EYEBROW, MONO } from '../theme'
 import { ticketBranchName, ticketOrigin, type TicketPlace } from '../board-view'
@@ -32,6 +33,7 @@ export interface TicketWorktree {
 interface Props {
   ticket: Ticket
   onApply: (ops: BoardOp[]) => Promise<BoardResult>
+  onIssue?: (action: IssueAction) => Promise<IssueResult>
   onClose: () => void
   onWorkInChat: (ticket: Ticket) => void
   /** Absent when this checkout is not a repository: the ticket can only be worked on here. */
@@ -44,7 +46,7 @@ interface Props {
  * out is opened there rather than worked on here, so two chats never take the same ticket. A ticket
  * linked to a GitHub issue shows the issue's title and text as they are on GitHub, not as fields.
  */
-export default function TicketPanel({ ticket, onApply, onClose, onWorkInChat, worktree }: Props) {
+export default function TicketPanel({ ticket, onIssue, onApply, onClose, onWorkInChat, worktree }: Props) {
   const [failure, setFailure] = useState<string | null>(null)
   const [confirming, setConfirming] = useState(false)
   /** The new worktree form, in place of the footer, while it is open. */
@@ -52,6 +54,15 @@ export default function TicketPanel({ ticket, onApply, onClose, onWorkInChat, wo
   const place = worktree?.place ?? 'none'
   const canStart = !!worktree && (place === 'none' || place === 'gone')
   const issue = ticket.issue
+  const [number, setNumber] = useState('')
+  const [working, setWorking] = useState(false)
+  async function act(action: IssueAction) {
+    if (working || !onIssue) return
+    setWorking(true)
+    const result = await onIssue(action).catch(() => null)
+    setFailure(result?.ok ? null : result?.message ?? 'Could not update the issue.')
+    setWorking(false)
+  }
 
   const apply = async (ops: BoardOp[]): Promise<void> => {
     const result = await onApply(ops)
@@ -196,6 +207,25 @@ export default function TicketPanel({ ticket, onApply, onClose, onWorkInChat, wo
                 </button>
               </div>
             </Field>
+          )}
+          {onIssue && !issue && (
+            <Field label="GitHub">
+              <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'start', gap: 8 }}>
+                <button type="button" className="bf-focus bf-chat-text-btn" disabled={working} style={textButton} onClick={() => void act({ kind: 'create' })}>
+                  Create issue on GitHub…
+                </button>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <input aria-label="GitHub issue number" placeholder="Issue #" inputMode="numeric" value={number}
+                    onChange={(e) => setNumber(e.target.value)} style={{ width: 80, color: C.text, background: 'transparent', border: `1px solid ${C.hair}`, borderRadius: 6, padding: 5 }} />
+                  <button type="button" className="bf-focus bf-chat-text-btn" style={textButton} disabled={working || !/^[1-9]\d{0,8}$/.test(number)}
+                    onClick={() => void act({ kind: 'link', number: Number(number) })}>Link issue…</button>
+                </div>
+              </div>
+            </Field>
+          )}
+          {onIssue && issue?.state === 'open' && ticket.column === 'done' && (
+            <button type="button" className="bf-focus bf-chat-text-btn" disabled={working} style={textButton}
+              onClick={() => void act({ kind: 'close', number: issue.number })}>Close #{issue.number} on GitHub…</button>
           )}
           {!issue && ticket.lostIssue && (
             <Field label="Issue">
@@ -535,6 +565,7 @@ const primaryButton: CSSProperties = {
 
 const textButton: CSSProperties = {
   ...BARE_BUTTON,
+  color: C.textMuted,
   fontSize: 13,
   lineHeight: '20px',
   cursor: 'pointer'

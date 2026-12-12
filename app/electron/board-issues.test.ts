@@ -35,6 +35,9 @@ function fakeGitHub(issues: Map<number, GitHubIssue>, clock = { now: 5_000 }): I
   const calls: string[] = []
   return {
     calls,
+    confirm: async () => true,
+    create: async (_repo, title, body) => ({ issue: issue(99, { title, body }), serverTime: clock.now }),
+    close: async (_repo, number) => issue(number, { state: 'closed' }),
     repoOf: async () => repo,
     listOpen: async (_repo, filter) => {
       calls.push(`list ${filter.scope}`)
@@ -64,6 +67,47 @@ afterEach(async () => {
 const storeHere = () => createBoardStore(() => dir, async (c) => c)
 
 describe('createIssueService', () => {
+  it('requires confirmation, preserves the ticket, and refuses duplicate creation or a stale close', async () => {
+    const store = storeHere()
+    const api = fakeGitHub(new Map())
+    const service = createIssueService(store, api)
+    const create = vi.spyOn(api, 'create')
+    const close = vi.spyOn(api, 'close')
+    await store.apply(checkout, [{ op: 'add', title: 'Local', priority: 'high' }], { kind: 'developer' })
+    vi.spyOn(api, 'confirm').mockResolvedValueOnce(false)
+    const publish = () => service.act(checkout, 'T-1', { kind: 'create' })
+    await publish()
+    expect(create).not.toHaveBeenCalled()
+    await Promise.all([publish(), publish()])
+    expect(create).toHaveBeenCalledTimes(1)
+    expect((await store.load(checkout)).board.tickets).toMatchObject([{ id: 'T-1', priority: 'high', issue: { number: 99 } }])
+    const finish = (number: number) => service.act(checkout, 'T-1', { kind: 'close', number })
+    expect((await finish(99)).ok).toBe(false)
+    await store.apply(checkout, [{ op: 'move', id: 'T-1', column: 'done' }], { kind: 'developer' })
+    expect((await finish(98)).ok).toBe(false)
+    expect(close).not.toHaveBeenCalled()
+    expect((await finish(99)).ok).toBe(true)
+    expect((await store.load(checkout)).board.tickets[0]?.issue?.state).toBe('closed')
+  })
+
+  it('links once and preserves edits made during confirmation', async () => {
+    const store = storeHere()
+    const api = fakeGitHub(new Map([[7, issue(7)]]))
+    const service = createIssueService(store, api)
+    await store.apply(checkout, [{ op: 'add', title: 'A' }, { op: 'add', title: 'B' }], { kind: 'developer' })
+    const link = (id: string) => service.act(checkout, id, { kind: 'link', number: 7 })
+    vi.spyOn(api, 'confirm').mockImplementationOnce(async () => {
+      await store.apply(checkout, [{ op: 'update', id: 'T-1', title: 'Edited' }], { kind: 'developer' })
+      return true
+    })
+    expect((await link('T-1')).ok).toBe(false)
+    expect((await link('T-2')).ok).toBe(true)
+    expect((await link('T-1')).ok).toBe(false)
+    const { board } = await store.load(checkout)
+    expect(board.tickets.find((t) => t.id === 'T-1')?.title).toBe('Edited')
+    expect(board.tickets.find((t) => t.id === 'T-2')?.title).toBe('Issue 7')
+  })
+
   it('lists open issues with the labels and the board’s last sync', async () => {
     const github = fakeGitHub(new Map([[1, issue(1)], [2, issue(2, { state: 'closed' })]]))
     const list = await createIssueService(storeHere(), github).list(checkout, { scope: 'mine' })
@@ -121,9 +165,9 @@ describe('createIssueService', () => {
     const github = fakeGitHub(new Map())
     const failing = (error: Error): IssueApi => ({ ...github, repoOf: async () => Promise.reject(error) })
     const list = (error: Error) => createIssueService(storeHere(), failing(error)).list(checkout, { scope: 'all' })
-    expect(await list(new GitHubSignInRequired())).toEqual({ ok: false, reason: 'signedOut', message: 'Sign in with GitHub to import issues.' })
+    expect(await list(new GitHubSignInRequired())).toEqual({ ok: false, reason: 'signedOut', message: 'Sign in with GitHub to access issues.' })
     expect(await list(new NoGitHubRemote('x'))).toEqual({ ok: false, reason: 'noRemote', message: 'This repository has no github.com remote.' })
     expect(await list(new GitHubReply('API rate limit exceeded'))).toEqual({ ok: false, reason: 'error', message: 'API rate limit exceeded' })
-    expect(await list(new Error('ENOENT /home/me/secret'))).toEqual({ ok: false, reason: 'error', message: 'Could not read issues from GitHub.' })
+    expect(await list(new Error('ENOENT /home/me/secret'))).toEqual({ ok: false, reason: 'error', message: 'Could not complete the GitHub issue operation.' })
   })
 })

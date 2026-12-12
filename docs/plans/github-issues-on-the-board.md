@@ -1,6 +1,6 @@
 # Plan: GitHub issues on the board
 
-Status: Phase 1 built (ADR 0011) · Phases 2 and 3 proposed · Builds on ADR 0010 (ticket board per repository) and ADR 0008 (first-party GitHub API).
+Status: Read, link, confirmed writes and PR guidance implemented (ADR 0011) · Builds on ADR 0010 (ticket board per repository) and ADR 0008 (first-party GitHub API).
 
 Design: Paper file "Farol — Redesign", artboards **Farol — Workspace · Board · Import issues** and **Board — GitHub issues**.
 
@@ -17,7 +17,7 @@ Issues can sit on the board as tickets without the board turning into a second t
 | Column, order, priority | Board | Never written to GitHub. |
 | Claim, branch | Board | Same as local tickets. |
 
-A ticket that is not linked works exactly as it does today.
+A local ticket can be published as a new issue or linked by number to an existing open issue. Linking replaces its title and description after confirmation. Both paths keep the ticket ID and board placement.
 
 ## Where we are today
 
@@ -47,9 +47,9 @@ interface Board { /* … */ github?: { owner: string; repo: string; syncedAt?: n
 
 | Need | Call |
 | --- | --- |
-| Import list | `GET /repos/{o}/{r}/issues?state=open&assignee=@me` (or `*`), `labels=`, `per_page=100`. Drop entries that have `pull_request`. |
+| Import list | `GET /repos/{o}/{r}/issues?state=open&assignee=<login>` (omit for all open issues), `labels=`, `per_page=100`. Drop entries that have `pull_request`. |
 | Labels for the filter | `GET /repos/{o}/{r}/labels?per_page=100` |
-| Sync | `GET /repos/{o}/{r}/issues?state=all&since=<board.github.syncedAt>&per_page=100`. One request covers every change since the last sync. |
+| Sync | `GET /repos/{o}/{r}/issues?state=all&since=<board.github.syncedAt>&per_page=100`. Read all pages before advancing the sync clock. |
 | Close | `PATCH /repos/{o}/{r}/issues/{n}` with `{ state: 'closed', state_reason: 'completed' }` |
 | Create | `POST /repos/{o}/{r}/issues` with `{ title, body }` |
 
@@ -57,7 +57,7 @@ These calls reuse the errors that `call()` already maps: signed out, no github.c
 
 ## IPC
 
-`board:issues(projectPath, filter)`, `board:import(projectPath, numbers)`, `board:sync(projectPath)`, `board:closeIssue(projectPath, id)`, `board:createIssue(projectPath, id)`. Each write goes through the store, so `board:changed` fires as it does for chat ops.
+`board:issues(projectPath, filter)`, `board:importIssues(projectPath, numbers)`, `board:syncIssues(projectPath)`, `board:refreshIssue(projectPath, id)`, `board:issueAction(projectPath, id, action)`. Actions are create, link and close. Electron requests confirmation using the resolved repository and saved ticket. Each write goes through the store, so `board:changed` fires as it does for chat ops.
 
 ## Sync
 
@@ -65,6 +65,7 @@ These calls reuse the errors that `call()` already maps: signed out, no github.c
 - Closed on GitHub: the ticket moves to Done and its claim is cleared. The card shows "#139 closed on GitHub · 1h".
 - Reopened while in Done: the ticket moves to the top of To do.
 - A changed title or text overwrites the local copy.
+- The board shows the last sync time, failures and a retry button. Worktrees of a repository share a queue for issue operations.
 - Sync applies its changes as one batch of ops, so a chat's ops and sync's ops cannot interleave halfway.
 
 ## Board UI (as designed)
@@ -84,8 +85,8 @@ These calls reuse the errors that `call()` already maps: signed out, no github.c
 
 ## Agent
 
-- `formatBoard` adds `⟨issue #142⟩` to a linked ticket's line. `ticketTask` adds "When this lands in a pull request, put `Fixes #142` in its body". Merging then closes the issue, and the next sync moves the ticket to Done.
-- **Issue text is untrusted input.** Anyone who can open an issue writes it. The prompt carries a linked ticket's title as data, inside the existing board block. The description is never inlined into the prompt. The agent reads it on request with the ticket id, wrapped as quoted data.
+- `formatBoard` adds `⟨issue #142⟩` to a linked ticket's line. `ticketTask` adds "When this lands in a pull request, put `Fixes #142` in its body". The guidance applies to authorized PRs resolving an open issue on the repository’s default branch. Merging then closes the issue, and the next sync moves the ticket to Done.
+- **Issue text is untrusted input.** Anyone who can open an issue writes it. The prompt carries a linked ticket's title as data, inside the existing board block. The description is never inlined into the prompt. Work on this in Chat includes the description as quoted data.
 - No new FAROL_BOARD ops in v1. The agent cannot import, close or create issues. Moving a ticket to Done is its only way to touch an issue, and that still waits for the user's click on the banner.
 
 ## Phases
