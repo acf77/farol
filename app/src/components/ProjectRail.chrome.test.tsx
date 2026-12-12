@@ -18,6 +18,7 @@ async function mount(initiallyCollapsed: boolean) {
   const { default: ProjectRail } = await import('./ProjectRail')
   const onSetCollapsed = vi.fn()
   const onOpenProject = vi.fn()
+  const onFloatingChange = vi.fn()
   function Harness() {
     const [collapsed, setCollapsed] = useState(initiallyCollapsed)
     return (
@@ -36,6 +37,7 @@ async function mount(initiallyCollapsed: boolean) {
             setCollapsed(next)
           }}
           onOpenProject={onOpenProject}
+          onFloatingChange={onFloatingChange}
         />
         {/* The workspace toolbar: a fixed drag bar across the title row, later in the page than the rail. */}
         <div data-testid="toolbar" style={{ position: 'fixed', top: 0, left: 0, right: 0, height: 52 }} />
@@ -48,7 +50,9 @@ async function mount(initiallyCollapsed: boolean) {
   return {
     onSetCollapsed,
     onOpenProject,
+    onFloatingChange,
     hover: () => fireEvent.mouseEnter(aside().parentElement!),
+    leave: () => fireEvent.mouseLeave(aside().parentElement!),
     /** Whether the full panel shows, rather than the slim rail. */
     panelShown: () => aside().firstElementChild!.getAttribute('aria-hidden') === 'true'
   }
@@ -94,6 +98,11 @@ describe('ProjectRail controls', () => {
     expect(rail.panelShown()).toBe(false)
     rail.hover()
     expect(rail.panelShown()).toBe(true)
+    // The floating panel is HTML; App hides the Browser's native page while it shows.
+    expect(rail.onFloatingChange).toHaveBeenLastCalledWith(true)
+    rail.leave()
+    expect(rail.onFloatingChange).toHaveBeenLastCalledWith(false)
+    rail.hover()
     fireEvent.click(await button('Pin projects'))
     expect(rail.onSetCollapsed).toHaveBeenLastCalledWith(false)
     expect((await button('Pin projects')).getAttribute('aria-pressed')).toBe('false')

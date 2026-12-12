@@ -474,6 +474,8 @@ interface Props {
   onNewChat: (projectPath: string) => void
   collapsed: boolean
   onSetCollapsed: (collapsed: boolean) => void
+  /** Told when the floating panel or a memory popover opens over the workspace, or closes. */
+  onFloatingChange?: (floating: boolean) => void
   /** Working-tree state per checkout; a branch with changes or commits to sync gets a link line. */
   gitStates?: ReadonlyMap<string, GitRailState>
   /** The link line was clicked: select this checkout and open the Changes tab. */
@@ -495,6 +497,7 @@ export default function ProjectRail({
   onNewChat,
   collapsed,
   onSetCollapsed,
+  onFloatingChange,
   gitStates,
   onOpenChanges,
   onOpenProject,
@@ -522,6 +525,8 @@ export default function ProjectRail({
   /** Hovering the collapsed rail floats the full panel over the workspace, when pinned. */
   const peek = collapsed && hover && hoverReveal
   const slim = collapsed && !peek
+  const floating = peek || !!memoryOpen
+  useEffect(() => onFloatingChange?.(floating), [floating, onFloatingChange])
 
   useEffect(() => {
     let cancelled = false

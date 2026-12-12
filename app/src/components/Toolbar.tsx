@@ -35,6 +35,8 @@ interface Props {
   sourceControlOpen?: boolean
   /** Show or hide the Changes tab (⌘⇧G). Without it, the toggle is not drawn. */
   onToggleSourceControl?: () => void
+  /** Told when the split menu opens or closes: it drops over the workspace. */
+  onSplitMenuChange?: (open: boolean) => void
 }
 
 const drag = { WebkitAppRegion: 'drag' } as React.CSSProperties
@@ -216,9 +218,14 @@ export default function Toolbar({
   onOpenCommands,
   git,
   sourceControlOpen,
-  onToggleSourceControl
+  onToggleSourceControl,
+  onSplitMenuChange
 }: Props) {
-  const [splitOpen, setSplitOpen] = useState(false)
+  const [splitOpen, setSplitOpenState] = useState(false)
+  const setSplitOpen = (open: boolean): void => {
+    setSplitOpenState(open)
+    onSplitMenuChange?.(open)
+  }
 
   /** ⌘1–⌘6 jump between the views, as the segment tooltips promise. */
   useEffect(() => {
@@ -329,7 +336,7 @@ export default function Toolbar({
             <button
               type="button"
               className="bf-focus bf-icon-btn"
-              onClick={() => setSplitOpen((v) => !v)}
+              onClick={() => setSplitOpen(!splitOpen)}
               aria-haspopup="menu"
               aria-expanded={splitOpen}
               aria-label="Configure split"

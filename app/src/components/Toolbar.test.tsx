@@ -77,6 +77,32 @@ describe('Toolbar view switcher', () => {
   })
 })
 
+describe('Toolbar split menu', () => {
+  it('reports opening and closing, so the Browser page can step aside', () => {
+    const onSplitMenuChange = vi.fn()
+    render(
+      <Toolbar
+        project={{ path: '/repo' } as Project}
+        view="browser"
+        onView={vi.fn()}
+        focus="browser"
+        surfaces={['browser']}
+        onSplit={vi.fn()}
+        onCloseSurface={vi.fn()}
+        updateVersion={null}
+        onInstallUpdate={vi.fn()}
+        onOpenSettings={vi.fn()}
+        onOpenCommands={vi.fn()}
+        onSplitMenuChange={onSplitMenuChange}
+      />
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Configure split' }))
+    expect(onSplitMenuChange).toHaveBeenLastCalledWith(true)
+    fireEvent.keyDown(screen.getByRole('menu', { name: 'Split panel' }), { key: 'Escape' })
+    expect(onSplitMenuChange).toHaveBeenLastCalledWith(false)
+  })
+})
+
 describe('Toolbar source control toggle', () => {
   function mountToggle(git: GitRailState | null, open = false, withToggle = true) {
     const onToggle = vi.fn()
