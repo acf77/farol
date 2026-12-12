@@ -6,6 +6,7 @@ import {
   aiSelectionLabel,
   normalizeAi,
   normalizeModel,
+  chatPickerProviders,
   pickerProviders,
   providerModels,
   type AiModel,
@@ -649,6 +650,7 @@ function FlatModelList({
  * `Default` leaves model selection to that provider; Cursor's default is Auto.
  * `locked` skips the provider page — Settings default-model rows stay on one CLI.
  * `flat` lists every provider's models in one filterable list instead (chat composer).
+ * `chat` offers only the providers the chat agent runs on.
  */
 export function CliModelMenu({
   provider,
@@ -657,6 +659,7 @@ export function CliModelMenu({
   settings,
   locked,
   flat,
+  chat,
   footer,
   onPick,
   onClose
@@ -667,6 +670,7 @@ export function CliModelMenu({
   settings?: AppSettings
   locked?: boolean
   flat?: boolean
+  chat?: boolean
   footer?: React.ReactNode
   onPick: (provider: AiProvider, model: string | undefined) => void
   onClose: () => void
@@ -675,7 +679,7 @@ export function CliModelMenu({
   const [page, setPage] = useState<AiProvider | 'cli'>(locked ? current : 'cli')
   const [query, setQuery] = useState('')
   const selectedModel = normalizeModel(model)
-  const providers = pickerProviders(settings?.openrouter)
+  const providers = (chat ? chatPickerProviders : pickerProviders)(settings?.openrouter)
 
   const listed =
     page === 'cli' || flat ? [] : providerModels(page, page === current ? selectedModel : undefined, settings)
@@ -755,6 +759,7 @@ export function CliModelDropdown({
   model,
   settings,
   locked,
+  chat,
   onChange,
   label,
   size = 'default'
@@ -763,6 +768,8 @@ export function CliModelDropdown({
   model?: string
   settings?: AppSettings
   locked?: boolean
+  /** Offer only the providers the chat agent runs on. */
+  chat?: boolean
   onChange: (provider: AiProvider, model: string | undefined) => void
   label?: string
   size?: 'default' | 'settings'
@@ -784,6 +791,7 @@ export function CliModelDropdown({
           model={model}
           settings={settings}
           locked={locked}
+          chat={chat}
           pos={anchor.pos}
           onPick={(p, m) => {
             onChange(p, m)

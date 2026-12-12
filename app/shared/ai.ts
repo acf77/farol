@@ -10,6 +10,7 @@ import {
   DELEGATE_TOOLS,
   GIT_MCP_TOOLS,
   MANAGED_MCP_SERVER_KEY,
+  MANAGED_TOOL_TIMEOUT_SEC,
   PIPELINE_MCP_TOOLS,
   type McpServerEntry
 } from './mcp-config'
@@ -233,6 +234,11 @@ export function pickerProviders(openrouter?: {
 }): readonly AiProvider[] {
   if (openrouter?.hasKey && (openrouter.pinned.length || openrouter.catalog?.length)) return AI_PROVIDERS
   return AI_PROVIDERS.filter((p) => p !== 'openrouter')
+}
+
+/** What the chat agent may be picked as: the picker's providers that have a chat-agent launch (CHAT_AGENT_PROVIDERS). */
+export function chatPickerProviders(openrouter?: Parameters<typeof pickerProviders>[0]): readonly AiProvider[] {
+  return pickerProviders(openrouter).filter((provider) => CHAT_AGENT_PROVIDERS.includes(provider))
 }
 
 /**
@@ -513,12 +519,77 @@ function managedClaudeCommand(
 }
 
 /**
- * Only a provider whose writes are held out of Git metadata may be the chat agent: Claude by its own sandbox,
- * Antigravity by Farol's (Build needs it, so macOS only; see launchRefusal in electron/agent-controller.ts).
+ * The harnesses the chat agent runs on (FarolCapabilities.dfy's HasChatLaunch). Each holds its writes out of
+ * Git metadata and .farol: Claude and Codex by their own sandbox, Antigravity by Farol's (Build needs it, so
+ * macOS only; see launchRefusal in electron/agent-controller.ts).
  */
+export const CHAT_AGENT_PROVIDERS: readonly AiProvider[] = ['claude', 'codex', 'antigravity']
+
 export function managedGitRefusal(provider: AiProvider): string | undefined {
-  if (provider === 'claude' || provider === 'antigravity') return undefined
-  return `${AI_LABELS[provider]} cannot enforce the Git action limit. Select Claude or Antigravity.`
+  if (CHAT_AGENT_PROVIDERS.includes(provider)) return undefined
+  return `${AI_LABELS[provider]} has no chat-agent launch yet. Select Claude, Codex or Antigravity.`
+}
+
+/**
+ * The chat agent's Build on Codex: a permission profile on Codex's `:workspace`, which writes only in the
+ * checkout and keeps its `.git` read-only, with `.farol` read-only too, the temp folders (where subagents keep
+ * their private copies) read-only, and the network on. Codex ignores a profile when any loaded config sets
+ * `sandbox_mode`, so Farol checks that first (electron/codex-config.ts).
+ */
+const CODEX_CHAT_PROFILE = MANAGED_MCP_SERVER_KEY
+const CODEX_CHAT_BUILD = [
+  `default_permissions="${CODEX_CHAT_PROFILE}"`,
+  `permissions.${CODEX_CHAT_PROFILE}.extends=":workspace"`,
+  `permissions.${CODEX_CHAT_PROFILE}.filesystem={":workspace_roots"={"."="write",".farol"="read"},":tmpdir"="read",":slash_tmp"="read"}`,
+  `permissions.${CODEX_CHAT_PROFILE}.network.enabled=true`
+]
+
+/** `-c` overrides that add Farol's server to one Codex run. Codex parses each value as TOML; JSON strings are TOML. */
+function codexMcpOverrides(entry: McpServerEntry): string[] {
+  const key = `mcp_servers.${MANAGED_MCP_SERVER_KEY}`
+  const env = Object.entries(entry.env ?? {}).map(([name, value]) => `${JSON.stringify(name)}=${JSON.stringify(value)}`)
+  return [
+    `${key}.command=${JSON.stringify(entry.command)}`,
+    `${key}.args=${JSON.stringify(entry.args)}`,
+    ...(env.length ? [`${key}.env={${env.join(',')}}`] : []),
+    `${key}.tool_timeout_sec=${MANAGED_TOOL_TIMEOUT_SEC}`
+  ]
+}
+
+/**
+ * Codex as the chat agent: `codex exec --json`, resumed by thread id each turn. Plan is the `read-only` sandbox
+ * with no shell tool; Build is CODEX_CHAT_BUILD. `approval_policy=never`: exec has no way to ask, so Ask first
+ * does not apply (canAskApproval) and nothing outside the sandbox runs. A turn's tool focus does not narrow it.
+ */
+function managedCodexCommand(prompt: string, model: string | undefined, opts: ManagedAiOptions): AiCommand {
+  const plan = opts.mode === 'plan'
+  const resume = opts.resume?.trim()
+  const settings = [
+    'approval_policy=never',
+    CODEX_WEB_SEARCH,
+    ...(plan ? CODEX_PLAN_LIMITS : CODEX_CHAT_BUILD),
+    // `exec resume` takes no `--sandbox`; the config key sets the same mode.
+    ...(plan && resume ? ['sandbox_mode="read-only"'] : []),
+    ...(opts.mcp ? codexMcpOverrides(opts.mcp) : [])
+  ]
+  return {
+    bins: ['codex'],
+    args: withModel(
+      [
+        'exec',
+        ...(resume ? ['resume'] : []),
+        '--json',
+        ...settings.flatMap((setting) => ['-c', setting]),
+        ...effortArgv('codex', opts.effort),
+        ...(plan && !resume ? ['--sandbox', 'read-only'] : []),
+        ...(resume ? [resume] : []),
+        prompt
+      ],
+      model
+    ),
+    hint: 'Install the Codex CLI (npm i -g @openai/codex) to use Codex in Chat.',
+    stream: 'ndjson'
+  }
 }
 
 /** A chat-agent turn over ACP: the prompt goes in `session/prompt`, Farol's MCP server in `session/new`. */
@@ -623,6 +694,7 @@ export function managedAiCommand(provider: AiProvider, prompt: string, model?: s
   const refusal = managedGitRefusal(provider)
   if (refusal) throw new Error(refusal)
   if (provider === 'antigravity') return managedAntigravityCommand(prompt, model, opts ?? {})
+  if (provider === 'codex') return managedCodexCommand(prompt, model, opts ?? {})
   const { resume: resumeId, mode, tools: requested, mcp, askApproval, effort } = opts ?? {}
   const plan = mode === 'plan'
   const ceiling = managedClaudeTools(modeCeiling(plan))

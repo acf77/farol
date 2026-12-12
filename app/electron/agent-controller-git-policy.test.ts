@@ -1,11 +1,14 @@
 import { EventEmitter } from 'events'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
 import { PassThrough } from 'stream'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentTaskEvent, AgentTaskRequest } from '../shared/types'
 
-const { spawn, resolveBinFrom } = vi.hoisted(() => ({ spawn: vi.fn(), resolveBinFrom: vi.fn() }))
+const { spawn, resolveBinFrom, agentEnv } = vi.hoisted(() => ({ spawn: vi.fn(), resolveBinFrom: vi.fn(), agentEnv: {} as Record<string, string> }))
 vi.mock('child_process', async (original) => ({ ...await original<typeof import('child_process')>(), spawn }))
-vi.mock('./bin', () => ({ aiEnv: () => ({}), resolveBin: (name: string) => name, resolveBinFrom }))
+vi.mock('./bin', () => ({ aiEnv: () => ({ ...agentEnv }), resolveBin: (name: string) => name, resolveBinFrom }))
 vi.mock('./jev', () => ({ selectPipelines: async () => null, selectTools: async () => null }))
 vi.mock('./backoff', () => ({ backoffWait: async () => {} }))
 
@@ -18,25 +21,58 @@ const request = (provider: AgentTaskRequest['provider'], mode: 'build' | 'plan')
 })
 
 beforeEach(() => {
+  delete agentEnv.CODEX_HOME
   spawn.mockReset()
   resolveBinFrom.mockReset().mockReturnValue('/fake/claude')
 })
 
 describe('managed Git execution boundary', () => {
   it('stops unsupported providers before binary lookup, ACP, or process launch', async () => {
-    for (const provider of ['codex', 'cursor', 'opencode', 'omp', 'openrouter'] as const) {
+    for (const provider of ['cursor', 'opencode', 'omp', 'openrouter'] as const) {
       for (const mode of ['build', 'plan'] as const) {
         const events: AgentTaskEvent[] = []
         const runner = { run: vi.fn() }
         const controller = new AgentController(runner, (event) => events.push(event))
         controller.start({ ...request(provider, mode), autoApprove: false })
         await vi.waitFor(() => expect(events.some((event) => event.kind === 'status' && event.status === 'needs-attention')).toBe(true))
-        expect(events.some((event) => event.kind === 'output' && event.chunk.includes('cannot enforce the Git action limit'))).toBe(true)
+        expect(events.some((event) => event.kind === 'output' && event.chunk.includes('has no chat-agent launch'))).toBe(true)
         expect(runner.run).not.toHaveBeenCalled()
       }
     }
     expect(resolveBinFrom).not.toHaveBeenCalled()
     expect(spawn).not.toHaveBeenCalled()
+  })
+
+  it('refuses a Codex chat Build when its Codex config sets sandbox_mode, before lookup or launch; Plan still runs', async () => {
+    const home = await mkdtemp(path.join(os.tmpdir(), 'codex-home-'))
+    try {
+      await writeFile(path.join(home, 'config.toml'), 'sandbox_mode = "danger-full-access"\n')
+      // The CODEX_HOME of the environment Codex would start with, not Farol's own.
+      agentEnv.CODEX_HOME = home
+      const events: AgentTaskEvent[] = []
+      new AgentController({ run: vi.fn() }, (event) => events.push(event)).start({ ...request('codex', 'build'), autoApprove: false })
+      await vi.waitFor(() => expect(events.some((event) => event.kind === 'status' && event.status === 'needs-attention')).toBe(true))
+      expect(events.some((event) => event.kind === 'output' && event.chunk.includes('sets sandbox_mode'))).toBe(true)
+      expect(resolveBinFrom).not.toHaveBeenCalled()
+      expect(spawn).not.toHaveBeenCalled()
+
+      spawn.mockImplementation(() => {
+        const proc = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough() })
+        queueMicrotask(() => {
+          proc.stdout.write(JSON.stringify({ type: 'result', result: 'FAROL_PIPELINES: []' }) + '\n')
+          proc.emit('close', 0)
+        })
+        return proc
+      })
+      const planned: AgentTaskEvent[] = []
+      new AgentController({ run: vi.fn() }, (event) => planned.push(event)).start(request('codex', 'plan'))
+      await vi.waitFor(() => expect(planned.some((event) => event.kind === 'status' && event.status === 'completed')).toBe(true))
+      const args = spawn.mock.calls[0][1] as string[]
+      expect(args.slice(0, 2)).toEqual(['exec', '--json'])
+      expect(args[args.indexOf('--sandbox') + 1]).toBe('read-only')
+    } finally {
+      await rm(home, { recursive: true, force: true })
+    }
   })
 
   it('starts a supported provider with restricted tools after selector fallback', async () => {

@@ -5,6 +5,7 @@ import {
   aiFixCommand,
   aiSelectionLabel,
   canAskApproval,
+  CHAT_AGENT_PROVIDERS,
   cliFor,
   effortSupported,
   interactiveAiCommand,
@@ -155,6 +156,36 @@ describe('aiCommand', () => {
 })
 
 describe('managedAiCommand', () => {
+  it('runs Codex as the chat agent in its own sandbox, resumed by thread, with Farol’s server', () => {
+    const mcp = { command: '/app', args: ['mcp.js'], env: { FAROL_TASK: 't1' } }
+    const build = managedAiCommand('codex', 'go', 'gpt-5.6', { mode: 'build', mcp, effort: 'high' })
+    expect(build.stream).toBe('ndjson')
+    expect(build.args.slice(0, 2)).toEqual(['exec', '--json'])
+    expect(build.args.slice(-3)).toEqual(['--model', 'gpt-5.6', 'go'])
+    const settings = build.args.filter((_, i) => build.args[i - 1] === '-c')
+    expect(settings).toContain('approval_policy=never')
+    expect(settings).toContain('default_permissions="farol-chat"')
+    expect(settings).toContain('permissions.farol-chat.extends=":workspace"')
+    expect(settings).toContain('permissions.farol-chat.filesystem={":workspace_roots"={"."="write",".farol"="read"},":tmpdir"="read",":slash_tmp"="read"}')
+    expect(settings).toContain('permissions.farol-chat.network.enabled=true')
+    expect(settings).toContain('mcp_servers.farol-chat.env={"FAROL_TASK"="t1"}')
+    expect(settings).toContain('model_reasoning_effort="high"')
+    // A profile is ignored when a sandbox mode is set, so Build sets none.
+    expect(build.args).not.toContain('--sandbox')
+    expect(settings.some((setting) => setting.startsWith('sandbox_mode'))).toBe(false)
+
+    const plan = managedAiCommand('codex', 'look', undefined, { mode: 'plan' })
+    expect(plan.args[plan.args.indexOf('--sandbox') + 1]).toBe('read-only')
+    expect(plan.args).toContain('features.shell_tool=false')
+    expect(plan.args.join(' ')).not.toContain('default_permissions')
+
+    const resumed = managedAiCommand('codex', 'more', undefined, { mode: 'plan', resume: 'thread-1' })
+    expect(resumed.args.slice(0, 3)).toEqual(['exec', 'resume', '--json'])
+    expect(resumed.args.slice(-2)).toEqual(['thread-1', 'more'])
+    expect(resumed.args).toContain('sandbox_mode="read-only"')
+    expect(resumed.args).not.toContain('--sandbox')
+  })
+
   it('refreshes the Claude system supplement without changing the positional prompt', () => {
     for (const resume of [undefined, 'chat-id']) {
       const args = managedAiCommand('claude', 'reply:ok', undefined, { resume, appendSystemPrompt: 'rules' }).args
@@ -165,15 +196,14 @@ describe('managedAiCommand', () => {
   })
 
   it('refuses providers without a native execution barrier in every launch mode', () => {
-    for (const provider of AI_PROVIDERS.filter((provider) => provider !== 'claude' && provider !== 'antigravity')) {
+    for (const provider of AI_PROVIDERS.filter((provider) => !CHAT_AGENT_PROVIDERS.includes(provider))) {
       for (const mode of ['build', 'plan'] as const) {
         expect(() => managedAiCommand(provider, 'run git', undefined, {
           mode, resume: 'old-session', askApproval: true, tools: ['Bash']
-        })).toThrow('cannot enforce the Git action limit')
+        })).toThrow('has no chat-agent launch')
       }
     }
-    expect(managedGitRefusal('claude')).toBeUndefined()
-    expect(managedGitRefusal('antigravity')).toBeUndefined()
+    for (const provider of CHAT_AGENT_PROVIDERS) expect(managedGitRefusal(provider)).toBeUndefined()
   })
 
   it('runs Antigravity as the chat agent over ACP: prompt, mode, resume, model and Farol’s server in the session', () => {
@@ -393,10 +423,10 @@ describe('subagentCommand', () => {
   const plan = (provider: Parameters<typeof subagentCommand>[0]) => subagentCommand(provider, 'do it', undefined, { mode: 'plan' })
   const after = (args: string[], flag: string) => args[args.indexOf(flag) + 1]
 
-  it('builds a command for every provider, and keeps the chat’s own agent on Claude and Antigravity', () => {
+  it('builds a command for every provider, and keeps the chat’s own agent on CHAT_AGENT_PROVIDERS', () => {
     for (const provider of AI_PROVIDERS) {
       expect(subagentCommand(provider, 'x', undefined).bins.length).toBeGreaterThan(0)
-      if (provider !== 'claude' && provider !== 'antigravity') expect(() => managedAiCommand(provider, 'x')).toThrow('cannot enforce')
+      if (!CHAT_AGENT_PROVIDERS.includes(provider)) expect(() => managedAiCommand(provider, 'x')).toThrow('has no chat-agent launch')
     }
   })
 
@@ -538,7 +568,7 @@ describe('omp', () => {
   it('takes the prompt directly, interactively and headless', () => {
     expect(interactiveAiCommand('omp')).toBe('omp')
     expect(aiFixCommand('omp', 'REPORT.md')).toContain('omp "')
-    expect(() => managedAiCommand('omp', 'fix this')).toThrow('cannot enforce the Git action limit')
+    expect(() => managedAiCommand('omp', 'fix this')).toThrow('has no chat-agent launch')
   })
 })
 

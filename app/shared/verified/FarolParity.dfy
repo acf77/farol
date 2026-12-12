@@ -22,9 +22,10 @@
 //   UserMcp       the developer's own MCP servers. Claude runs with --strict-mcp-config, so none: no harness
 //                 is required to have them, and a harness that loads them has more than Claude.
 //
-// Required(m, r) is that list for a mode and role. HasLaunch: the chat agent runs on Claude and on
-// Antigravity (over ACP; managedAiCommand refuses every other harness), so for the chat agent there is no
-// parity on any other harness: it has no launch at all, and Access is empty.
+// Required(m, r) is that list for a mode and role. HasLaunch: the chat agent runs on Claude, on Codex
+// (codex exec) and on Antigravity (over ACP); managedAiCommand refuses every other harness
+// (CHAT_AGENT_PROVIDERS), so for the chat agent there is no parity on any other harness: it has no launch
+// at all, and Access is empty.
 //
 // What is proved (see the THEOREMS section at the end):
 //   1. ClaudeIsTheBaseline: Claude offers every required ability and loads nothing extra, so its access is
@@ -35,21 +36,22 @@
 //   5. ParityExactly: a launch has exactly Claude's required access iff its CLI offers all of it, nothing is
 //      open, and nothing is pinned.
 //   6. PlanHasNoShellOrEdit: in Plan no harness gets edits, a shell or shell network (FarolCapabilities.dfy).
-//   7. ChatAgentHarnesses: the chat agent has no access on any harness but Claude and Antigravity, and on
-//      Antigravity it has every required ability, Farol's delegate tools included, plus the developer's
-//      MCP servers agy loads.
+//   7. ChatAgentHarnesses: the chat agent has no access on any harness but Claude, Codex and Antigravity;
+//      on Antigravity it has every required ability, Farol's delegate tools included, plus the developer's
+//      MCP servers agy loads; on Codex the same, less web fetch.
 //   8. WhoHasParity: exactly which harness, mode and role combinations have parity today.
 //
 // Tied to the code by parity-properties.test.ts: it holds Offers, Pinned and Open as tables, reads the
 // abilities each real launch turns on (flags, tool lists, permission rules, settings, environment, the ACP
-// session's MCP servers) for a subagent on every harness and for the chat agent on Claude and Antigravity,
+// session's MCP servers) for a subagent on every harness and for the chat agent on Claude, Codex and Antigravity,
 // in both modes, and checks they equal Access.
 //
 // What each CLI offers (Offers), and what it pins on (Pinned), is assumed, not proved. From each CLI's own
 // documentation:
 //   * Codex: no web fetch tool (in Build its shell, which has network, can fetch); web search is
-//     web_search=live. It loads the developer's MCP servers from ~/.codex/config.toml, and Farol passes no
-//     setting that removes them.
+//     web_search=live. It takes MCP servers (Farol's, for the chat agent, by -c mcp_servers), which gives
+//     the chat agent Delegate. It loads the developer's MCP servers from ~/.codex/config.toml, and Farol
+//     passes no setting that removes them.
 //   * Cursor: built-in web fetch and search, approved by --force in both modes, Plan included. Its
 //     developer MCP servers load only with --approve-mcps, which Farol does not pass.
 //   * OpenCode: webfetch built in; websearch needs OPENCODE_ENABLE_EXA (or an OpenCode Zen model). In
@@ -89,19 +91,19 @@ module FarolParity {
       + (if r == ChatAgent then {Delegate} else {})
   }
 
-  // The chat agent runs on Claude and Antigravity; a subagent runs on every harness.
+  // The chat agent runs on Claude, Codex and Antigravity; a subagent runs on every harness.
   predicate HasLaunch(h: Harness, r: Role) {
-    r == Subagent || h == HClaude || h == HAntigravity
+    r == Subagent || h == HClaude || h == HCodex || h == HAntigravity
   }
 
   // ------------------------------------------------------------ the harnesses
 
   // What each CLI can give a run at all (assumed: see the header). Delegate only matters for the chat
-  // agent, which runs on Claude and Antigravity.
+  // agent, which runs on Claude, Codex and Antigravity.
   function Offers(h: Harness): set<Cap> {
     match h
     case HClaude => {Read, Edit, Shell, ShellNetwork, WebFetch, WebSearch, Delegate}
-    case HCodex => {Read, Edit, Shell, ShellNetwork, WebSearch}
+    case HCodex => {Read, Edit, Shell, ShellNetwork, WebSearch, Delegate}
     case HCursor => {Read, Edit, Shell, ShellNetwork, WebFetch, WebSearch}
     case HOpenCode => {Read, Edit, Shell, ShellNetwork, WebFetch, WebSearch}
     case HOmp => {Read, Edit, Shell, ShellNetwork, WebFetch, WebSearch}
@@ -211,11 +213,12 @@ module FarolParity {
   {
   }
 
-  // 7. The chat agent has no access outside Claude and Antigravity; on Antigravity it has every required
-  //    ability, plus only the developer's MCP servers.
+  // 7. The chat agent has no access outside Claude, Codex and Antigravity; on Antigravity it has every
+  //    required ability, plus only the developer's MCP servers; on Codex the same, less web fetch.
   lemma ChatAgentHarnesses(h: Harness, m: Mode)
-    ensures h != HClaude && h != HAntigravity ==> Access(h, m, ChatAgent) == {}
+    ensures h != HClaude && h != HCodex && h != HAntigravity ==> Access(h, m, ChatAgent) == {}
     ensures Access(HAntigravity, m, ChatAgent) == Required(m, ChatAgent) + {UserMcp}
+    ensures Access(HCodex, m, ChatAgent) == Required(m, ChatAgent) - {WebFetch} + {UserMcp}
   {
   }
 

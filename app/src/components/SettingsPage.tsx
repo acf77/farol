@@ -9,6 +9,7 @@ import {
   normalizeOpenRouterAgent,
   OPENROUTER_AGENT_LABELS,
   OPENROUTER_AGENTS,
+  chatPickerProviders,
   pickerProviders,
   type AiProvider
 } from '@shared/ai'
@@ -450,7 +451,9 @@ function ModeChain({
     next.splice(to, 0, rung)
     save(next)
   }
-  const fallback = pickerProviders(settings.openrouter)[0]
+  // Plan and Build chains hold the chat agent's fallbacks, so only harnesses it runs on.
+  const chat = mode !== 'pipelines'
+  const fallback = (chat ? chatPickerProviders : pickerProviders)(settings.openrouter)[0]
   const title = { plan: 'Plan mode', build: 'Build mode', pipelines: 'Pipelines' }[mode]
   const foot = {
     plan: 'Leave empty to keep whichever model the chat is already on.',
@@ -493,6 +496,7 @@ function ModeChain({
               <div style={{ flex: 1, minWidth: 0 }}>
                 <CliModelDropdown size="settings"
                   label={`${title} model ${i + 1}`}
+                  chat={chat}
                   provider={rung.agent}
                   model={rung.model}
                   settings={settings}

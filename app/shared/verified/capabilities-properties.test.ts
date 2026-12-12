@@ -4,11 +4,11 @@
  * "Managed Chat capabilities" in README.md).
  */
 import { describe, expect, it } from 'vitest'
-import { AI_PROVIDERS, managedAiCommand, managedToolRefusal, needsFarolSandbox, subagentCommand, type AiCommand } from '../ai'
+import { AI_PROVIDERS, chatPickerProviders, managedAiCommand, managedToolRefusal, needsFarolSandbox, subagentCommand, type AiCommand, type AiProvider } from '../ai'
 import { delegateRefusal } from '../delegate-policy'
 import { gitActionRefusal, type GitAction } from '../git-action'
 import { GIT_MCP_TOOLS } from '../mcp-config'
-import { MODES, SUBAGENTS, codexSettings, flag, listed, opencodeRule, subagentName, tools } from './launch-reading'
+import { MODES, SUBAGENTS, codexProfile, codexSandbox, codexSettings, flag, listed, opencodeRule, subagentName, tools } from './launch-reading'
 
 const harnesses = SUBAGENTS
 const modes = MODES
@@ -16,7 +16,10 @@ const name = subagentName
 
 function granted(cmd: AiCommand): { shell: boolean; network: boolean } {
   const { shell } = readNative(cmd)
-  const network = shell && flag(cmd, '--sandbox') !== 'read-only' && !cmd.args.includes('sandbox_workspace_write.network_access=false')
+  const profile = cmd.bins[0] === 'codex' ? codexProfile(cmd) : undefined
+  const network = shell && (profile
+    ? profile.network
+    : flag(cmd, '--sandbox') !== 'read-only' && !cmd.args.includes('sandbox_workspace_write.network_access=false'))
   return { shell, network }
 }
 
@@ -24,7 +27,7 @@ function granted(cmd: AiCommand): { shell: boolean; network: boolean } {
 const shellRule = (plan: boolean) => ({ shell: !plan, network: !plan })
 
 /** The harnesses the chat agent runs on (FarolCapabilities.dfy's HasChatLaunch). */
-const CHAT_AGENTS = ['claude', 'antigravity'] as const
+const CHAT_AGENTS = ['claude', 'codex', 'antigravity'] as const
 
 describe('R1 and R3: the shell is the same on every harness (Rules, SameRulesOnEveryHarness)', () => {
   for (const { mode, plan } of modes) {
@@ -106,11 +109,11 @@ interface Native {
 
 /**
  * FarolCapabilities.dfy's NativeFor, by the binary Farol spawns (OpenRouter rides OpenCode or Pi). The chat
- * agent has a launch on Claude and Antigravity. Kept here, not in production code, so the launches are read against it.
+ * agent has a launch on Claude, Codex and Antigravity. Kept here, not in production code, so the launches are read against it.
  */
 const NATIVE_FOR: Record<string, { plan: Native; build: Native; chatAgent: boolean }> = {
   claude: { chatAgent: true, plan: native(false, 'own'), build: native(true, 'own') },
-  codex: { chatAgent: false, plan: native(false, 'own'), build: native(true, 'own') },
+  codex: { chatAgent: true, plan: native(false, 'own'), build: native(true, 'own') },
   agent: { chatAgent: false, plan: native(false, 'unconfined'), build: native(true, 'unconfined') },
   opencode: { chatAgent: false, plan: native(false, 'unconfined'), build: native(true, 'unconfined') },
   omp: { chatAgent: false, plan: native(false, 'unconfined'), build: native(true, 'unconfined') },
@@ -154,14 +157,15 @@ const READ_NATIVE: Record<string, (cmd: AiCommand) => Native> = {
     }
   },
   codex: (cmd) => {
-    const sandbox = flag(cmd, '--sandbox')
     const settings = codexSettings(cmd)
+    const sandbox = codexSandbox(cmd)
+    const profile = codexProfile(cmd)
     const ownRoots = ['writable_roots=[]', 'exclude_slash_tmp=true', 'exclude_tmpdir_env_var=true']
       .every((setting) => settings.includes(`sandbox_workspace_write.${setting}`))
     return {
       write: sandbox !== 'read-only',
       shell: !settings.includes('features.shell_tool=false'),
-      confine: sandbox === 'read-only' || (sandbox === 'workspace-write' && ownRoots) ? 'own' : 'unconfined',
+      confine: sandbox === 'read-only' || (sandbox === 'workspace-write' && ownRoots) || profile?.confines ? 'own' : 'unconfined',
       approval: settings.includes('approval_policy=never') ? 'all' : 'asks'
     }
   },
@@ -277,19 +281,46 @@ describe('Native settings: each launch passes NativeFor’s setting (PlanNeverWr
       }
     })
 
+    it(`Codex chat agent in ${mode}, new and resumed, with Ask first off and on`, () => {
+      for (const resume of [undefined, 'thread-1']) {
+        for (const askApproval of [false, true]) {
+          const read = readNative(managedAiCommand('codex', 'task', undefined, { mode, mcp, askApproval, resume }))
+          // exec cannot ask, so Ask first changes nothing: every call runs inside Codex's own sandbox.
+          expect(read).toEqual(NATIVE_FOR.codex[mode])
+          expect(within(read, plan)).toBe(true)
+        }
+      }
+    })
+
     it(`Claude subagent in ${mode} with Ask first keeps the same limits`, () => {
       const cmd = subagentCommand('claude', 'task', undefined, { mode, mcp, askApproval: true })
       expect({ ...readNative(cmd), approval: 'all' }).toEqual(NATIVE_FOR.claude[mode])
     })
   }
 
-  it('the chat agent has no launch outside Claude and Antigravity, so NativeFor is None there and the run is refused', () => {
+  it('the chat agent has no launch outside HasChatLaunch, so NativeFor is None there and the run is refused', () => {
     for (const provider of AI_PROVIDERS) {
       const launches = (): AiCommand => managedAiCommand(provider, 'task', undefined, { mode: 'plan' })
       if ((CHAT_AGENTS as readonly string[]).includes(provider)) expect(NATIVE_FOR[cliBin(provider)]?.chatAgent).toBe(true)
       else {
         expect(NATIVE_FOR[cliBin(provider)]?.chatAgent).toBe(false)
         expect(launches).toThrow()
+      }
+    }
+  })
+
+  it('every harness the chat picker offers opens as the chat agent (OfferedOpensInChat)', () => {
+    // FarolCapabilities.dfy's ChatOffered. Adding a harness here, or to the picker, without a chat launch fails.
+    const offered = ['claude', 'codex', 'antigravity']
+    for (const openrouter of [undefined, { hasKey: true, pinned: ['openai/gpt-4o'] }]) {
+      expect([...chatPickerProviders(openrouter)].sort()).toEqual([...offered].sort())
+    }
+    for (const provider of offered as AiProvider[]) {
+      expect(NATIVE_FOR[cliBin(provider)]?.chatAgent).toBe(true)
+      for (const { mode } of modes) {
+        for (const resume of [undefined, 'session-1']) {
+          expect(() => managedAiCommand(provider, 'task', undefined, { mode, mcp, resume })).not.toThrow()
+        }
       }
     }
   })

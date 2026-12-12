@@ -1271,6 +1271,7 @@ export function ComposerBox({
       {modelOpen && agentMenuPos && (
         <CliModelMenu
           flat
+          chat
           provider={provider}
           model={model}
           settings={settings}

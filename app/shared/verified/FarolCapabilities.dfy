@@ -45,6 +45,17 @@
 //      answered; and a run that approves every call and can write or run commands is Build, inside a
 //      sandbox.
 //   11. NativeGivesTheRules: a native setting gives exactly its mode's write and shell rules.
+//   12. OfferedOpensInChat: every harness the chat picker offers (ChatOffered) has a chat-agent launch,
+//      and it starts: Plan always, Build when ChatBuildStarts. That is where its confinement exists, and
+//      for Codex only when Codex will honour its permission profile (no loaded config sets sandbox_mode:
+//      codexProfileRefusal refuses the run otherwise, a refusal Launch does not have, so the code starts
+//      less than Launch allows, never more). ChatOffered is the picker's own
+//      list, not HasChatLaunch, so offering a harness that cannot open in chat fails this proof. The goal
+//      is every harness; Cursor, OpenCode, OMP and Pi (and OpenRouter, which rides OpenCode or Pi) have no
+//      chat-agent launch yet, so the picker leaves them out. capabilities-properties.test.ts checks that
+//      chatPickerProviders (the composer and the Plan and Build fallback chains) is ChatOffered and that
+//      managedAiCommand builds a launch for each one in both modes, new and resumed (it does not throw).
+//      It does not check `profileHonoured`: see the assumption on Codex's chat-agent Build below.
 //
 // Native settings (NativeFor, theorems 8 to 11). Each harness's own setting for each mode and role,
 // reduced to what it enforces: can write, has a shell, who confines them, asks before tools. Plan is
@@ -57,8 +68,12 @@
 // is on. That is a declared full-access mode held to the run's folder by a sandbox (Codex's or Claude's
 // own, Farol's for the rest), not a restricted mode imitated by answering approvals; NativeFor models it
 // as ApprovesAll with writes and a shell. Cursor's Build turns its own sandbox off (--sandbox disabled)
-// because it runs inside Farol's. The chat agent has a launch on Claude and on Antigravity (HasChatLaunch;
-// managedAiCommand refuses every other harness, by managedGitRefusal), so NativeFor is None elsewhere.
+// because it runs inside Farol's. The chat agent has a launch on Claude, Codex and Antigravity
+// (HasChatLaunch, CHAT_AGENT_PROVIDERS; managedAiCommand refuses every other harness, by managedGitRefusal),
+// so NativeFor is None elsewhere. Codex's chat agent runs codex exec, resumed by thread id: Plan is the
+// read-only sandbox with features.shell_tool=false, as for a subagent; Build is a permission profile on
+// Codex's :workspace (writes only in the checkout, its .git read-only) with .farol and the temp folders
+// read-only and the network on, and approval_policy=never in both.
 // Antigravity's chat agent runs over ACP (agy acp, shared/acp.ts, electron/acp-run.ts): Plan switches the
 // session to agy's plan mode, and is refused when the session offers none; Farol answers each of its
 // permission requests by acpPermissionPolicy: no in Plan, yes in Build, or the developer's answer with Ask
@@ -74,7 +89,8 @@
 // capabilities-properties.test.ts holds NativeFor as a table, reads the native settings each real launch
 // builds (subagentCommand on every harness, managedAiCommand on Claude, both modes, Ask first on and
 // off) and checks that they equal the table; that a Build launch's own confinement is the table's
-// (Codex's workspace-write with no extra writable roots, Claude's sandbox with no unsandboxed retry),
+// (Codex's workspace-write with no extra writable roots, or for the chat agent its :workspace profile
+// with .farol read-only; Claude's sandbox with no unsandboxed retry),
 // and every other harness needs Farol's (needsFarolSandbox); and that OMP's and Pi's tool lists and
 // Claude's --tools hold nothing beyond reading, editing and the shell, plus web search (Claude, OMP) and
 // web fetch (Claude). Which abilities beyond writes and the shell each launch has is FarolParity.dfy's.
@@ -82,7 +98,7 @@
 // capabilities-properties.test.ts reads what each real launch allows (the CLI flags, tool lists and
 // permission rules subagentCommand and managedAiCommand build) and checks the shell half of Rules
 // against it, in both modes: for a subagent on every harness (OpenRouter on both CLIs), and for the
-// chat agent on Claude and Antigravity, the harnesses managedAiCommand launches (it refuses every other, by
+// chat agent on Claude, Codex and Antigravity, the harnesses managedAiCommand launches (it refuses every other, by
 // managedGitRefusal). Edits are read only through the native settings (theorems 8 to 11, below), which
 // NativeGivesTheRules ties to Rules' `edit`. The test checks that the code agrees with Rules
 // and Grant for the shell; the lemmas are about Rules and Grant themselves, so together they say the
@@ -112,8 +128,8 @@
 //     `implement` or the full fallback keep them; in Plan, the `inspect` focus adds web fetch and
 //     search, which Caps does not express (the model has no network). The focus never adds what
 //     Rules withholds (no shell or edits in Plan) and depends on the turn, not the harness, except that it
-//     does not narrow an Antigravity chat-agent turn, which has no tool list Farol passes: that turn gets
-//     its mode's whole Rules.
+//     does not narrow an Antigravity or Codex chat-agent turn, which has no tool list Farol passes: that
+//     turn gets its mode's whole Rules.
 //   * Every supported CLI has a read-only mode, which Plan runs use (subagentCommand), so Plan
 //     needs no confinement. delegateRefusal never refuses Plan for confinement (the test checks
 //     that); that this is safe rests on this assumption, which no test checks.
@@ -129,6 +145,21 @@
 //     only as far as Ask first goes: the limit is Farol's confinement, not the answers.
 //     OpenCode's deny rules hold under --auto (an `ask` rule would not), a --tools list is the whole
 //     set of tools OMP and Pi offer, and Claude's --tools is the whole set of built-ins it offers.
+//     Codex's chat-agent Build: its permission profile holds only when no loaded Codex config sets
+//     sandbox_mode (Codex then uses its older settings instead). Farol refuses the run when a config file
+//     it can find sets it (codexProfileRefusal, electron/codex-config.ts): the system config and managed
+//     config, $CODEX_HOME's (read from the environment Codex is started with), and .codex/config.toml in
+//     the chat's folder or above. A file that exists but cannot be read refuses too. The scan is textual,
+//     not a TOML parse: outside whole-line comments, and after every \u and \U escape is decoded, any
+//     occurrence of `sandbox_mode` refuses (bare, dotted, quoted or inline-table key, or the word inside a
+//     string, so it refuses more than it must). Assumed from Codex's docs, not checked: that these are
+//     every file Codex loads (a `-p` profile file is not passed), that a key in them is spelled with these
+//     characters once escapes are decoded, and that :workspace keeps .git read-only.
+//     The model takes the check's outcome as ChatBuildStarts' `profileHonoured`. That link is not in the
+//     property tests: electron/codex-config.test.ts checks codexProfileRefusal (every key form, an
+//     unreadable file, CODEX_HOME from the given environment), and agent-controller-git-policy.test.ts
+//     that runAgent calls it before a Codex chat Build, with Codex's own environment, and starts nothing
+//     when it refuses. That runAgent is the only way a chat-agent Codex Build starts is review only.
 //   * Farol's confinement (subagent-sandbox.ts) holds a Build run on Cursor, OpenCode, OMP, Pi and
 //     Antigravity, and every process it starts, to its folder; launchRefusal and delegateRefusal start
 //     no such run without it (BuildFailsClosed, checked against delegateRefusal by the test). For the
@@ -255,9 +286,15 @@ module FarolCapabilities {
   // them to its folder, and whether it asks before tools.
   datatype Native = Native(write: bool, shell: bool, confine: Confiner, approval: Approval)
 
-  // The harnesses the chat agent runs on: managedAiCommand refuses every other, by managedGitRefusal.
+  // The harnesses the chat agent runs on (CHAT_AGENT_PROVIDERS): managedAiCommand refuses every other, by
+  // managedGitRefusal.
   predicate HasChatLaunch(h: Harness) {
-    h == HClaude || h == HAntigravity
+    h == HClaude || h == HCodex || h == HAntigravity
+  }
+
+  // The harnesses the chat picker offers (chatPickerProviders), listed apart from HasChatLaunch.
+  predicate ChatOffered(h: Harness) {
+    h == HClaude || h == HCodex || h == HAntigravity
   }
 
   // The native settings each launch passes, by harness, mode and role. None: Farol has no launch for it.
@@ -267,8 +304,9 @@ module FarolCapabilities {
       // Plan: --permission-mode plan, --tools without Bash or edit tools. Build: --tools with Edit, Write,
       // NotebookEdit and Bash, permission mode dontAsk, Bash in Claude Code's sandbox, --restricted.
       case HClaude => Some(Native(m == Build, m == Build, OwnSandbox, ApprovesAll))
-      // Plan: --sandbox read-only and features.shell_tool=false. Build: --sandbox workspace-write with no
-      // writable_roots or temp folders. Both: approval_policy=never.
+      // Plan: --sandbox read-only (sandbox_mode on resume) and features.shell_tool=false. Build: a subagent
+      // --sandbox workspace-write with no writable_roots or temp folders; the chat agent the :workspace
+      // profile with .farol and the temp folders read-only. Both: approval_policy=never.
       case HCodex => Some(Native(m == Build, m == Build, OwnSandbox, ApprovesAll))
       // Plan: --mode=plan. Build: --sandbox disabled. Both: --force.
       case HCursor => Some(Native(m == Build, m == Build, Unconfined, ApprovesAll))
@@ -520,5 +558,22 @@ module FarolCapabilities {
       assert NativeFor(h, m, r).value == Native(m == Build, m == Build, OwnConfiner(h), OwnApproval(h, m));
       assert Rules(m, r).edit == (m == Build) && Rules(m, r).shell == (m == Build);
     }
+  }
+
+  // When the chat agent's Build starts (launchRefusal, and codexProfileRefusal for Codex): its confinement
+  // exists. Codex's is a permission profile, honoured only when no loaded Codex config sets sandbox_mode.
+  predicate ChatBuildStarts(h: Harness, canConfine: bool, profileHonoured: bool) {
+    if h == HCodex then profileHonoured else OwnConfiner(h) == OwnSandbox || canConfine
+  }
+
+  // 12. Every harness the chat picker offers opens as the chat agent: Plan always, Build when
+  //     ChatBuildStarts. What starts is always a Launch, so within Rules (BuildWithinCeiling).
+  lemma OfferedOpensInChat(h: Harness, m: Mode, canConfine: bool, profileHonoured: bool)
+    requires ChatOffered(h)
+    ensures HasChatLaunch(h)
+    ensures m == Plan ==> Launch(h, m, ChatAgent, canConfine).Some?
+    ensures m == Build && ChatBuildStarts(h, canConfine, profileHonoured) ==> Launch(h, m, ChatAgent, canConfine).Some?
+  {
+    LaunchShape(h, m, ChatAgent, canConfine);
   }
 }

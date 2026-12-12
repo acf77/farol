@@ -7,7 +7,7 @@
 import { describe, expect, it } from 'vitest'
 import { AI_PROVIDERS, managedAiCommand, subagentCommand, type AiCommand } from '../ai'
 import { DELEGATE_TOOLS, MANAGED_MCP_SERVER_KEY, servedTools, TOOLS_ENV, type McpServerEntry } from '../mcp-config'
-import { SUBAGENTS, codexSettings, flag, opencodeRule, subagentName, tools } from './launch-reading'
+import { SUBAGENTS, codexProfile, codexSandbox, codexSettings, flag, opencodeRule, subagentName, tools } from './launch-reading'
 
 type Mode = 'plan' | 'build'
 type Role = 'chat' | 'subagent'
@@ -30,11 +30,11 @@ function required(m: Mode, r: Role): Set<Cap> {
     ...(r === 'chat' ? (['Delegate'] as const) : [])
   ])
 }
-const hasLaunch = (h: Harness, r: Role): boolean => r === 'subagent' || h === 'claude' || h === 'agy'
+const hasLaunch = (h: Harness, r: Role): boolean => r === 'subagent' || h === 'claude' || h === 'codex' || h === 'agy'
 const ALL_BUT_WEB: Cap[] = ['Read', 'Edit', 'Shell', 'ShellNetwork']
 const OFFERS: Record<Harness, Cap[]> = {
   claude: [...ALL_BUT_WEB, 'WebFetch', 'WebSearch', 'Delegate'],
-  codex: [...ALL_BUT_WEB, 'WebSearch'],
+  codex: [...ALL_BUT_WEB, 'WebSearch', 'Delegate'],
   agent: [...ALL_BUT_WEB, 'WebFetch', 'WebSearch'],
   opencode: [...ALL_BUT_WEB, 'WebFetch', 'WebSearch'],
   omp: [...ALL_BUT_WEB, 'WebFetch', 'WebSearch'],
@@ -85,13 +85,14 @@ const READ: Record<Harness, (cmd: AiCommand) => Reading> = {
   },
   codex: (cmd) => {
     const settings = codexSettings(cmd)
-    const sandbox = flag(cmd, '--sandbox')
+    const sandbox = codexSandbox(cmd)
     const shell = !settings.includes('features.shell_tool=false')
+    const network = sandbox === 'workspace-write' ? settings.includes('sandbox_workspace_write.network_access=true') : !!codexProfile(cmd)?.network
     return {
       Read: true,
       Edit: sandbox !== 'read-only',
       Shell: shell,
-      ShellNetwork: shell && sandbox === 'workspace-write' && settings.includes('sandbox_workspace_write.network_access=true'),
+      ShellNetwork: shell && network,
       WebSearch: settings.includes('web_search=live'),
       Delegate: settings.some((s) => s.startsWith(`mcp_servers.${MANAGED_MCP_SERVER_KEY}`)),
       // ~/.codex/config.toml's servers load; no setting here removes them.
@@ -185,6 +186,13 @@ describe('Every launch has the access FarolParity.dfy gives it (Claude is the ba
       }
     })
 
+    it(`Codex chat agent in ${mode}, new and resumed`, () => {
+      for (const resume of [undefined, 'thread-1']) {
+        const cmd = managedAiCommand('codex', 'task', undefined, { mode, mcp: server('delegate,delegate_many'), resume })
+        expect(readAccess(cmd)).toEqual(sorted(access('codex', mode, 'chat')))
+      }
+    })
+
     it(`Claude chat agent in ${mode}, with Ask first off and on`, () => {
       for (const askApproval of [false, true]) {
         const tools = askApproval && mode === 'build' ? 'delegate,delegate_many,approve' : 'delegate,delegate_many'
@@ -199,8 +207,8 @@ describe('Every launch has the access FarolParity.dfy gives it (Claude is the ba
     })
   }
 
-  it('the chat agent has no launch outside Claude and Antigravity (ChatAgentHarnesses)', () => {
-    for (const provider of AI_PROVIDERS.filter((p) => p !== 'claude' && p !== 'antigravity')) {
+  it('the chat agent has no launch outside Claude, Codex and Antigravity (ChatAgentHarnesses)', () => {
+    for (const provider of AI_PROVIDERS.filter((p) => p !== 'claude' && p !== 'codex' && p !== 'antigravity')) {
       expect(() => managedAiCommand(provider, 'task', undefined, { mode: 'plan' })).toThrow()
     }
   })
@@ -231,8 +239,11 @@ describe('FarolParity.dfy theorems hold on the tables this test reads against', 
     for (const { h, r } of cases) {
       for (const c of ['Edit', 'Shell', 'ShellNetwork'] as const) expect(access(h, 'plan', r).has(c)).toBe(false)
     }
-    for (const h of HARNESSES.filter((x) => x !== 'claude' && x !== 'agy')) for (const m of MODES) expect(access(h, m, 'chat').size).toBe(0)
-    for (const m of MODES) expect(sorted(access('agy', m, 'chat'))).toEqual(sorted([...required(m, 'chat'), 'UserMcp']))
+    for (const h of HARNESSES.filter((x) => x !== 'claude' && x !== 'codex' && x !== 'agy')) for (const m of MODES) expect(access(h, m, 'chat').size).toBe(0)
+    for (const m of MODES) {
+      expect(sorted(access('agy', m, 'chat'))).toEqual(sorted([...required(m, 'chat'), 'UserMcp']))
+      expect(sorted(access('codex', m, 'chat'))).toEqual(sorted([...[...required(m, 'chat')].filter((c) => c !== 'WebFetch'), 'UserMcp']))
+    }
   })
 
   it('WhoHasParity: Claude in Plan, Cursor in both modes, OpenCode in Plan', () => {

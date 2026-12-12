@@ -101,6 +101,7 @@ import { formatGitResult, gitActionRefusal, gitActionsFrom, isGitReadAction, GIT
 import { alone, repoRoot, type GitScope } from './git'
 import { isInside, realPath } from './confine'
 import { execCli } from './exec-cli'
+import { codexProfileRefusal } from './codex-config'
 import {
   BLOCK_MARKER,
   FINISHED_PLAN,
@@ -3084,7 +3085,7 @@ export class AgentController {
       mcp,
       askApproval
     }
-    // Only a subagent may run on a provider other than Claude, and then under that CLI's own limits.
+    // A subagent runs under its CLI's own limits; the chat agent under its managed launch.
     const spec = child
       ? subagentCommand(provider, prompt, model, { ...options, via: openRouterAgent() })
       : managedAiCommand(provider, prompt, model, options)
@@ -3097,7 +3098,7 @@ export class AgentController {
   }
 
   /**
-   * Why a run must not start, or undefined. The chat's own agent runs on Claude only, and a subagent that
+   * Why a run must not start, or undefined. The chat's own agent runs on CHAT_AGENT_PROVIDERS only, and a subagent that
    * writes never starts without the confinement its CLI needs: this holds whoever asks, as a last check.
    */
   private launchRefusal(task: Task, provider: AiProvider, subagent: { sandbox?: string } | undefined): string | undefined {
@@ -3184,7 +3185,7 @@ export class AgentController {
     }
   }
 
-  private runAgent(
+  private async runAgent(
     task: Task,
     prompt: string,
     sink: AgentSink,
@@ -3195,20 +3196,26 @@ export class AgentController {
       child?: { provider: AiProvider; model?: string; delegateId: string; cwd: string; sandbox?: string }
     }
   ): Promise<number> {
-    if (task.cancelled) return Promise.resolve(1)
+    if (task.cancelled) return 1
     const subagent = opts?.child
     const provider = subagent?.provider ?? task.request.provider
     const model = subagent ? subagent.model : task.request.model
-    const refusal = this.launchRefusal(task, provider, subagent)
+    // Codex reads its config from the environment it starts with (agentCommand's), so the check reads the same.
+    const refusal =
+      this.launchRefusal(task, provider, subagent) ??
+      (!subagent && provider === 'codex' && task.request.mode !== 'plan'
+        ? await codexProfileRefusal(task.request.cwd, aiEnv(provider, openRouterAgent()))
+        : undefined)
     if (refusal) {
       sink.text(`${BLOCK_MARKER} ${refusal}\n`)
-      return Promise.resolve(1)
+      return 1
     }
+    if (task.cancelled) return 1
     const { spec, env } = this.agentCommand(task, prompt, opts, { provider, model })
     const bin = resolveBinFrom(spec.bins)
     if (!bin) {
       sink.text(`farol: ${spec.hint}\n`)
-      return Promise.resolve(127)
+      return 127
     }
     if (spec.acp) return this.runAcpAgent(task, { bin, args: spec.args, acp: spec.acp }, env, sink, opts?.session)
 
