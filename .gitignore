@@ -23,3 +23,6 @@ dist-alpha/
 
 # Dafny --log-format csv output
 TestResults/
+
+# Bun manages installs (app/bun.lock); npm must not bring its lockfile back
+package-lock.json

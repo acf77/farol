@@ -12,24 +12,24 @@ Claude Design project.
 ## Running it
 
 ```bash
-npm install     # also rebuilds node-pty against Electron's ABI
-npm run dev     # dev build with HMR for the renderer
-npm run build   # production build into out/
-npm start       # alias for electron-vite preview
-npm run dist         # Mac .dmg + .zip into dist/, publish local update feed
-npm run install:app  # same, then replace /Applications/Farol.app
-npm test             # unit tests for the terminal parser
-npm run typecheck
+bun install     # also rebuilds node-pty against Electron's ABI
+bun run dev     # dev build with HMR for the renderer
+bun run build   # production build into out/
+bun start       # alias for electron-vite preview
+bun run dist         # Mac .dmg + .zip into dist/, publish local update feed
+bun run install:app  # same, then replace /Applications/Farol.app
+bun run test         # unit tests for the terminal parser
+bun run typecheck
 ```
 
-After the first install, new builds do not need another DMG. `npm run dist` writes the
+After the first install, new builds do not need another DMG. `bun run dist` writes the
 update into `~/.farol/updates`; the running app notices and offers **Restart to
 update** (or Farol → Check for Updates…). Quit and relaunch once if you are
 still on the original 0.1.0 build — that version cannot self-update.
 
 **Upgrading from BuildFlow:** the rename changed the app id, bundle name, and
 update feed (`~/.buildflow/updates` → `~/.farol/updates`). An installed
-BuildFlow build cannot self-update to Farol — run `npm run install:app` (or
+BuildFlow build cannot self-update to Farol — run `bun run install:app` (or
 open the DMG and drag Farol into Applications). `install:app` also removes
 `/Applications/BuildFlow.app` if it is still present. Opening a project in Farol
 migrates `.buildflow/pipelines.json` into `.farol/` and replaces the old
@@ -38,7 +38,7 @@ copied once from the old Application Support folder (`BuildFlow` / `buildflow`)
 into Farol's userData when those files are not already present.
 
 To install the packaged app the first time, open the DMG in `dist/` and drag
-Farol into Applications, or run `npm run install:app`. The build is ad-hoc
+Farol into Applications, or run `bun run install:app`. The build is ad-hoc
 signed; on first launch, right-click the app and choose Open.
 
 ## How it works

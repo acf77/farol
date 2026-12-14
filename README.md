@@ -92,8 +92,8 @@ Shell steps run on your Mac. AI steps send their prompt and the code they need t
 ```bash
 git clone https://github.com/acf77/farol.git
 cd farol/app
-npm install
-npm run dev
+bun install
+bun run dev
 ```
 
 See [`app/README.md`](app/README.md) for packaging, tests, and how the app is put together.

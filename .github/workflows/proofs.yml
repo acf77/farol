@@ -47,21 +47,20 @@ jobs:
         with:
           bun-version: 1.4.5
 
+      # Bun installs; Node still runs vitest and Electron's install script.
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: app/package-lock.json
+          node-version: 24
 
       # No install scripts: the tests mock node-pty, so it needs no rebuild, and Cypress needs
       # no browser. Electron's binary is fetched because importing `electron` fails without it.
       - name: Install dependencies
         run: |
-          npm ci --ignore-scripts
+          bun install --frozen-lockfile --ignore-scripts
           node node_modules/electron/install.js
 
       - name: Check the Dafny models and their generated code
         run: bun run verify:all
 
       - name: Property tests against the TypeScript
-        run: npx vitest run shared/verified electron/runner.test.ts
+        run: bunx vitest run shared/verified electron/runner.test.ts

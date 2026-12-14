@@ -19,7 +19,7 @@ streams their output, and stops the sandbox when the run ends, fails, or is canc
 
 ```sh
 cd app
-npm run service:build          # -> service/dist/farol-service.cjs
+bun run service:build          # -> service/dist/farol-service.cjs
 export VERCEL_TOKEN=… VERCEL_TEAM_ID=team_… VERCEL_PROJECT_ID=prj_…
 node service/dist/farol-service.cjs
 ```
@@ -190,7 +190,7 @@ not kept for replay.
 uncommitted `hello.txt`, to prove the whole path works. From `app/`:
 
 ```sh
-npm run service:build
+bun run service:build
 export VERCEL_TOKEN=… VERCEL_TEAM_ID=team_… VERCEL_PROJECT_ID=prj_…
 node service/dist/farol-service.cjs keys create "me"   # copy the frl_… key
 node service/dist/farol-service.cjs &

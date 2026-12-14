@@ -45,15 +45,20 @@ jobs:
             echo "release=true" >> "$GITHUB_OUTPUT"
           fi
 
+      # Bun installs and runs scripts; Node still runs electron-vite and electron-builder.
+      - uses: oven-sh/setup-bun@v2
+        if: steps.version.outputs.release == 'true'
+        with:
+          bun-version: 1.4.5
+
       - uses: actions/setup-node@v4
         if: steps.version.outputs.release == 'true'
         with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: app/package-lock.json
+          node-version: 24
 
+      # Runs postinstall for the trusted packages: Electron's binary and node-pty's rebuild.
       - if: steps.version.outputs.release == 'true'
-        run: npm ci
+        run: bun install --frozen-lockfile
 
       - name: Tag the release commit
         if: steps.version.outputs.release == 'true'
@@ -63,7 +68,7 @@ jobs:
 
       - name: Build
         if: steps.version.outputs.release == 'true'
-        run: npm run release
+        run: bun run release
         env:
           MAIN_VITE_GITHUB_APP_SLUG: ${{ vars.GITHUB_APP_SLUG }}
           MAIN_VITE_GITHUB_CLIENT_ID: ${{ vars.GITHUB_CLIENT_ID }}

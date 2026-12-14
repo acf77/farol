@@ -10,7 +10,7 @@ const candidates = [
 ]
 const src = candidates.find((p) => fs.existsSync(p))
 if (!src) {
-  console.error('install-app: Farol.app not found in dist/ — run npm run dist first')
+  console.error('install-app: Farol.app not found in dist/ — run bun run dist first')
   process.exit(1)
 }
 
