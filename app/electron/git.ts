@@ -75,15 +75,15 @@ async function upstreamRemote(cwd: string): Promise<string | undefined> {
   return res.out.trim() || undefined
 }
 
-/** The remote and full ref the current branch tracks, read from its config; undefined when either is missing. */
-async function upstreamTarget(cwd: string): Promise<{ remote: string; ref: string } | undefined> {
+/** The current branch, and the remote and full ref it tracks, read from its config; undefined when either is missing. */
+async function upstreamTarget(cwd: string): Promise<{ branch: string; remote: string; ref: string } | undefined> {
   const head = await git(cwd, ['symbolic-ref', '-q', 'HEAD'])
   const branch = head.out.trim().replace(/^refs\/heads\//, '')
   if (head.code !== 0 || !branch) return undefined
   const [remote, ref] = await Promise.all(
     ['remote', 'merge'].map(async (key) => (await git(cwd, ['config', '--get', `branch.${branch}.${key}`])).out.trim())
   )
-  return remote && !remote.startsWith('-') && ref.startsWith('refs/heads/') ? { remote, ref } : undefined
+  return remote && !remote.startsWith('-') && ref.startsWith('refs/heads/') ? { branch, remote, ref } : undefined
 }
 
 /** Only an https://github.com remote spends the one-use token grant; a hook can redeem a grant git never asked for. */
@@ -386,11 +386,8 @@ async function buildWorktreeArgs(
   if (base?.trim()) {
     const from = await resolveBase(cwd, base)
     if (!from) return { message: `unknown branch ${base.trim()}` }
-    return {
-      args: from.remote
-        ? ['worktree', 'add', '--track', '-b', name, dest, from.ref]
-        : ['worktree', 'add', '-b', name, dest, from.ref]
-    }
+    // The base is where the branch starts, not where it is published: tracking origin/<base> would send its pushes there.
+    return { args: ['worktree', 'add', '--no-track', '-b', name, dest, from.ref] }
   }
   if (await refExists(cwd, `refs/remotes/origin/${name}`)) {
     return { args: ['worktree', 'add', '--track', '-b', name, dest, `origin/${name}`] }
@@ -915,6 +912,22 @@ async function failedCommit(
 // as an agent-triggered pipeline run rather than the usual short CLI timeout.
 const HOOK_RUN_TIMEOUT_MS = 15 * 60_000
 
+/**
+ * Always name the remote and ref: a bare `git push` follows push.default or remote.<name>.push and can publish
+ * other branches. An upstream under another name (a branch started from origin/staging) is never pushed to: the
+ * branch is published under its own name, on the default remote when the upstream is local, and tracks that.
+ */
+function pushPlan(
+  target: { branch: string; remote: string; ref: string } | undefined,
+  remote: string | undefined
+): { args: string[]; remote?: string } | { error: string } {
+  if (!target) return remote ? { args: ['push', '-u', remote, 'HEAD'], remote } : { args: ['push'] }
+  if (target.ref === `refs/heads/${target.branch}`) return { args: ['push', '--', target.remote, `HEAD:${target.ref}`] }
+  const to = target.remote === '.' ? remote : target.remote
+  if (!to) return { error: 'No remote to publish this branch to.' }
+  return { args: ['push', '-u', '--', to, `HEAD:refs/heads/${target.branch}`], remote: to }
+}
+
 export function push(
   cwd: string,
   scope?: GitScope
@@ -931,13 +944,13 @@ async function pushNow(
   const st = await status(cwd)
   const blocked = pushBlockReason(st)
   if (blocked) return { ok: false, message: blocked }
-  // Always name the remote and ref: a bare `git push` follows push.default or remote.<name>.push and can publish other branches.
   const target = st.upstream ? await upstreamTarget(cwd) : undefined
   if (st.upstream && !target) return { ok: false, message: 'Could not read the upstream branch to push to.' }
   // A remote name comes from repository config: one that looks like an option is never handed to git.
   if (st.remote?.startsWith('-')) return { ok: false, message: 'The remote name is not valid.' }
-  const args = target ? ['push', '--', target.remote, `HEAD:${target.ref}`] : st.remote ? ['push', '-u', st.remote, 'HEAD'] : ['push']
-  const res = await gitRemote(cwd, args, HOOK_RUN_TIMEOUT_MS, !st.upstream ? st.remote : undefined)
+  const plan = pushPlan(target, st.remote)
+  if ('error' in plan) return { ok: false, message: plan.error }
+  const res = await gitRemote(cwd, plan.args, HOOK_RUN_TIMEOUT_MS, plan.remote)
   const line = cliFirstLine(res)
   if (res.code === 0) return { ok: true, message: line || 'Pushed' }
   const hookRun = await hookRunFor(cwd, 'push', (res.err || res.out).trim())

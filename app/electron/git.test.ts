@@ -25,7 +25,7 @@ vi.mock('./exec-cli', async (importOriginal) => {
   return { execCli }
 })
 
-import { info, bringPrConflicts, checkout, commitAll, draftCommit, draftPullRequest, githubStatus, hooksInfo, mergeBaseConflicts, mergeForConflicts, parseCommitLog, parsePrDraftResponse, pull, push, removeWorktree, sanitizeCommitMessage, sanitizePrDescription, sanitizePrTitle, status, syncManagedHooks } from './git'
+import { addWorktree, info, bringPrConflicts, checkout, commitAll, draftCommit, draftPullRequest, githubStatus, hooksInfo, mergeBaseConflicts, mergeForConflicts, parseCommitLog, parsePrDraftResponse, pull, push, removeWorktree, sanitizeCommitMessage, sanitizePrDescription, sanitizePrTitle, status, syncManagedHooks } from './git'
 import type { Pipeline } from '../shared/types'
 import { captureTree } from './delegate-snapshot'
 import { lockCheckout, unlockCheckout } from './checkout-lock'
@@ -1055,6 +1055,48 @@ describe('status and push without upstream', () => {
     await expect(push(cwd)).resolves.toMatchObject({ ok: true })
     expect(git(origin, ['log', '-1', '--format=%s', 'main']).trim()).toBe('on main')
     expect(git(origin, ['rev-parse', 'other']).trim()).toBe(otherBefore)
+  })
+
+  it('starts a worktree from a remote-only base without tracking it, so its push publishes its own name', async () => {
+    const cwd = cloneRepo()
+    const origin = git(cwd, ['remote', 'get-url', 'origin']).trim()
+    git(origin, ['branch', 'staging', 'main'])
+    git(cwd, ['fetch', 'origin'])
+    const stagingBefore = git(origin, ['rev-parse', 'staging']).trim()
+
+    const res = await addWorktree(cwd, { branch: 'feat', base: 'staging' })
+    expect(res).toMatchObject({ ok: true, branch: 'feat' })
+    const worktree = res.path as string
+    dirs.push(worktree)
+    expect(git(cwd, ['branch', '--list', 'feat', '--format=%(upstream)']).trim()).toBe('')
+
+    git(worktree, ['config', 'user.email', 'test@example.com'])
+    git(worktree, ['config', 'user.name', 'Test'])
+    fs.writeFileSync(path.join(worktree, 'feat.txt'), 'new\n')
+    git(worktree, ['add', 'feat.txt'])
+    git(worktree, ['commit', '-m', 'feat'])
+    await expect(push(worktree)).resolves.toMatchObject({ ok: true })
+
+    expect(git(origin, ['log', '-1', '--format=%s', 'feat']).trim()).toBe('feat')
+    expect(git(origin, ['rev-parse', 'staging']).trim()).toBe(stagingBefore)
+  })
+
+  it('publishes a branch that tracks another name under its own name, and tracks that', async () => {
+    const cwd = cloneRepo()
+    const origin = git(cwd, ['remote', 'get-url', 'origin']).trim()
+    git(origin, ['branch', 'staging', 'main'])
+    git(cwd, ['fetch', 'origin'])
+    git(cwd, ['checkout', '--track', '-b', 'feat', 'origin/staging'])
+    fs.writeFileSync(path.join(cwd, 'feat.txt'), 'new\n')
+    git(cwd, ['add', 'feat.txt'])
+    git(cwd, ['commit', '-m', 'feat'])
+    const stagingBefore = git(origin, ['rev-parse', 'staging']).trim()
+
+    await expect(push(cwd)).resolves.toMatchObject({ ok: true })
+
+    expect(git(origin, ['rev-parse', 'staging']).trim()).toBe(stagingBefore)
+    expect(git(origin, ['log', '-1', '--format=%s', 'feat']).trim()).toBe('feat')
+    expect(git(cwd, ['config', '--get', 'branch.feat.merge']).trim()).toBe('refs/heads/feat')
   })
 
   it('holds a branch switch until the push is done, so the push publishes the branch it began on', async () => {
