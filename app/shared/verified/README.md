@@ -72,8 +72,8 @@ Each file's header lists its theorems, how they reach the code, and what is assu
 
 | Model | Theorems |
 |---|---|
-| `FarolControl.dfy` | `StreamMatchesWhole`: streaming keeps the control lines a whole read keeps. `FencedLineIgnored`: a line inside a fence changes no marker's values. `StripLeavesNoInstruction`: a stripped reply has no control line and keeps its prose. `FinishedPlanIsLastPlanLine`: a finished plan's last plan value is `finished`. The model works on classified lines; the classification (line splitting, fence and marker regexes) is checked by the property test only |
-| `FarolTodos.dfy` | `MergeKeepsAgentFields`, `MergeIgnoresAgentStamps`, `MergeStamps`: the agent decides text, status and priority, Farol decides source and change time, by fixed rules. `RepeatChangesNothing`: the same list again changes nothing. `ClosingTurnAtMostOnce` |
+| `FarolControl.dfy` | `StreamMatchesWhole`: streaming keeps the control lines a whole read keeps, over complete lines (it assumes the caller flushes the last line at the end). `FencedLineIgnored`: a non-fence line inside an open fence changes no marker's values. `StripLeavesNoInstruction`: a stripped reply has no unfenced control line and keeps its prose lines in order. `FinishedPlanIsLastPlanLine`: a finished plan's last plan value is `finished`. The model works on classified lines; the classification (line splitting, fence and marker regexes) is checked by the property test only |
+| `FarolTodos.dfy` | `MergeKeepsAgentFields`, `MergeIgnoresAgentStamps`, `MergeStamps`: the agent decides text, status and priority, Farol decides source and change time, by fixed rules. `RepeatChangesNothing`: the same list again changes nothing, when its texts are distinct. `ClosingTurnAtMostOnce` |
 | `FarolApproval.dfy` | `SettleAnswers`, `SettledOnce`, `AllowedOnlyGrows`, `ExpireLeavesNothingPending`, `NoApprovalOutsideTurn`, `AutoApprovesExactly` (Plan always auto-approves), `GitRefusedExactly` (Plan runs only Git reads), `GitQueueStops` |
 | `FarolDelegate.dfy` | `RefusedExactly`, `CopiesExactly` (Plan never copies), `AppliedOnlyWhenSafe`, `NothingAfterStop`, `HeldMeansNoFit` |
 | `FarolTurn.dfy` | `StepDecreases` and `RunTurn`: every retry lowers a lexicographic measure, so a message takes finitely many agent runs. `AgentStopNeverFallsBack`, `PlanIgnoresValidation`, `OnlyRepairsCostAttempts`, `ClosingTurnOnce`, `UsageLimitSkipsSameModel` (a spent quota moves to the next fallback, or ends the turn, without retrying the same model) |
@@ -82,7 +82,7 @@ Each file's header lists its theorems, how they reach the code, and what is assu
 | `FarolParity.dfy` | `ClaudeIsTheBaseline`, `NothingWithheld` (a launch turns on every required ability its CLI offers), `NothingBeyondClaude` (more only where the CLI loads the developer's MCP servers with no flag to stop it), `GapsExplained` (every gap is the CLI's own or listed in `Open`), `ParityExactly`, `PlanHasNoShellOrEdit`, `ChatAgentHarnesses` (the chat agent runs on Claude, Codex and Antigravity only; on Antigravity it has every required ability, on Codex all but web fetch), `WhoHasParity` (today: Claude in Plan, Cursor, OpenCode in Plan) |
 | `FarolSession.dfy` | `StopOnlyAfterTurnStarted`, `EveryEndingSettles`, `NoApprovalForTheDeveloper` (an answer by policy is accepted only for a kind the provider's mode answers itself), `ResumeKeepsSession`, `StepKeepsValid` and `ReachableValid` (every reachable state is valid) |
 
-`blockedReason` reads the agent's blocked line by the same line rules as every other marker: one quoted mid-sentence or inside a fenced example no longer stops a run. Over a subagent's output the rules apply to its last `SCAN_WINDOW` characters, so a fence opened before that window is not seen.
+`blockedReason` reads the agent's blocked line by the same line rules as every other marker: one quoted mid-sentence or inside a fenced example no longer stops a run. Over a subagent's output the rules apply to its last `SCAN_WINDOW` characters, so a fence opened before that window is not seen, and because the cut can start mid-line, the tail of a line that begins with a marker reads as an unfenced control line.
 
 ## Pull requests and babysitting: what is proved
 
@@ -178,8 +178,8 @@ The rules are a ceiling. The tool policy picks a focus for each chat-agent turn:
 ## Commands (in `app/`)
 
 ```
-npm test                                     # includes every test file here; no Dafny needed
-FAROL_ORACLE_RUNS=10 npx vitest run shared/verified   # ten times as many random cases
+bun run test                                 # includes every test file here; no Dafny needed
+FAROL_ORACLE_RUNS=10 bunx vitest run shared/verified  # ten times as many random cases
 bun run verify:pipeline                      # check the runner proofs (about 8 s)
 bun run verify:all                           # check every model, and that farol-pipeline.gen.js is current
 bun run build:verified                       # check FarolPipeline.dfy and regenerate farol-pipeline.gen.js

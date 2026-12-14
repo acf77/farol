@@ -24,15 +24,24 @@
 //
 // What is proved (see the THEOREMS section at the end):
 //   1. StreamMatchesWhole: reading the reply as it streams keeps exactly the control lines that
-//      reading the whole reply keeps. (control-properties.test.ts adds random chunk splits.)
-//   2. FencedLineIgnored: what any line inside a fence says changes no marker's values.
-//   3. StripLeavesNoInstruction: a stripped reply has no control line left, and keeps every
+//      reading the whole reply keeps, over complete lines. (control-properties.test.ts adds random
+//      chunk splits.)
+//   2. FencedLineIgnored: what any non-fence line inside an open fence says changes no marker's
+//      values. A fence line there closes the fence, so it does change what follows.
+//   3. StripLeavesNoInstruction: a stripped reply has no unfenced control line left, and keeps every
 //      prose line in order (fence lines are prose, by WF).
 //   4. FinishedPlanIsLastPlanLine: a finished plan's last plan-marker value is "finished".
 //
 // Assumed, not proved:
 //   * The TypeScript classification of a raw line matches WF (tested, not proved).
 //   * No marker is a prefix of another, so a control line has one marker.
+//   * The caller calls flushControlLines at the end of the stream, so a last line without a
+//     trailing newline is read too; Stream models appendControlLines only. Carrying a line (and
+//     a trailing \r) across chunk boundaries is TypeScript, tested only.
+//   * Strip works on lines and rejoins them with \n, so \r\n endings are not kept (TypeScript).
+//   * Subagent output is scanned only in its last SCAN_WINDOW characters, so a fence opened
+//     before that window is not seen, and the cut can start mid-line, so the tail of a line
+//     that begins with a marker reads as an unfenced control line (see README).
 
 module FarolControl {
 
