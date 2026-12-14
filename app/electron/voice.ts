@@ -18,9 +18,10 @@ export function parseVoiceLine(line: string): VoiceEvent | null {
     return null
   }
   if (!value || typeof value !== 'object') return null
-  const { type, text, code } = value as Record<string, unknown>
+  const { type, text, code, value: level } = value as Record<string, unknown>
   if (type === 'installing' || type === 'ready' || type === 'end') return { type }
   if ((type === 'partial' || type === 'final') && typeof text === 'string') return { type, text }
+  if (type === 'level' && typeof level === 'number' && level >= 0 && level <= 1) return { type, value: level }
   if (type === 'error') return { type, code: CODES.has(code as string) ? (code as VoiceErrorCode) : 'failed' }
   return null
 }
@@ -36,11 +37,13 @@ interface Running {
   id: number
   child: ChildProcess
   timers: NodeJS.Timeout[]
+  report: (event: VoiceEvent) => void
 }
 
 /**
- * At most one dictation helper at a time. Every session ends with exactly one `end` or `error`,
- * unless it is disposed, after which it emits nothing.
+ * At most one dictation helper at a time; a new start ends the running one with `end`, so moving to
+ * another chat can dictate at once. Every session ends with exactly one `end` or `error`, unless it
+ * is disposed, after which it emits nothing.
  */
 export class VoiceSession {
   private running: Running | null = null
@@ -48,19 +51,29 @@ export class VoiceSession {
 
   constructor(private readonly opts: VoiceOptions) {}
 
-  /** The new session's id, or null when one is running or this is not a Mac. */
+  /** The new session's id, or null when this is not a Mac. */
   start(): number | null {
-    if (this.running || (this.opts.platform ?? process.platform) !== 'darwin') return null
+    if ((this.opts.platform ?? process.platform) !== 'darwin') return null
+    const previous = this.running
+    if (previous) {
+      previous.report({ type: 'end' })
+      this.dispose()
+    }
     const child = (this.opts.spawn ?? spawn)(this.opts.helperPath, [], { stdio: ['pipe', 'pipe', 'ignore'] })
-    const run: Running = { id: this.nextId++, child, timers: [] }
+    let ended = false
+    const run: Running = {
+      id: this.nextId++,
+      child,
+      timers: [],
+      report: (event) => {
+        if (this.running !== run || ended) return
+        if (event.type === 'end' || event.type === 'error') ended = true
+        this.opts.emit({ session: run.id, event })
+      }
+    }
     this.running = run
     let buffer = ''
-    let ended = false
-    const report = (event: VoiceEvent): void => {
-      if (this.running !== run || ended) return
-      if (event.type === 'end' || event.type === 'error') ended = true
-      this.opts.emit({ session: run.id, event })
-    }
+    const { report } = run
     const settle = (fallback: VoiceErrorCode): void => {
       report({ type: 'error', code: fallback })
       this.detach(run)

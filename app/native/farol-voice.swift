@@ -8,6 +8,7 @@
 // Protocol: one JSON object per line on stdout:
 //   {"type":"installing"}  the on-device model is being downloaded
 //   {"type":"ready"}       listening
+//   {"type":"level","value":0.42}  microphone loudness, 0 (silence) to 1, about ten times a second
 //   {"type":"partial","text":"…"}  volatile text, replaces the previous partial
 //   {"type":"final","text":"…"}    settled text, clears the partial
 //   {"type":"end"}         stopped cleanly
@@ -22,7 +23,7 @@ let stdout = FileHandle.standardOutput
 let stopLock = NSLock()
 nonisolated(unsafe) var stopRequested = false  // guarded by stopLock
 
-func emit(_ fields: [String: String]) {
+func emit(_ fields: [String: Any]) {
   guard let data = try? JSONSerialization.data(withJSONObject: fields) else { return }
   stdout.write(data + Data([0x0A]))
 }
@@ -41,6 +42,16 @@ func waitForStop() async {
       done.resume()
     }
   }
+}
+
+/// Reports the buffer's loudness, mapping -55 dB…-10 dB RMS onto 0…1.
+func emitLevel(_ buffer: AVAudioPCMBuffer) {
+  guard let samples = buffer.floatChannelData?[0], buffer.frameLength > 0 else { return }
+  var sum: Float = 0
+  for i in 0..<Int(buffer.frameLength) { sum += samples[i] * samples[i] }
+  let db = 20 * log10(max(sqrt(sum / Float(buffer.frameLength)), 1e-7))
+  let level = min(max((Double(db) + 55) / 45, 0), 1)
+  emit(["type": "level", "value": (level * 100).rounded() / 100])
 }
 
 func microphoneAllowed() async -> Bool {
@@ -86,6 +97,7 @@ func transcribeWithAnalyzer() async throws {
   guard let converter = AVAudioConverter(from: micFormat, to: format) else { fail("failed") }
   let (audio, feed) = AsyncStream<AnalyzerInput>.makeStream()
   input.installTap(onBus: 0, bufferSize: 4096, format: micFormat) { buffer, _ in
+    emitLevel(buffer)
     if let converted = convert(buffer, with: converter) { feed.yield(AnalyzerInput(buffer: converted)) }
   }
 
@@ -121,7 +133,10 @@ func transcribeWithRecognizer() async throws {
   request.shouldReportPartialResults = true
   let engine = AVAudioEngine()
   let input = engine.inputNode
-  input.installTap(onBus: 0, bufferSize: 4096, format: input.outputFormat(forBus: 0)) { buffer, _ in request.append(buffer) }
+  input.installTap(onBus: 0, bufferSize: 4096, format: input.outputFormat(forBus: 0)) { buffer, _ in
+    emitLevel(buffer)
+    request.append(buffer)
+  }
 
   let (results, sink) = AsyncThrowingStream<SFSpeechRecognitionResult, Error>.makeStream()
   let task = recognizer.recognitionTask(with: request) { result, error in

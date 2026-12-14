@@ -6,10 +6,15 @@ export interface Dictation {
   status: DictationStatus
   /** Text still being recognized, shown dimmed and replaced as it settles. */
   partial: string
+  /** Microphone loudness from 0 to 1 while listening. */
+  level: number
   error: string | null
 }
 
-export const DICTATION_IDLE: Dictation = { status: 'idle', partial: '', error: null }
+export const DICTATION_IDLE: Dictation = { status: 'idle', partial: '', level: 0, error: null }
+
+/** Silence after the last recognized words before dictation stops and the message is sent. */
+export const AUTO_SEND_MS = 4_000
 
 const ERRORS: Record<VoiceErrorCode, string> = {
   denied: 'Dictation needs Microphone and Speech Recognition access for Farol in System Settings › Privacy & Security.',
@@ -25,6 +30,8 @@ export function dictationStep(state: Dictation, event: VoiceEvent): { state: Dic
       return { state: { ...state, status: 'installing' } }
     case 'ready':
       return { state: { ...state, status: state.status === 'stopping' ? 'stopping' : 'listening' } }
+    case 'level':
+      return { state: { ...state, level: event.value } }
     case 'partial':
       return { state: { ...state, partial: event.text } }
     case 'final':

@@ -22,7 +22,7 @@ import UsageBar from '../UsageBar'
 import TodoList from '../TodoList'
 import { PendingMessages } from './PendingMessages'
 import type { PendingMessage } from '../../types'
-import { useDictation } from '../../hooks/useDictation'
+import { useDictation, type DictationControl } from '../../hooks/useDictation'
 import { appendDictated, type Dictation } from '../../dictation'
 import {
   ClipIcon,
@@ -706,7 +706,7 @@ function ComposerToolbar({
   onFreshStart?: () => void
   onAttach: () => void
   /** Absent where on-device dictation does not exist (not a Mac). */
-  dictation?: Dictation & { toggle: () => void }
+  dictation?: DictationControl
   onCancel: () => void
   onSend: () => void
 }) {
@@ -764,16 +764,45 @@ function ComposerToolbar({
           </button>
           <EffortChip effort={effort} provider={provider} via={openRouterVia} onChange={onEffortChange} />
         </div>
+        {dictation?.countdown != null && <AutoSendCountdown seconds={dictation.countdown} onCancel={dictation.cancelAutoSend} />}
         <SendButton isBusy={isBusy} canSend={canSend} onCancel={onCancel} onSend={onSend} />
       </div>
     </div>
   )
 }
 
-function DictateButton({ dictation }: { dictation: Dictation & { toggle: () => void } }) {
+/** Three bars that follow the microphone's loudness, so the user sees they are heard. */
+function LevelMeter({ level }: { level: number }) {
+  return (
+    <span aria-hidden style={{ display: 'flex', alignItems: 'center', gap: 2, height: 14, flex: 'none' }}>
+      {[0.6, 1, 0.75].map((scale, i) => (
+        <span key={i} style={{ width: 2, borderRadius: 1, background: C.accent, height: 3 + Math.round(11 * Math.min(1, level * scale * 1.4)), transition: 'height 90ms linear' }} />
+      ))}
+    </span>
+  )
+}
+
+/** Seconds until the dictated message sends itself; clicking keeps editing instead. */
+function AutoSendCountdown({ seconds, onCancel }: { seconds: number; onCancel: () => void }) {
+  return (
+    <button
+      type="button"
+      className="bf-focus bf-chat-text-btn"
+      onClick={onCancel}
+      title="Sends when the count ends. Click to keep editing."
+      aria-label={`Sending in ${seconds} seconds. Cancel`}
+      style={{ flex: 'none', padding: 0, border: 'none', background: 'transparent', color: C.textMuted, fontFamily: MONO, fontSize: 13, lineHeight: '20px', cursor: 'pointer', fontVariantNumeric: 'tabular-nums' }}
+    >
+      {seconds}s
+    </button>
+  )
+}
+
+function DictateButton({ dictation }: { dictation: DictationControl }) {
   const on = dictation.status !== 'idle'
   const label = on ? 'Stop dictation (⌘⇧M)' : 'Dictate (⌘⇧M)'
   return (
+    <span style={{ display: 'flex', alignItems: 'center', gap: 6, flex: 'none' }}>
     <button
       type="button"
       className="bf-focus bf-chat-text-btn"
@@ -785,6 +814,8 @@ function DictateButton({ dictation }: { dictation: Dictation & { toggle: () => v
     >
       <MicIcon size={16} strokeWidth={on ? 1.5 : 1.1} />
     </button>
+    {dictation.status === 'listening' && <LevelMeter level={dictation.level} />}
+    </span>
   )
 }
 
@@ -943,7 +974,10 @@ export function ComposerBox({
   onInserted?: (nonce: number) => void
 }) {
   const [text, setText] = useState('')
-  const dictation = useDictation((spoken) => setText((prev) => appendDictated(prev, spoken)))
+  const dictation = useDictation(
+    (spoken) => setText((prev) => appendDictated(prev, spoken)),
+    () => send()
+  )
   const canDictate = dictation.available
   const [attachments, setAttachments] = useState<PendingAttachment[]>([])
   const [attachmentError, setAttachmentError] = useState<string | null>(null)
@@ -1234,6 +1268,7 @@ export function ComposerBox({
           onChange={(e) => {
             const value = e.target.value
             setText(value)
+            dictation.cancelAutoSend()
             setSkillWarning((names) => retainSkillWarning(value, names))
             syncComposerPickers(value, e.target.selectionStart)
           }}

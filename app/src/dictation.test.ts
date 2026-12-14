@@ -22,8 +22,12 @@ describe('dictationStep', () => {
       { type: 'final', text: 'Fix the build. ' },
       { type: 'partial', text: 'then run' }
     ])
-    expect(state).toEqual({ status: 'listening', partial: 'then run', error: null })
+    expect(state).toEqual({ status: 'listening', partial: 'then run', level: 0, error: null })
     expect(texts).toEqual(['Fix the build.'])
+  })
+
+  it('follows the microphone level', () => {
+    expect(run([{ type: 'ready' }, { type: 'level', value: 0.6 }]).state.level).toBe(0.6)
   })
 
   it('returns to idle on end and explains an error', () => {

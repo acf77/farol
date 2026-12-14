@@ -47,6 +47,8 @@ describe('parseVoiceLine', () => {
   it('reads known events and rejects anything else', () => {
     expect(parseVoiceLine('{"type":"partial","text":"hel"}')).toEqual({ type: 'partial', text: 'hel' })
     expect(parseVoiceLine('{"type":"ready"}')).toEqual({ type: 'ready' })
+    expect(parseVoiceLine('{"type":"level","value":0.4}')).toEqual({ type: 'level', value: 0.4 })
+    expect(parseVoiceLine('{"type":"level","value":7}')).toBeNull()
     expect(parseVoiceLine('{"type":"error","code":"denied"}')).toEqual({ type: 'error', code: 'denied' })
     expect(parseVoiceLine('{"type":"error","code":"rm -rf"}')).toEqual({ type: 'error', code: 'failed' })
     expect(parseVoiceLine('{"type":"final"}')).toBeNull()
@@ -62,10 +64,22 @@ describe('VoiceSession', () => {
   it('runs one helper at a time with fixed arguments, and only on macOS', () => {
     const { voice, fakeSpawn } = session()
     expect(voice.start()).toBe(1)
-    expect(voice.start()).toBeNull()
-    expect(fakeSpawn).toHaveBeenCalledTimes(1)
     expect(fakeSpawn).toHaveBeenCalledWith('/app/farol-voice', [], { stdio: ['pipe', 'pipe', 'ignore'] })
     expect(session('linux').voice.start()).toBeNull()
+  })
+
+  it('a new start ends the running session, so another chat can dictate at once', async () => {
+    const { voice, events, sessions, helpers } = session()
+    const first = voice.start()!
+    const second = voice.start()!
+    expect(second).toBe(first + 1)
+    expect(helpers[0].kill).toHaveBeenCalledWith('SIGKILL')
+    expect(events).toEqual([{ type: 'end' }])
+    expect(sessions).toEqual([first])
+    helpers[0].emit('close', null, 'SIGKILL')
+    helpers[1].say({ type: 'ready' })
+    await flush()
+    expect(sessions).toEqual([first, second])
   })
 
   it('forwards events tagged with the session, keeps text after stop, and allows a new session after close', async () => {

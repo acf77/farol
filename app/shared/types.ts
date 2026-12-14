@@ -990,7 +990,7 @@ export interface FarolApi {
     open(template: FeedbackTemplate): Promise<boolean>
   }
   voice: {
-    /** Starts on-device dictation and returns its session id; null when one is already running or this is not a Mac. */
+    /** Starts on-device dictation and returns its session id, ending any running session; null when this is not a Mac. */
     start(): Promise<number | null>
     /** Stops the session with this id; any other session keeps running. */
     stop(session: number): Promise<void>
@@ -1005,6 +1005,8 @@ export type VoiceErrorCode = 'denied' | 'unsupported' | 'no-model' | 'failed'
 export type VoiceEvent =
   | { type: 'installing' | 'ready' | 'end' }
   | { type: 'partial' | 'final'; text: string }
+  /** Microphone loudness from 0 (silence) to 1. */
+  | { type: 'level'; value: number }
   | { type: 'error'; code: VoiceErrorCode }
 
 /** An event of the dictation session with this id. */
