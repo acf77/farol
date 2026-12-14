@@ -3,11 +3,25 @@
  */
 import { createRef } from 'react'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
-import { cleanup, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import type { VoiceEvent, VoiceMessage } from '@shared/types'
 import { ComposerBox } from './Composer'
+
+let listener: (message: VoiceMessage) => void = () => {}
+const voiceListener = (event: VoiceEvent, session = 7): void => listener({ session, event })
+const voice = {
+  start: vi.fn(async () => 7),
+  stop: vi.fn(async () => {}),
+  onEvent: (cb: (message: VoiceMessage) => void) => {
+    listener = cb
+    return () => {}
+  }
+}
 
 beforeAll(() => {
   ;(window as unknown as { farol: unknown }).farol = {
+    platform: 'darwin',
+    voice,
     project: { listSkills: async () => [], listFiles: async () => [], saveAttachment: async () => null },
     todos: { load: async () => [], save: async () => {}, onChanged: () => () => {} }
   }
@@ -52,5 +66,38 @@ describe('ComposerBox insert', () => {
     rerender(composer({ text: 'Element B', nonce: 2 }, onInserted))
     expect(box.value).toBe('Element A\n\nElement B')
     expect(onInserted).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('ComposerBox dictation', () => {
+  it('starts on the mic, shows words in progress, and adds settled text to the draft', async () => {
+    render(composer(undefined))
+    const box = screen.getByRole('textbox') as HTMLTextAreaElement
+    fireEvent.change(box, { target: { value: 'Please' } })
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Dictate' })))
+    expect(voice.start).toHaveBeenCalledTimes(1)
+    act(() => voiceListener({ type: 'final', text: 'from another chat' }, 3))
+    act(() => voiceListener({ type: 'ready' }))
+    act(() => voiceListener({ type: 'partial', text: 'fix the' }))
+    expect(screen.getByRole('status').textContent).toBe('fix the')
+    act(() => voiceListener({ type: 'final', text: 'fix the build.' }))
+    expect(box.value).toBe('Please fix the build.')
+    fireEvent.click(screen.getByRole('button', { name: 'Stop dictation' }))
+    expect(voice.stop).toHaveBeenCalledWith(7)
+    act(() => voiceListener({ type: 'end' }))
+    expect(screen.getByRole('button', { name: 'Dictate' })).toBeTruthy()
+  })
+})
+
+describe('ComposerBox dictation start race', () => {
+  it('keeps an error that arrives before start() replies', async () => {
+    voice.start.mockImplementationOnce(async () => {
+      voiceListener({ type: 'error', code: 'unsupported' }, 9)
+      return 9
+    })
+    render(composer(undefined))
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Dictate' })))
+    expect(screen.getByRole('alert').textContent).toMatch(/on-device/)
+    expect(screen.getByRole('button', { name: 'Dictate' })).toBeTruthy()
   })
 })

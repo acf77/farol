@@ -989,6 +989,28 @@ export interface FarolApi {
     /** Opens a GitHub issue form in the browser with this build's version filled in; false if the browser did not open. */
     open(template: FeedbackTemplate): Promise<boolean>
   }
+  voice: {
+    /** Starts on-device dictation and returns its session id; null when one is already running or this is not a Mac. */
+    start(): Promise<number | null>
+    /** Stops the session with this id; any other session keeps running. */
+    stop(session: number): Promise<void>
+    onEvent(cb: (message: VoiceMessage) => void): () => void
+  }
+}
+
+/** Why dictation stopped without text: the user refused, the Mac cannot transcribe on-device, or the helper failed. */
+export type VoiceErrorCode = 'denied' | 'unsupported' | 'no-model' | 'failed'
+
+/** One event of a dictation session. `partial` replaces the previous partial; `final` settles text and clears it. */
+export type VoiceEvent =
+  | { type: 'installing' | 'ready' | 'end' }
+  | { type: 'partial' | 'final'; text: string }
+  | { type: 'error'; code: VoiceErrorCode }
+
+/** An event of the dictation session with this id. */
+export interface VoiceMessage {
+  session: number
+  event: VoiceEvent
 }
 
 /** One coding CLI as found on this machine's PATH. `found` false means not installed. */

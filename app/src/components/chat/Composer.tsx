@@ -22,8 +22,11 @@ import UsageBar from '../UsageBar'
 import TodoList from '../TodoList'
 import { PendingMessages } from './PendingMessages'
 import type { PendingMessage } from '../../types'
+import { useDictation } from '../../hooks/useDictation'
+import { appendDictated, type Dictation } from '../../dictation'
 import {
   ClipIcon,
+  MicIcon,
   SendIcon
 } from '../icons'
 
@@ -678,6 +681,7 @@ function ComposerToolbar({
   onModeChange,
   onFreshStart,
   onAttach,
+  dictation,
   onCancel,
   onSend
 }: {
@@ -701,6 +705,8 @@ function ComposerToolbar({
   /** Offered beside the context warning; off while the agent works. */
   onFreshStart?: () => void
   onAttach: () => void
+  /** Absent where on-device dictation does not exist (not a Mac). */
+  dictation?: Dictation & { toggle: () => void }
   onCancel: () => void
   onSend: () => void
 }) {
@@ -721,6 +727,7 @@ function ComposerToolbar({
         >
           <ClipIcon size={16} strokeWidth={1.1} />
         </button>
+        {dictation && <DictateButton dictation={dictation} />}
       </div>
       <div style={{ display: 'flex', alignItems: 'center', gap: 14, minWidth: 0 }}>
         <ContextRing usage={contextUsage} />
@@ -759,6 +766,42 @@ function ComposerToolbar({
         </div>
         <SendButton isBusy={isBusy} canSend={canSend} onCancel={onCancel} onSend={onSend} />
       </div>
+    </div>
+  )
+}
+
+function DictateButton({ dictation }: { dictation: Dictation & { toggle: () => void } }) {
+  const on = dictation.status !== 'idle'
+  const label = on ? 'Stop dictation (⌘⇧M)' : 'Dictate (⌘⇧M)'
+  return (
+    <button
+      type="button"
+      className="bf-focus bf-chat-text-btn"
+      onClick={dictation.toggle}
+      title={label}
+      aria-label={on ? 'Stop dictation' : 'Dictate'}
+      aria-pressed={on}
+      style={{ width: 20, height: 20, flex: 'none', display: 'grid', placeItems: 'center', border: 'none', background: 'transparent', color: on ? C.accent : C.textMuted, cursor: 'pointer', padding: 0 }}
+    >
+      <MicIcon size={16} strokeWidth={on ? 1.5 : 1.1} />
+    </button>
+  )
+}
+
+const DICTATION_STATUS: Record<Exclude<Dictation['status'], 'idle'>, string> = {
+  starting: 'Starting dictation…',
+  installing: 'Downloading the on-device speech model…',
+  listening: 'Listening…',
+  stopping: 'Finishing…'
+}
+
+/** What dictation is doing: the words still being recognized, its state, or why it stopped. */
+function DictationLine({ dictation }: { dictation: Dictation }) {
+  if (dictation.error) return <div role="alert" style={{ padding: '0 20px', fontSize: 13, lineHeight: '20px', color: C.red }}>{dictation.error}</div>
+  if (dictation.status === 'idle') return null
+  return (
+    <div role="status" style={{ padding: '0 20px', fontSize: 13, lineHeight: '20px', color: C.faint, ...ELLIPSIS }}>
+      {dictation.partial || DICTATION_STATUS[dictation.status]}
     </div>
   )
 }
@@ -900,6 +943,8 @@ export function ComposerBox({
   onInserted?: (nonce: number) => void
 }) {
   const [text, setText] = useState('')
+  const dictation = useDictation((spoken) => setText((prev) => appendDictated(prev, spoken)))
+  const canDictate = dictation.available
   const [attachments, setAttachments] = useState<PendingAttachment[]>([])
   const [attachmentError, setAttachmentError] = useState<string | null>(null)
   const [savingAttachments, setSavingAttachments] = useState(0)
@@ -1135,6 +1180,11 @@ export function ComposerBox({
           setDragOver(false)
           addFiles(e.dataTransfer.files)
         }}
+        onKeyDown={(e) => {
+          if (!canDictate || !e.metaKey || !e.shiftKey || e.key.toLowerCase() !== 'm') return
+          e.preventDefault()
+          dictation.toggle()
+        }}
         className={dragOver ? 'bf-composer-drop' : undefined}
         style={composerSurfaceStyle(dragOver)}
       >
@@ -1209,6 +1259,7 @@ export function ComposerBox({
           rows={1}
           style={hasTopBlock || pending?.length ? { ...COMPOSER_TEXTAREA_STYLE, paddingTop: 20, minHeight: 44 } : COMPOSER_TEXTAREA_STYLE}
         />
+        {canDictate && <DictationLine dictation={dictation} />}
         <ComposerToolbar
           agentBtnRef={agentBtnRef}
           provider={provider}
@@ -1228,6 +1279,7 @@ export function ComposerBox({
           onFreshStart={onFreshStart}
           onOpenAgentMenu={openAgentMenu}
           onAttach={() => fileInputRef.current?.click()}
+          dictation={canDictate ? dictation : undefined}
           onCancel={onCancel}
           onSend={send}
         />

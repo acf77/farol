@@ -4,7 +4,7 @@ import {
   ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Blocks, Check, ChevronDown as LucideChevronDown,
   ChevronLeft as LucideChevronLeft, ChevronRight as LucideChevronRight, ChevronsUpDown, ChevronUp as LucideChevronUp, Circle, CircleSlash2, Clipboard,
   File, FileCode2, FileText, Folder, FolderPlus, GitBranch, GitFork, Image, ListFilter, LoaderCircle,
-  MessageCircleX, PanelBottom, PanelRight, Paperclip, Pencil, Pin, Play, RefreshCw, Search,
+  MessageCircleX, Mic, PanelBottom, PanelRight, Paperclip, Pencil, Pin, Play, RefreshCw, Search,
   Settings, Square, Trash2, User
 } from 'lucide-react'
 
@@ -24,7 +24,7 @@ export {
   Check as CheckIcon, LucideChevronDown as ChevronDown, LucideChevronRight as ChevronRight,
   LucideChevronLeft as ChevronLeft, LucideChevronUp as ChevronUp, Circle as CircleIcon, CircleSlash2 as CancelIcon, Clipboard as CopyIcon,
   File as FileIcon, Folder as FolderIcon, FolderPlus as FolderPlusIcon, GitBranch as BranchIcon,
-  GitFork as GitIcon, ListFilter as ProjectIcon, MessageCircleX as ClearChatIcon,
+  GitFork as GitIcon, ListFilter as ProjectIcon, MessageCircleX as ClearChatIcon, Mic as MicIcon,
   PanelBottom as SplitDownIcon, PanelRight as SplitRightIcon, Paperclip as ClipIcon, Pencil as EditIcon,
   Pin as PinIcon, Play as PlayIcon, RefreshCw as RefreshIcon, Search as SearchIcon,
   Settings as SettingsIcon, Square as StopIcon, Trash2 as DeleteIcon, User as UserIcon

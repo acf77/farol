@@ -246,7 +246,7 @@ describe('FarolParity.dfy theorems hold on the tables this test reads against', 
     }
   })
 
-  it('WhoHasParity: Claude in Plan, Cursor in both modes, OpenCode in Plan', () => {
+  it('WhoHasParity: Claude in Plan; as a subagent, Cursor in both modes and OpenCode in Plan', () => {
     const have = cases.filter(({ h, m, r }) => parity(h, m, r)).map(({ h, m, r }) => `${h}/${m}/${r}`)
     expect(have.sort()).toEqual(
       ['claude/plan/chat', 'claude/plan/subagent', 'agent/plan/subagent', 'agent/build/subagent', 'opencode/plan/subagent'].sort()

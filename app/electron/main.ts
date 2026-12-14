@@ -46,6 +46,7 @@ import { listProjectDir, listProjectFiles, readProjectFile, saveChatAttachment, 
 import { listAgentSkills } from './skills'
 import { openRouterAgent } from './openrouter-agent'
 import { AppUpdater } from './update'
+import { VoiceSession } from './voice'
 import { providerUsage } from './usage'
 import { clearSpendKey, readSpend, saveSpendKey, spendKeyStatus } from './spend'
 import {
@@ -120,6 +121,11 @@ const procSampler = new ProcSampler({
   worktreeExists: (dir) => fs.existsSync(dir),
   onWorktreeGone: (sessionId) => procCleanup.runAuto(sessionId),
   uid: process.getuid?.() ?? -1
+})
+
+const voice = new VoiceSession({
+  helperPath: path.join(app.isPackaged ? process.resourcesPath : path.join(__dirname, '../../build'), 'farol-voice'),
+  emit: (message) => send('voice:event', message)
 })
 
 const shells = new ShellManager(
@@ -205,6 +211,8 @@ function loadBrandIcon(): Electron.NativeImage | undefined {
   return undefined
 }
 
+const RENDERER_PERMISSIONS: ReadonlySet<string> = new Set(['clipboard-sanitized-write', 'notifications'])
+
 function createWindow(): void {
   const icon = loadBrandIcon()
 
@@ -227,6 +235,10 @@ function createWindow(): void {
   })
 
   browsers.watch(win.webContents)
+  // Only what the renderer uses: copy buttons and babysit notifications. Dictation captures audio in
+  // the native helper, so the renderer never gets the microphone or camera.
+  win.webContents.session.setPermissionRequestHandler((_wc, permission, done) => done(RENDERER_PERMISSIONS.has(permission)))
+  win.webContents.session.setPermissionCheckHandler((_wc, permission) => RENDERER_PERMISSIONS.has(permission))
 
   const loadRenderer = (): void => {
     if (!win || win.isDestroyed()) return
@@ -244,6 +256,7 @@ function createWindow(): void {
     win?.show()
   })
   win.on('closed', () => {
+    voice.dispose()
     win = null
   })
 
@@ -252,12 +265,17 @@ function createWindow(): void {
     openInAppBrowser(url)
     return { action: 'deny' }
   })
+  // A reload skips React's unmount, so the helper would outlive the composer that started it.
+  win.webContents.on('did-start-navigation', (details) => {
+    if (details.isMainFrame && !details.isSameDocument) voice.dispose()
+  })
   win.webContents.on('will-navigate', (event) => {
     event.preventDefault()
   })
   // OOM / GPU faults kill the renderer and leave an empty frame — reload it.
   win.webContents.on('render-process-gone', (_event, details) => {
     console.error('[farol] renderer process gone', details)
+    voice.dispose()
     loadRenderer()
   })
   win.webContents.on('unresponsive', () => {
@@ -1369,6 +1387,13 @@ function registerProcIpc(): void {
   )
 }
 
+function registerVoiceIpc(): void {
+  ipcMain.handle('voice:start', () => voice.start())
+  ipcMain.handle('voice:stop', (_e, session: unknown) => {
+    if (typeof session === 'number') voice.stop(session)
+  })
+}
+
 function registerAppIpc(): void {
   ipcMain.handle('settings:load', loadSettings)
   ipcMain.handle('settings:save', (_e, settings: AppSettings) => {
@@ -1425,6 +1450,7 @@ function registerIpc(): void {
   registerTaskIpc()
   registerRemoteIpc()
   registerAppIpc()
+  registerVoiceIpc()
   registerProcIpc()
   registerBrowserIpc()
   registerKeyIpc()
@@ -1494,6 +1520,7 @@ app.on('before-quit', (event) => {
     agents.cancelAll()
     shells.disposeAll()
     browsers.disposeAll()
+    voice.dispose()
     runner.cancelAll()
     procSampler.stop()
     head.stop()

@@ -10,22 +10,23 @@
   },
   "main": "./out/main/index.js",
   "scripts": {
-    "dev": "(bun run build:procsnap || true) && electron-vite dev",
+    "dev": "(bun run build:procsnap || true) && (bun run build:voice || true) && electron-vite dev",
     "build": "electron-vite build",
     "preview": "electron-vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.node.json",
     "build:procsnap": "mkdir -p build && clang -O2 -arch arm64 -arch x86_64 native/procsnap.c -o build/procsnap",
+    "build:voice": "sh scripts/build-voice.sh",
     "rebuild": "electron-rebuild -f -w node-pty",
     "postinstall": "node ./node_modules/electron/install.js && electron-rebuild -f -w node-pty",
     "test": "vitest run",
     "verify:pipeline": "dafny verify --verification-time-limit 120 shared/verified/FarolPipeline.dfy",
     "verify:all": "dafny verify --verification-time-limit 120 shared/verified/*.dfy && bun scripts/build-verified.mjs --check",
     "build:verified": "bun scripts/build-verified.mjs",
-    "dist": "bun run build:procsnap && electron-vite build && electron-builder --mac dmg zip && node scripts/publish-local.mjs",
+    "dist": "bun run build:procsnap && bun run build:voice && electron-vite build && electron-builder --mac dmg zip && node scripts/publish-local.mjs",
     "dist:alpha": "electron-vite build && electron-builder --mac dmg zip -c.appId=com.farol.app.alpha \"-c.productName=Farol Alpha\" -c.directories.output=dist-alpha \"-c.dmg.title=Farol Alpha ${version}\"",
     "service:build": "esbuild service/main.ts --bundle --platform=node --target=node22 --format=cjs --outfile=service/dist/farol-service.cjs",
     "install:app": "bun run dist && node scripts/install-app.mjs",
-    "release": "bun run build:procsnap && electron-vite build && electron-builder --mac dmg zip --publish never '-c.mac.artifactName=Farol-mac-${arch}.${ext}'"
+    "release": "bun run build:procsnap && bun run build:voice && electron-vite build && electron-builder --mac dmg zip --publish never '-c.mac.artifactName=Farol-mac-${arch}.${ext}'"
   },
   "build": {
     "appId": "com.farol.app",
@@ -45,6 +46,10 @@
       {
         "from": "build/procsnap",
         "to": "procsnap"
+      },
+      {
+        "from": "build/farol-voice",
+        "to": "farol-voice"
       }
     ],
     "asarUnpack": [
@@ -56,7 +61,9 @@
       "category": "public.app-category.developer-tools",
       "extendInfo": {
         "CFBundleIconFile": "icon",
-        "CFBundleIconName": "icon"
+        "CFBundleIconName": "icon",
+        "NSMicrophoneUsageDescription": "Farol listens only while dictation is on, to type what you say into the chat.",
+        "NSSpeechRecognitionUsageDescription": "Farol transcribes your dictation on this Mac. Audio is not sent anywhere."
       },
       "target": [
         "dmg",

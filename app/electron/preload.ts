@@ -12,7 +12,8 @@ import type {
   ShellActivity,
   ShellData,
   ShellExit,
-  UpdateStatus
+  UpdateStatus,
+  VoiceMessage
 } from '../shared/types'
 import type { BrowserEvent } from '../shared/browser'
 import type { ProcSnapshot } from '../shared/proc'
@@ -219,6 +220,11 @@ const api: FarolApi = {
   },
   feedback: {
     open: (template) => ipcRenderer.invoke('feedback:open', template)
+  },
+  voice: {
+    start: () => ipcRenderer.invoke('voice:start'),
+    stop: (session) => ipcRenderer.invoke('voice:stop', session),
+    onEvent: (cb) => on<VoiceMessage>('voice:event', cb)
   }
 }
 

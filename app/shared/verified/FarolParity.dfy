@@ -222,8 +222,8 @@ module FarolParity {
   {
   }
 
-  // 8. Who has parity today: Claude in Plan (in Build it misses shell network), Cursor in both modes, and
-  //    OpenCode in Plan (in Build it loads the developer's MCP servers). Codex lacks web fetch, Pi the web,
+  // 8. Who has parity today: Claude in Plan (in Build it misses shell network); as a subagent only (neither
+  //    has a chat launch), Cursor in both modes and OpenCode in Plan (in Build it loads the developer's MCP servers). Codex lacks web fetch, Pi the web,
   //    and Codex, OMP and Antigravity load the developer's MCP servers.
   lemma {:isolate_assertions} WhoHasParity(h: Harness, m: Mode, r: Role)
     ensures Parity(h, m, r) <==>

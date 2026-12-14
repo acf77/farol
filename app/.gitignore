@@ -5,6 +5,7 @@ node_modules
 out
 dist
 build/procsnap
+build/farol-voice*
 *.tgz
 
 # code coverage

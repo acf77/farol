@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key>
+  <string>com.farol.app.voice</string>
+  <key>CFBundleName</key>
+  <string>Farol Voice</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Farol listens only while dictation is on, to type what you say into the chat.</string>
+  <key>NSSpeechRecognitionUsageDescription</key>
+  <string>Farol transcribes your dictation on this Mac. Audio is not sent anywhere.</string>
+</dict>
+</plist>
