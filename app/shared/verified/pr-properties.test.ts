@@ -1,5 +1,5 @@
 /**
- * prTargetRefusal (shared/git-action.ts) and babysitStep, stopBabysit (shared/pr-babysit.ts)
+ * prTargetRefusal (shared/git-action.ts) and babysitStep, mergeReady, stopBabysit (shared/pr-babysit.ts)
  * against the theorems FarolPr.dfy proves for its model.
  */
 import { describe, expect, it } from 'vitest'
@@ -8,6 +8,7 @@ import { prTargetRefusal, type GitAction } from '../git-action'
 import {
   babysitStep,
   extendBabysit,
+  mergeReady,
   sanitizeBabysitWatch,
   seedBabysit,
   startBabysit,
@@ -256,5 +257,24 @@ describe('babysitting against FarolPr.dfy', () => {
     for (const wakes of [-1, 1.5, '2']) {
       expect(sanitizeBabysitWatch({ branch: 'b', checkout: '/r', pr: 1, state: { status: 'watching', wakes, budget: 3, seen: [] } })).toBeUndefined()
     }
+  })
+
+  it('merges exactly when the model says, never alongside a wake or after a stop (theorems 20 to 23)', () => {
+    fc.assert(
+      fc.property(states, snapshots, fc.boolean(), (state, snapshot, turnRunning) => {
+        const ready = mergeReady(state, snapshot, turnRunning)
+        // MergeReady in FarolPr.dfy
+        const green = snapshot.checks.length > 0 && snapshot.checks.every((check) => ['passed', 'skipped', 'neutral'].includes(check.state))
+        const fresh = [...eligible(snapshot)].filter((key) => !state.seen.includes(key))
+        expect(ready).toBe(state.status === 'watching' && snapshot.state === 'open' && !turnRunning && green && fresh.length === 0)
+        // MergeNeverWithWake
+        if (ready) expect(babysitStep(state, snapshot, turnRunning)).toEqual({ state })
+        // NoMergeWhenStopped
+        expect(mergeReady(stopBabysit(state), snapshot, turnRunning)).toBe(false)
+        // UnseenCommentBlocksMerge
+        const unseen = snapshot.comments.some((c) => c.trusted && !c.own && !state.seen.includes(`comment:${c.id}`))
+        if (unseen) expect(ready).toBe(false)
+      })
+    )
   })
 })

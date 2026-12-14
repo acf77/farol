@@ -19,6 +19,8 @@ import {
   type DiscoverableProvider
 } from './agent-models'
 import { uniqueIds } from './openrouter'
+import { babysitBudget, DEFAULT_BABYSIT_BUDGET } from './pr-babysit'
+import { MERGE_STRATEGIES, type MergeStrategy } from './merge'
 
 export interface OpenRouterSettings {
   pinned: string[]
@@ -138,6 +140,12 @@ export interface AppSettings {
   gitActions: boolean
   /** A chat whose branch has an open pull request starts babysitting it on its own. */
   autoBabysit: boolean
+  /** Fixes a babysitting chat makes before it asks the developer (1 to MAX_BABYSIT_BUDGET). */
+  babysitBudget: number
+  /** Babysitting merges the pull request once every check passes. Off unless the developer turns it on. */
+  babysitMerge: boolean
+  /** How babysitting merges. */
+  babysitMergeStrategy: MergeStrategy
 }
 
 export function defaultSettings(): AppSettings {
@@ -153,7 +161,10 @@ export function defaultSettings(): AppSettings {
     memoryAlertGb: 4,
     autoCleanLeftovers: false,
     gitActions: true,
-    autoBabysit: true
+    autoBabysit: true,
+    babysitBudget: DEFAULT_BABYSIT_BUDGET,
+    babysitMerge: false,
+    babysitMergeStrategy: 'squash'
   }
 }
 
@@ -425,6 +436,11 @@ export function sanitizeSettings(raw: unknown): AppSettings {
     autoCleanLeftovers: s.autoCleanLeftovers === true,
     gitActions: s.gitActions !== false,
     autoBabysit: s.autoBabysit !== false,
+    babysitBudget: babysitBudget(s.babysitBudget),
+    babysitMerge: s.babysitMerge === true,
+    babysitMergeStrategy: (MERGE_STRATEGIES as readonly unknown[]).includes(s.babysitMergeStrategy)
+      ? (s.babysitMergeStrategy as MergeStrategy)
+      : d.babysitMergeStrategy,
     ...(openrouter ? { openrouter } : {}),
     ...(catalogs ? { catalogs } : {}),
     ...(keysOff.length ? { providerKeysOff: keysOff } : {}),

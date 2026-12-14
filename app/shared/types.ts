@@ -2,6 +2,7 @@
 
 import type { BabysitCard, BabysitWake } from './pr-babysit'
 import type { BabysitRead } from './pr-babysit-read'
+import type { MergeStrategy } from './merge'
 import type { AgentEffort, AgentMode, AiProvider, ProviderKey } from './ai'
 import type { AgentContext, ContextUsage, SavedAgentContext } from './agent-context'
 import type { AgentQuestion } from './questions'
@@ -254,8 +255,7 @@ export interface PrCheckSummary {
   checks: PrCheck[]
 }
 
-export const MERGE_STRATEGIES = ['merge', 'squash', 'rebase'] as const
-export type MergeStrategy = (typeof MERGE_STRATEGIES)[number]
+export { MERGE_STRATEGIES, type MergeStrategy } from './merge'
 
 /** Session draft for opening a pull request (title + description). */
 export interface PrDraft {
@@ -787,6 +787,8 @@ export interface FarolApi {
       wake: BabysitWake,
       allow: { push: boolean; reply: boolean }
     ): Promise<{ ok: true; value: { prompt: string; card: BabysitCard } } | { ok: false; message: string }>
+    /** Merge pull request `number` for checkout `cwd`, only while it is that branch's open pull request. */
+    babysitMerge(cwd: string, number: number, strategy: MergeStrategy): Promise<{ ok: boolean; message: string }>
     createPr(
       projectPath: string,
       base?: string,

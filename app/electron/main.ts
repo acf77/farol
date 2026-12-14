@@ -1221,6 +1221,11 @@ function registerBabysitIpc(): void {
     const perms = (allow ?? {}) as { push?: unknown; reply?: unknown }
     return babysitWake(target.dir, target.number, { failed, comments }, { push: perms.push === true, reply: perms.reply === true })
   })
+  // mergePullRequest checks the strategy, and merges only while `number` is the branch's open pull request.
+  ipcMain.handle('git:babysitMerge', async (_e, cwd: unknown, number: unknown, strategy: unknown) => {
+    const target = await babysitTarget(cwd, number)
+    return 'dir' in target ? mergePullRequest(target.dir, strategy as MergeStrategy, target.number) : target
+  })
 }
 
 function registerTaskIpc(): void {

@@ -1,7 +1,7 @@
 // How a managed Chat agent acts on its branch's pull request, and how Farol babysits that pull
 // request: a verified model of prTargetRefusal in shared/git-action.ts and of babysitStep,
-// seedBabysit, stopBabysit and extendBabysit in shared/pr-babysit.ts, with the held-push stop that
-// src/hooks/useBabysit.ts makes.
+// mergeReady, seedBabysit, stopBabysit and extendBabysit in shared/pr-babysit.ts, with the
+// held-push stop that src/hooks/useBabysit.ts makes.
 //
 // What Farol does (and what this file models):
 //   * Pull request actions only ever touch the pull request whose head is the checked-out branch:
@@ -20,6 +20,10 @@
 //     commit and the check's name, a comment by its id; an event is delivered once. After
 //     `budget` wakes it stops instead of waking again (Farol tells the developer), and only then
 //     may the developer extend it (Keep going) with more wakes.
+//   * Merging (off unless the developer turns it on in Settings): on a poll where Step neither
+//     wakes nor stops, a watch allowed to merge asks GitHub to merge when MergeReady holds: the
+//     pull request is open, no turn runs, it has at least one check and every check passed, was
+//     skipped or was neutral, and no event is fresh (no unseen failure or trusted comment).
 //
 // What is proved (see the THEOREMS section at the end):
 //   1. AtMostOneOpenPr: create_pr is refused while a pull request is open.
@@ -52,9 +56,16 @@
 //  18. HoldStops: a held push ends the babysitting.
 //  19. ExtendOnlyAfterExhausted: only a watch stopped for its budget watches again; it keeps its
 //      seen events and wake count, stays within its new budget, and has at least `more` wakes left.
+//  20. MergeOnlyWhenGreen: MergeReady implies a watching babysitter, an open pull request, no turn
+//      running, at least one check, none pending, none failed, and no fresh event.
+//  21. MergeNeverWithWake: when MergeReady holds, Step neither wakes nor changes the state, so a
+//      merge never races a woken turn or a stop.
+//  22. NoMergeWhenStopped: a stopped, held or developer-stopped babysitter never merges.
+//  23. UnseenCommentBlocksMerge: a trusted comment Farol did not post and has not delivered keeps
+//      it from merging.
 //
-// Theorems 1 to 5 are about prTargetRefusal and 6 to 19 about babysitStep, seedBabysit,
-// stopBabysit and extendBabysit, which pr-properties.test.ts checks (BoundedWakes and RunWakes over
+// Theorems 1 to 5 are about prTargetRefusal, 6 to 19 about babysitStep, seedBabysit, stopBabysit
+// and extendBabysit, and 20 to 23 about mergeReady, which pr-properties.test.ts checks (BoundedWakes and RunWakes over
 // random snapshot sequences). Hold is the state useBabysit sets when a push fails; the test checks
 // that Step leaves a held state alone; src/hooks/useBabysit.test.ts checks that the hook sets
 // reason `held` and never wakes after a stop or into a running turn.
@@ -81,6 +92,12 @@
 //   * A snapshot is what GitHub reported at one poll. src/hooks/useBabysit.ts runs Step on each
 //     poll and records the ids of comments Farol posts in `own`; the polling interval (babysitDelay)
 //     and how a wake reaches the agent as a message are outside the model.
+//   * MergeReady is Farol's own condition only. Whether GitHub merges is GitHub's: Farol's merge
+//     goes through mergePullRequest, which refuses a draft, a conflicted pull request or failing
+//     or pending checks, and asks GitHub to merge only the watched number; branch protection
+//     (required reviews or checks) can still refuse it. Comments seen before the watch began
+//     (seeded) or already delivered do not block a merge. The `merge` switch and the strategy
+//     are read by useBabysit, outside the model.
 //   * A watch restored from disk has wakes <= budget, which BoundedWakes and RunWakes need:
 //     sanitizeBabysitWatch raises a saved budget below the wake count to it.
 
@@ -185,6 +202,16 @@ module FarolPr {
       var r := Step(b, polls[0].0, polls[0].1);
       var rest := Run(r.0, polls[1..]);
       (rest.0, rest.1 + (if r.1.Some? then 1 else 0))
+  }
+
+  // mergeReady: every check passed, was skipped or was neutral, and there is at least one.
+  predicate Green(s: Snapshot) {
+    |s.checks| > 0 && forall c :: c in s.checks ==> c.state == Passed || c.state == Skipped || c.state == Neutral
+  }
+
+  // mergeReady(state, snapshot, turnRunning)
+  predicate MergeReady(b: Babysit, s: Snapshot, turnRunning: bool) {
+    b.status.Watching? && s.state == PrOpen && !turnRunning && Green(s) && Fresh(b, s) == {}
   }
 
   // ---------------------------------------------------------------- THEOREMS
@@ -395,5 +422,40 @@ module FarolPr {
     requires b.status.Watching? && s.state == PrOpen && Fresh(b, s) != {} && b.wakes >= b.budget
     ensures Step(b, s, false) == (b.(status := Stopped(Exhausted)), None)
   {
+  }
+
+  // 20. Farol merges only an open, green pull request, between turns, with nothing new waiting.
+  lemma MergeOnlyWhenGreen(b: Babysit, s: Snapshot, turnRunning: bool)
+    requires MergeReady(b, s, turnRunning)
+    ensures b.status.Watching? && s.state == PrOpen && !turnRunning
+    ensures |s.checks| > 0 && Settled(s) && FailedEvents(s) == {}
+    ensures Fresh(b, s) == {}
+  {
+    forall e | e in FailedEvents(s) ensures false {
+      var c :| c in s.checks && c.state == Failed && e == CheckFailed(s.headSha, c.name);
+    }
+  }
+
+  // 21. When it may merge, the step neither wakes the agent nor stops.
+  lemma MergeNeverWithWake(b: Babysit, s: Snapshot, turnRunning: bool)
+    requires MergeReady(b, s, turnRunning)
+    ensures Step(b, s, turnRunning) == (b, None)
+  {
+  }
+
+  // 22. A stopped babysitter never merges, whoever stopped it.
+  lemma NoMergeWhenStopped(b: Babysit, s: Snapshot, turnRunning: bool)
+    ensures b.status.Stopped? ==> !MergeReady(b, s, turnRunning)
+    ensures !MergeReady(Stop(b), s, turnRunning) && !MergeReady(Hold(b), s, turnRunning)
+  {
+  }
+
+  // 23. A trusted comment Farol did not post and has not delivered keeps it from merging.
+  lemma UnseenCommentBlocksMerge(b: Babysit, s: Snapshot, turnRunning: bool, c: Comment)
+    requires c in s.comments && c.trusted && !c.own && CommentPosted(c.id) !in b.seen
+    ensures !MergeReady(b, s, turnRunning)
+  {
+    assert CommentPosted(c.id) in CommentEvents(s);
+    assert CommentPosted(c.id) in Fresh(b, s);
   }
 }

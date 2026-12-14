@@ -5,11 +5,12 @@ import { act, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { startBabysit, stopBabysit, type BabysitWatch } from '@shared/pr-babysit'
 import type { BabysitRead } from '@shared/pr-babysit-read'
-import type { GitActionEvent } from '@shared/types'
+import type { GitActionEvent, MergeStrategy } from '@shared/types'
 import type { AgentPane, Pane, Tab } from '../types'
 
 const babysitRead = vi.fn()
 const babysitWake = vi.fn()
+const babysitMerge = vi.fn()
 const github = vi.fn()
 const actionListeners = new Set<(event: GitActionEvent) => void>()
 const onAction = (event: GitActionEvent): void => actionListeners.forEach((listener) => listener(event))
@@ -18,6 +19,7 @@ const onAction = (event: GitActionEvent): void => actionListeners.forEach((liste
     github,
     babysitRead,
     babysitWake,
+    babysitMerge,
     onAction: (cb: (event: GitActionEvent) => void) => {
       actionListeners.add(cb)
       return () => actionListeners.delete(cb)
@@ -37,11 +39,11 @@ const watch: BabysitWatch = { branch: 'feat/x', checkout: '/repo', pr: 51, state
 const place = { checkout: '/repo', branch: 'feat/x' }
 
 /** One chat tab, watching #51 unless told otherwise; patchPane edits it in place and re-renders, as App does. */
-function setup(status = 'idle', { babysit = watch as BabysitWatch | null, auto = false } = {}) {
+function setup(status = 'idle', { babysit = watch as BabysitWatch | null, auto = false, merge = undefined as MergeStrategy | undefined } = {}) {
   let pane = { id: 'p1', kind: 'agent', taskId: 'task', status, messages: [], ...(babysit ? { babysit } : {}) } as unknown as AgentPane
   const tabs = (): Tab[] => [{ id: 't', kind: 'agent', title: '', status: null, root: 'p1', focus: 'p1', panes: { p1: pane } } as unknown as Tab]
   const wake = vi.fn()
-  const hook = renderHook(({ tabs }) => useBabysit({ tabs, patchPane, wake, locate: () => place, auto: { on: auto, push: true } }), {
+  const hook = renderHook(({ tabs }) => useBabysit({ tabs, patchPane, wake, locate: () => place, auto: { on: auto, push: true, budget: 3 }, merge }), {
     initialProps: { tabs: tabs() }
   })
   function patchPane(_id: string, fn: (pane: Pane) => Pane) {
@@ -68,6 +70,7 @@ beforeEach(() => {
   github.mockReset().mockResolvedValue(openPr(51))
   babysitRead.mockReset().mockResolvedValue({ ok: true, value: read })
   babysitWake.mockReset()
+  babysitMerge.mockReset()
 })
 
 afterEach(() => {
@@ -137,6 +140,40 @@ describe('useBabysit', () => {
     const { wake, pane } = setup('working')
     await vi.waitFor(() => expect(pane().babysit?.state).toMatchObject({ status: 'stopped', reason: 'merged' }))
     expect(wake).not.toHaveBeenCalled()
+  })
+})
+
+describe('useBabysit merging', () => {
+  const green: BabysitRead = { ...read, snapshot: { ...read.snapshot, checks: [{ name: 'Lint', state: 'passed' }] }, checks: [{ name: 'Lint', state: 'passed' }] }
+  beforeEach(() => babysitRead.mockResolvedValue({ ok: true, value: green }))
+
+  it('merges the watched pull request once every check passed, when allowed', async () => {
+    babysitMerge.mockResolvedValue({ ok: true, message: 'Pull Request successfully merged' })
+    const { wake, pane } = setup('idle', { merge: 'squash' })
+    await vi.waitFor(() => expect(babysitMerge).toHaveBeenCalledWith('/repo', 51, 'squash'))
+    await vi.waitFor(() => expect(pane().messages.at(-1)).toMatchObject({ role: 'system', text: expect.stringContaining('merged #51') }))
+    expect(wake).not.toHaveBeenCalled()
+  })
+
+  it('never merges when merging is off, or while a turn runs', async () => {
+    setup('idle')
+    await vi.waitFor(() => expect(babysitRead).toHaveBeenCalled())
+    await act(async () => undefined)
+    setup('working', { merge: 'squash' })
+    await vi.waitFor(() => expect(babysitRead).toHaveBeenCalledTimes(2))
+    await act(async () => undefined)
+    expect(babysitMerge).not.toHaveBeenCalled()
+  })
+
+  it('says once why GitHub refused the merge, and keeps watching', async () => {
+    vi.useFakeTimers()
+    babysitMerge.mockResolvedValue({ ok: false, message: 'At least 1 approving review is required.' })
+    const { pane } = setup('idle', { merge: 'squash' })
+    await act(async () => vi.advanceTimersByTimeAsync(0))
+    await act(async () => vi.advanceTimersByTimeAsync(5 * 60_000))
+    expect(babysitMerge).toHaveBeenCalledTimes(2)
+    expect(pane().messages.filter((m) => m.text.includes('could not merge'))).toHaveLength(1)
+    expect(pane().babysit).toMatchObject({ mergeRefused: 'At least 1 approving review is required.', state: { status: 'watching' } })
   })
 })
 

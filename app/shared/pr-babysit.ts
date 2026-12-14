@@ -1,7 +1,8 @@
 /**
  * Farol babysitting a branch's pull request: each polled snapshot either wakes the chat agent with
- * new failed checks and comments, keeps watching, or stops. babysitStep, seedBabysit, stopBabysit,
- * extendBabysit and the `held` stop are modelled by shared/verified/FarolPr.dfy.
+ * new failed checks and comments, keeps watching, or stops; mergeReady says when a watch allowed to
+ * merge should. babysitStep, mergeReady, seedBabysit, stopBabysit, extendBabysit and the `held`
+ * stop are modelled by shared/verified/FarolPr.dfy.
  */
 
 import type { PrCheckState } from './types'
@@ -69,6 +70,20 @@ export function babysitStep(
   return { state: { ...state, wakes: state.wakes + 1, seen: [...state.seen, ...fresh] }, wake }
 }
 
+const GREEN = new Set<PrCheckState>(['passed', 'skipped', 'neutral'])
+
+/**
+ * Whether a watch that may merge should merge now: it watches an open pull request, no turn runs,
+ * there is at least one check and every one passed, was skipped or was neutral, and nothing new
+ * waits for the agent. When it holds, babysitStep neither wakes nor stops (MergeNeverWithWake).
+ */
+export function mergeReady(state: BabysitState, snapshot: PrSnapshot, turnRunning: boolean): boolean {
+  if (state.status !== 'watching' || snapshot.state !== 'open' || turnRunning) return false
+  if (!snapshot.checks.length || !snapshot.checks.every((check) => GREEN.has(check.state))) return false
+  const fresh = freshEvents(new Set(state.seen), snapshot)
+  return !fresh.failed.length && !fresh.comments.length
+}
+
 /* ---------------------------------------------------------------- around the loop */
 
 /** Opens a turn Farol woke: what the agent was given, without the logs. */
@@ -103,6 +118,8 @@ export interface BabysitWatch {
   held?: string
   /** How many messages the chat had when the watch stopped: the pill stays one more turn, then leaves. */
   stoppedAt?: number
+  /** Why GitHub last refused Farol's merge; said in the chat once, and the merge is tried again later. */
+  mergeRefused?: string
 }
 
 /** `1 failed check`, `2 failed checks`. */
@@ -110,6 +127,19 @@ export const plural = (n: number, one: string, many: string): string => `${n} ${
 
 export const BABYSIT_BUDGETS = [1, 3, 5] as const
 export const DEFAULT_BABYSIT_BUDGET = 3
+/** The most fixes a watch may make before it asks the developer, as Settings allows. */
+export const MAX_BABYSIT_BUDGET = 20
+
+/** A fix budget from settings or a form: a whole number from 1 to MAX_BABYSIT_BUDGET, else the default. */
+export function babysitBudget(value: unknown): number {
+  return Number.isSafeInteger(value) && (value as number) >= 1 && (value as number) <= MAX_BABYSIT_BUDGET
+    ? (value as number)
+    : DEFAULT_BABYSIT_BUDGET
+}
+
+/** The budgets the pull request view offers: the usual ones and the developer's default. */
+export const budgetChoices = (preferred: number): number[] =>
+  [...new Set([...BABYSIT_BUDGETS, preferred])].sort((a, b) => a - b)
 
 /** The first watch: comments already on the pull request were read before; checks failing now still wake it. */
 export function seedBabysit(budget: number, snapshot: Pick<PrSnapshot, 'comments'>): BabysitState {
@@ -207,6 +237,7 @@ export function sanitizeBabysitWatch(raw: unknown): BabysitWatch | undefined {
         ? { at: woke.at as number, checks: num(woke.checks) ?? 0, comments: num(woke.comments) ?? 0 }
         : undefined,
     held: str(raw.held),
-    stoppedAt: num(raw.stoppedAt)
+    stoppedAt: num(raw.stoppedAt),
+    mergeRefused: str(raw.mergeRefused)
   })
 }

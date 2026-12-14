@@ -29,7 +29,7 @@ import { remoteAccount } from '../remote-account'
 import { C, MONO, UI, ELLIPSIS, EYEBROW, BARE_BUTTON } from '../theme'
 import { BranchDropdown } from './controls'
 import { StatusGlyph as SharedStatusGlyph, Stroke } from './icons'
-import { BABYSIT_BUDGETS, DEFAULT_BABYSIT_BUDGET, type BabysitWatch } from '@shared/pr-babysit'
+import { budgetChoices, type BabysitWatch } from '@shared/pr-babysit'
 import type { BabysitRead } from '@shared/pr-babysit-read'
 import { ago, babysitLine, fixesLabel } from '../babysit'
 import { BabysitEye, BabysitGlyph } from './BabysitParts'
@@ -812,6 +812,8 @@ function MergeBlock({
 
 /** What the pull request view needs to babysit the branch's pull request from its chat. */
 export interface GitBabysit {
+  /** The fix budget Settings gives a new watch; the form starts on it. */
+  budget: number
   /** The chat's watch; shown only when it is of the pull request on screen. */
   watch?: BabysitWatch | undefined
   read?: BabysitRead | undefined
@@ -834,8 +836,8 @@ function Check({ on, label, onChange }: { on: boolean; label: string; onChange: 
 }
 
 /** Choosing how to babysit, in place of the row: the fix budget and the two permissions. */
-function BabysitForm({ onStart, onCancel }: { onStart: GitBabysit['onStart']; onCancel: () => void }) {
-  const [budget, setBudget] = useState<number>(DEFAULT_BABYSIT_BUDGET)
+function BabysitForm({ preferred, onStart, onCancel }: { preferred: number; onStart: GitBabysit['onStart']; onCancel: () => void }) {
+  const [budget, setBudget] = useState(preferred)
   const [push, setPush] = useState(true)
   const [reply, setReply] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -858,7 +860,7 @@ function BabysitForm({ onStart, onCancel }: { onStart: GitBabysit['onStart']; on
       <div style={{ ...between, paddingLeft: 28 }}>
         <span style={{ ...note12, color: C.textMuted }}>Fixes before it asks you</span>
         <div role="radiogroup" aria-label="Fixes before it asks you" style={{ display: 'flex', gap: 12 }}>
-          {BABYSIT_BUDGETS.map((n) => (
+          {budgetChoices(preferred).map((n) => (
             <button
               key={n}
               type="button"
@@ -909,7 +911,7 @@ function BabysitForm({ onStart, onCancel }: { onStart: GitBabysit['onStart']; on
 function BabysitRow({ pr, babysit }: { pr: PullRequest; babysit: GitBabysit }) {
   const [form, setForm] = useState(false)
   const watch = babysit.watch?.pr === pr.number ? babysit.watch : undefined
-  if (form) return <BabysitForm onStart={babysit.onStart} onCancel={() => setForm(false)} />
+  if (form) return <BabysitForm preferred={babysit.budget} onStart={babysit.onStart} onCancel={() => setForm(false)} />
   const rowStyle: CSSProperties = { display: 'flex', alignItems: 'center', gap: 12, minHeight: 44, paddingTop: 8, borderTop: `1px solid ${C.hair}` }
   if (!watch) {
     return (

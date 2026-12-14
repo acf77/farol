@@ -360,10 +360,14 @@ async function ghMerge(
   return { ok: true, message: lines[0] || `Pull request #${number} merged (${strategy}).` }
 }
 
-/** Merge the current branch's open PR with an explicit strategy, after local guards. */
+/**
+ * Merge the current branch's open PR with an explicit strategy, after local guards. With `expect`,
+ * only when that open PR is number `expect`: babysitting merges the pull request it watches, never another.
+ */
 export async function mergePullRequest(
   cwd: string,
-  strategy: MergeStrategy
+  strategy: MergeStrategy,
+  expect?: number
 ): Promise<{ ok: boolean; message: string }> {
   if (!(MERGE_STRATEGIES as readonly string[]).includes(strategy)) {
     return { ok: false, message: 'Choose a merge strategy.' }
@@ -374,6 +378,9 @@ export async function mergePullRequest(
     return { ok: false, message: info.message || 'GitHub is unavailable.' }
   }
   const pr = info.prs[0]
+  if (expect !== undefined && pr?.number !== expect) {
+    return { ok: false, message: `Pull request #${expect} is no longer this branch's open pull request.` }
+  }
   const reason = mergePullRequestBlockReason(pr, strategy)
   if (reason) return { ok: false, message: reason }
 

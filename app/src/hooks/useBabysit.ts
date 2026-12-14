@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { trimSlashes } from '@shared/project-groups'
-import { DEFAULT_BABYSIT_BUDGET, babysitDelay, babysitStep, seedBabysit, type BabysitCard, type BabysitWatch } from '@shared/pr-babysit'
+import { babysitDelay, babysitStep, mergeReady, seedBabysit, type BabysitCard, type BabysitWatch, type PrSnapshot } from '@shared/pr-babysit'
 import type { BabysitRead } from '@shared/pr-babysit-read'
-import { AGENT_LIVE, type PullRequest } from '@shared/types'
+import { AGENT_LIVE, type MergeStrategy, type PullRequest } from '@shared/types'
 import type { AgentPane, Pane, Tab } from '../types'
 import { rememberWakeCard } from '../babysit'
 
@@ -34,6 +34,10 @@ const agentPanes = (tabs: Tab[]): AgentPane[] =>
 
 const samePath = (a: string, b: string): boolean => trimSlashes(a) === trimSlashes(b)
 
+/** `pane` with a line from Farol at the end of its chat. */
+const withLine = (pane: Pane, text: string): Pane =>
+  pane.kind === 'agent' ? { ...pane, messages: [...pane.messages, { role: 'system', text }] } : pane
+
 /** Tell the developer when a watch stopped and needs them, even with Farol in the background. */
 function notify(title: string, body: string): void {
   if (typeof Notification === 'undefined') return
@@ -54,7 +58,8 @@ export function useBabysit({
   patchPane,
   wake,
   locate,
-  auto
+  auto,
+  merge
 }: {
   tabs: Tab[]
   patchPane: (paneId: string, fn: (pane: Pane) => Pane) => void
@@ -62,8 +67,10 @@ export function useBabysit({
   wake: (pane: AgentPane, prompt: string) => void
   /** Where a chat works; undefined for a chat that has no checkout of its own. */
   locate: (pane: AgentPane) => BabysitPlace | undefined
-  /** Start watching on its own when a chat's branch has an open pull request; `push` is whether its fixes may be pushed. */
-  auto: { on: boolean; push: boolean }
+  /** Start watching on its own when a chat's branch has an open pull request, with `budget` fixes; `push` is whether its fixes may be pushed. */
+  auto: { on: boolean; push: boolean; budget: number }
+  /** How to merge a watched pull request once every check passes; undefined never merges. */
+  merge?: MergeStrategy | undefined
 }): {
   reads: Record<string, BabysitRead>
   errors: Record<string, string>
@@ -76,6 +83,8 @@ export function useBabysit({
   tabsRef.current = tabs
   const wakeRef = useRef(wake)
   wakeRef.current = wake
+  const mergeRef = useRef(merge)
+  mergeRef.current = merge
   const nextAt = useRef(new Map<string, number>())
   const failures = useRef(new Map<string, number>())
   const inFlight = useRef(new Set<string>())
@@ -108,7 +117,32 @@ export function useBabysit({
     setErrors((prev) => ({ ...prev, [taskId]: message }))
   }
 
-  /** Step the loop on `read`; on a wake, fetch the logs and comments the agent will get. */
+  /**
+   * Merge the watched pull request. Done, the next poll reads it merged and stops; refused, the chat
+   * says why once and a later poll tries again (a required review may still come).
+   */
+  const mergeIfReady = async (pane: AgentPane, watch: BabysitWatch, snapshot: PrSnapshot, running: boolean): Promise<void> => {
+    const strategy = mergeRef.current
+    if (!strategy || !mergeReady(watch.state, snapshot, running)) return
+    const done = await api.git.babysitMerge(watch.checkout, watch.pr, strategy)
+    if (!mounted.current) return
+    if (done.ok) {
+      patchPane(pane.id, (current) => withLine(current, `Every check passed, so Farol merged #${watch.pr} (${strategy}).`))
+      notify(`Merged #${watch.pr}`, done.message)
+      nextAt.current.set(pane.taskId, 0)
+      return
+    }
+    patchPane(pane.id, (current) =>
+      current.kind !== 'agent' || !current.babysit || current.babysit.mergeRefused === done.message
+        ? current
+        : withLine(
+            { ...current, babysit: { ...current.babysit, mergeRefused: done.message } },
+            `Every check passed, but Farol could not merge #${watch.pr}: ${done.message} It tries again later.`
+          )
+    )
+  }
+
+  /** Step the loop on `read`; on a wake, fetch the logs and comments the agent will get; when allowed and green, merge. */
   const step = async (taskId: string, pr: number, read: BabysitRead, pending: boolean): Promise<void> => {
     // The pane may have changed while GitHub answered: step what it holds now.
     const pane = paneFor(taskId)
@@ -147,6 +181,8 @@ export function useBabysit({
       rememberWakeCard(latest.taskId, woke.value.prompt, card)
       wakeRef.current(latest, woke.value.prompt)
     }
+    // MergeNeverWithWake: a step after which it may merge neither woke nor stopped.
+    await mergeIfReady(latest, watch, snapshot, running)
   }
 
   const poll = useCallback(
@@ -289,7 +325,7 @@ export function useBabysit({
 
 /**
  * A chat that watches nothing looks for an open pull request on its branch and starts watching it,
- * with the default budget: every two minutes, and soon after a turn ends, a pull request is opened
+ * with the budget from Settings: every two minutes, and soon after a turn ends, a pull request is opened
  * or a branch is pushed. A pull request the chat already watched and stopped is left alone: a
  * developer's Stop, a spent budget or a held push stay until the developer says otherwise.
  */
@@ -302,7 +338,7 @@ function useAutoBabysit({
 }: {
   tabs: Tab[]
   locate: (pane: AgentPane) => BabysitPlace | undefined
-  auto: { on: boolean; push: boolean }
+  auto: { on: boolean; push: boolean; budget: number }
   begin: (pane: AgentPane, place: BabysitPlace, opts: BabysitStart, known?: PullRequest) => Promise<string | undefined>
   patchPane: (paneId: string, fn: (pane: Pane) => Pane) => void
 }): void {
@@ -328,20 +364,12 @@ function useAutoBabysit({
 
   /** Says in the chat that it watches now, and how to stop it. */
   const announce = useCallback(
-    (paneId: string, pr: number) =>
+    (paneId: string, pr: number, budget: number) =>
       patchPane(paneId, (current) =>
-        current.kind === 'agent'
-          ? {
-              ...current,
-              messages: [
-                ...current.messages,
-                {
-                  role: 'system',
-                  text: `Babysitting #${pr}, this branch's pull request: Farol wakes this chat when a check fails or a reviewer comments, up to ${DEFAULT_BABYSIT_BUDGET} fixes. Send /babysit stop to stop.`
-                }
-              ]
-            }
-          : current
+        withLine(
+          current,
+          `Babysitting #${pr}, this branch's pull request: Farol wakes this chat when a check fails or a reviewer comments, up to ${budget} fixes. Send /babysit stop to stop.`
+        )
       ),
     [patchPane]
   )
@@ -361,8 +389,9 @@ function useAutoBabysit({
         if (!open || !latest || !mounted.current || !autoRef.current.on) return
         if (watch?.state.status === 'watching') return
         if (watch && watch.pr === open.number && samePath(watch.checkout, place.checkout)) return
-        const refused = await begin(latest, place, { budget: DEFAULT_BABYSIT_BUDGET, push: autoRef.current.push, reply: false }, open)
-        if (!refused && mounted.current) announce(latest.id, open.number)
+        const { push, budget } = autoRef.current
+        const refused = await begin(latest, place, { budget, push, reply: false }, open)
+        if (!refused && mounted.current) announce(latest.id, open.number, budget)
       } catch {
         // GitHub did not answer; the next look tries again.
       } finally {

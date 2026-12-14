@@ -30,7 +30,7 @@ import { AI_LABELS, aiFixPrompt, normalizeMode } from '@shared/ai'
 import { trimSlashes } from '@shared/project-groups'
 import { restoredAgentContext } from '@shared/agent-context'
 import { isFinishedPlan, sanitizePlan } from '@shared/questions'
-import { DEFAULT_BABYSIT_BUDGET, extendBabysit, sanitizeBabysitCard, stopBabysit } from '@shared/pr-babysit'
+import { extendBabysit, sanitizeBabysitCard, stopBabysit } from '@shared/pr-babysit'
 import { babysitCommand, takeWakeCard } from './babysit'
 import { useBabysit, type BabysitPlace, type BabysitStart } from './hooks/useBabysit'
 import {
@@ -1935,7 +1935,8 @@ export function ProjectWorkspace({
       const owner = ownerOfPane(pane)
       return owner && placeOfOwner(owner)
     },
-    auto: { on: settings.autoBabysit, push: settings.gitActions }
+    auto: { on: settings.autoBabysit, push: settings.gitActions, budget: settings.babysitBudget },
+    merge: settings.babysitMerge ? settings.babysitMergeStrategy : undefined
   })
   const { pollSoon: pollBabysitSoon, begin: beginBabysit } = babysit
 
@@ -1970,17 +1971,17 @@ export function ProjectWorkspace({
     [patchPane]
   )
 
-  /** After the budget ran out: watch again, with three more fixes. */
+  /** After the budget ran out: watch again, with as many more fixes as Settings gives a watch. */
   const keepBabysitting = useCallback(
     (pane: AgentPane) => {
       patchPane(pane.id, (current) => {
         if (current.kind !== 'agent' || !current.babysit) return current
         const { held: _held, stoppedAt: _stoppedAt, ...watch } = current.babysit
-        return { ...current, babysit: { ...watch, state: extendBabysit(watch.state) } }
+        return { ...current, babysit: { ...watch, state: extendBabysit(watch.state, settings.babysitBudget) } }
       })
       pollBabysitSoon(pane.taskId)
     },
-    [patchPane, pollBabysitSoon]
+    [patchPane, pollBabysitSoon, settings.babysitBudget]
   )
 
   /** `/babysit`, `/babysit #51` or `/babysit stop` in Chat. */
@@ -1994,13 +1995,13 @@ export function ProjectWorkspace({
         else sayInChat(pane.id, 'This chat is not babysitting a pull request.')
         return
       }
-      void startBabysit({ budget: DEFAULT_BABYSIT_BUDGET, push: true, reply: false, ...(command.pr !== undefined ? { pr: command.pr } : {}) }).then(
+      void startBabysit({ budget: settings.babysitBudget, push: true, reply: false, ...(command.pr !== undefined ? { pr: command.pr } : {}) }).then(
         (refused) => {
           if (refused) sayInChat(pane.id, refused)
         }
       )
     },
-    [ensureChat, startBabysit, stopBabysitIn, sayInChat]
+    [ensureChat, startBabysit, stopBabysitIn, sayInChat, settings.babysitBudget]
   )
 
   /**
@@ -3009,6 +3010,7 @@ export function ProjectWorkspace({
                 model={settings.commitMessage.model}
                 {...gitPanel}
                 babysit={{
+                  budget: settings.babysitBudget,
                   watch: chatPane?.babysit,
                   read: chatPane ? babysit.reads[chatPane.taskId] : undefined,
                   turnRunning: !!chatPane && AGENT_LIVE.has(chatPane.status),

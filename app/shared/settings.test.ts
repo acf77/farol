@@ -34,7 +34,10 @@ describe('sanitizeSettings', () => {
       memoryAlertGb: 4,
       autoCleanLeftovers: false,
       gitActions: true,
-      autoBabysit: true
+      autoBabysit: true,
+      babysitBudget: 3,
+      babysitMerge: false,
+      babysitMergeStrategy: 'squash'
     })
   })
 
@@ -62,7 +65,10 @@ describe('sanitizeSettings', () => {
       memoryAlertGb: 4,
       autoCleanLeftovers: false,
       gitActions: true,
-      autoBabysit: true
+      autoBabysit: true,
+      babysitBudget: 3,
+      babysitMerge: false,
+      babysitMergeStrategy: 'squash'
     })
   })
 
@@ -76,6 +82,18 @@ describe('sanitizeSettings', () => {
     expect(sanitizeSettings({}).autoBabysit).toBe(true)
     expect(sanitizeSettings({ autoBabysit: 'no' }).autoBabysit).toBe(true)
     expect(sanitizeSettings({ autoBabysit: false }).autoBabysit).toBe(false)
+  })
+
+  it('never merges unless turned on, and keeps a fix budget from 1 to 20', () => {
+    expect(sanitizeSettings({})).toMatchObject({ babysitMerge: false, babysitMergeStrategy: 'squash', babysitBudget: 3 })
+    expect(sanitizeSettings({ babysitMerge: 'yes' }).babysitMerge).toBe(false)
+    expect(sanitizeSettings({ babysitMerge: true, babysitMergeStrategy: 'rebase', babysitBudget: 12 })).toMatchObject({
+      babysitMerge: true,
+      babysitMergeStrategy: 'rebase',
+      babysitBudget: 12
+    })
+    expect(sanitizeSettings({ babysitMergeStrategy: 'octopus' }).babysitMergeStrategy).toBe('squash')
+    for (const babysitBudget of [0, 21, 2.5, '5']) expect(sanitizeSettings({ babysitBudget }).babysitBudget).toBe(3)
   })
 
   it('keeps memory thresholds and the clean-up switch, and drops junk', () => {
@@ -123,6 +141,9 @@ describe('sanitizeSettings', () => {
       autoCleanLeftovers: false,
       gitActions: true,
       autoBabysit: true,
+      babysitBudget: 3,
+      babysitMerge: false,
+      babysitMergeStrategy: 'squash',
       openrouter: {
         autoPinned: true,
         pinned: ['openai/gpt-4o'],

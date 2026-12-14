@@ -68,6 +68,7 @@ describe('GitPane babysit row', () => {
   }
   const github = { available: true, prs: [pr] } as unknown as Props['github']
   const babysit = (over: Partial<NonNullable<Props['babysit']>> = {}): NonNullable<Props['babysit']> => ({
+    budget: 3,
     turnRunning: false,
     onStart: vi.fn(async () => undefined),
     onStop: vi.fn(),
@@ -85,6 +86,15 @@ describe('GitPane babysit row', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Start babysitting' }))
     expect(on.onStart).toHaveBeenCalledWith({ budget: 5, push: true, reply: true })
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Start babysitting' })).toBeNull())
+  })
+
+  it("starts the form on the budget from Settings, offered beside the usual ones", () => {
+    const on = babysit({ budget: 8 })
+    mount(clean, { github, babysit: on })
+    fireEvent.click(screen.getByRole('button', { name: 'Pull request' }))
+    fireEvent.click(screen.getByRole('button', { name: /Babysit in Chat/ }))
+    expect(screen.getAllByRole('radio').map((radio) => radio.textContent)).toEqual(['1', '3', '5', '8'])
+    expect(screen.getByRole('radio', { name: '8' }).getAttribute('aria-checked')).toBe('true')
   })
 
   it('keeps the form open with the reason when it cannot start', async () => {

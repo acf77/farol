@@ -521,6 +521,22 @@ describe('mergePullRequest', () => {
     expect(sent).toEqual({ merge_method: 'squash' })
   })
 
+  it('merges for babysitting only the pull request it watches', async () => {
+    view = pullRequest({}, green)
+    let calls = 0
+    rest.set('PUT /repos/acme/repo/pulls/9/merge', () => {
+      calls++
+      return reply({ merged: true, message: 'Pull Request successfully merged' })
+    })
+    await expect(mergePullRequest('/repo', 'squash', 8)).resolves.toEqual({
+      ok: false,
+      message: "Pull request #8 is no longer this branch's open pull request."
+    })
+    expect(calls).toBe(0)
+    await expect(mergePullRequest('/repo', 'squash', 9)).resolves.toMatchObject({ ok: true })
+    expect(calls).toBe(1)
+  })
+
   it('shows why GitHub refused the merge', async () => {
     view = pullRequest({}, green)
     rest.set('PUT /repos/acme/repo/pulls/9/merge', () => reply({ message: 'Pull Request is not mergeable' }, 405))

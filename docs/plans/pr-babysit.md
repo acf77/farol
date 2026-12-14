@@ -6,7 +6,7 @@ Status: built on `feat/pr-babysit`, except the Board card and the Paper artboard
 
 Once a branch has a pull request, the chat that owns the branch can watch it. When checks fail or a reviewer comments, Farol wakes the chat's agent with the failures, their logs and the comments. The agent fixes them on the branch, validation runs, and the fix goes up. The developer sees what is being watched, why the agent woke, and why it stopped, without opening GitHub.
 
-Babysitting never merges, and never acts on a pull request other than the branch's own.
+Babysitting never acts on a pull request other than the branch's own. The agent never merges. Farol merges only when the developer turns on **Merge when every check passes** (Settings › Version control, off by default): then, between turns, once every check passed and nothing new waits for the agent (`mergeReady`, theorems 20 to 23 in `FarolPr.dfy`), it merges the watched pull request with the chosen method. GitHub's branch protection still applies; a refused merge is said once in the chat and tried again on a later poll. The number of fixes a watch makes before it asks the developer is set there too (1 to 20, default 3).
 
 ## Where it lives
 

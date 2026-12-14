@@ -3,7 +3,8 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { activePromptCount, type CustomPromptSet } from '@shared/custom-prompts'
 import type { ProviderKey } from '@shared/ai'
-import type { AgentMode, AppSettings, ModelChoice, SettingsResult } from '@shared/types'
+import type { AgentMode, AppSettings, MergeStrategy, ModelChoice, SettingsResult } from '@shared/types'
+import { babysitBudget, MAX_BABYSIT_BUDGET } from '@shared/pr-babysit'
 import {
   AI_LABELS,
   normalizeOpenRouterAgent,
@@ -56,10 +57,11 @@ interface Props {
   projectName?: string
 }
 
-type PageKey = 'general' | 'prompts' | 'models' | 'fallbacks' | 'openrouter' | 'keys' | 'jev' | 'usage'
+type PageKey = 'general' | 'git' | 'prompts' | 'models' | 'fallbacks' | 'openrouter' | 'keys' | 'jev' | 'usage'
 
 const PAGES: readonly { value: PageKey; label: string }[] = [
   { value: 'general', label: 'General' },
+  { value: 'git', label: 'Version control' },
   { value: 'prompts', label: 'Custom prompts' },
   { value: 'models', label: 'Models' },
   { value: 'fallbacks', label: 'Fallbacks' },
@@ -68,6 +70,87 @@ const PAGES: readonly { value: PageKey; label: string }[] = [
   { value: 'jev', label: 'Jev' },
   { value: 'usage', label: 'Usage' }
 ]
+
+const MERGE_OPTIONS: { value: MergeStrategy; label: string }[] = [
+  { value: 'squash', label: 'Squash' },
+  { value: 'merge', label: 'Merge' },
+  { value: 'rebase', label: 'Rebase' }
+]
+
+/** Git for agents, and how chats babysit their branch's pull request. */
+function VersionControlSection({ settings, onSettings }: { settings: AppSettings; onSettings: (next: AppSettings) => void }) {
+  return (
+    <>
+      <Group title="Agents">
+        <Rows>
+          <Setting
+            title="Let agents use Git"
+            hint="Agents can ask Farol to commit the files they changed, push, and open pull requests; a pipeline bound to the action runs first. Off: Farol refuses every request, in every project on this machine."
+          >
+            <Switch size="settings"
+              label="Let agents use Git"
+              checked={settings.gitActions}
+              onChange={(gitActions) => onSettings({ ...settings, gitActions })}
+            />
+          </Setting>
+        </Rows>
+      </Group>
+      <Group title="Babysit pull requests">
+        <Rows>
+          <Setting
+            title="Babysit on its own"
+            hint="When a chat's branch has an open pull request, the chat watches it and wakes the agent when a check fails or a reviewer comments. Fixes are pushed while agents can use Git. Off: start it from the pull request view or with /babysit."
+          >
+            <Switch size="settings"
+              label="Babysit on its own"
+              checked={settings.autoBabysit}
+              onChange={(autoBabysit) => onSettings({ ...settings, autoBabysit })}
+            />
+          </Setting>
+          <Setting
+            title="Fixes before it asks you"
+            hint={`How many times a watch wakes the agent to fix checks or answer reviewers before it stops and asks you, from 1 to ${MAX_BABYSIT_BUDGET}. Keep going adds as many again.`}
+          >
+            <input
+              type="number"
+              min={1}
+              max={MAX_BABYSIT_BUDGET}
+              step={1}
+              aria-label="Fixes before it asks you"
+              value={settings.babysitBudget}
+              onChange={(e) => {
+                const n = Number(e.target.value)
+                if (babysitBudget(n) === n) onSettings({ ...settings, babysitBudget: n })
+              }}
+              style={{ ...field, width: 64, textAlign: 'center', fontFamily: mono, fontSize: 12, lineHeight: '16px' }}
+            />
+          </Setting>
+          <Setting
+            title="Merge when every check passes"
+            hint="Farol merges the watched pull request once every check passed, no turn runs and nothing new waits for the agent. GitHub's own rules, such as required reviews, still apply, and the agent itself never merges."
+          >
+            <Switch size="settings"
+              label="Merge when every check passes"
+              checked={settings.babysitMerge}
+              onChange={(babysitMerge) => onSettings({ ...settings, babysitMerge })}
+            />
+          </Setting>
+          {settings.babysitMerge && (
+            <Setting title="Merge method" hint="How Farol merges a pull request it babysits.">
+              <SegmentedControl size="settings"
+                label="Merge method"
+                options={MERGE_OPTIONS}
+                value={settings.babysitMergeStrategy}
+                onChange={(babysitMergeStrategy) => onSettings({ ...settings, babysitMergeStrategy })}
+                style={{ width: 220 }}
+              />
+            </Setting>
+          )}
+        </Rows>
+      </Group>
+    </>
+  )
+}
 
 const OPENROUTER_AGENT_OPTIONS = OPENROUTER_AGENTS.map((value) => ({
   value,
@@ -1164,26 +1247,6 @@ export default function SettingsPage({
                         onChange={(autoCleanLeftovers) => onSettings({ ...settings, autoCleanLeftovers })}
                       />
                     </Setting>
-                    <Setting
-                      title="Let agents use Git"
-                      hint="Agents can ask Farol to commit the files they changed, push, and open pull requests; a pipeline bound to the action runs first. Off: Farol refuses every request, in every project on this machine."
-                    >
-                      <Switch size="settings"
-                        label="Let agents use Git"
-                        checked={settings.gitActions}
-                        onChange={(gitActions) => onSettings({ ...settings, gitActions })}
-                      />
-                    </Setting>
-                    <Setting
-                      title="Babysit pull requests"
-                      hint="When a chat's branch has an open pull request, the chat watches it and wakes the agent when a check fails or a reviewer comments, up to three fixes. Fixes are pushed while agents can use Git; it never merges. Off: start it from the pull request view or with /babysit."
-                    >
-                      <Switch size="settings"
-                        label="Babysit pull requests"
-                        checked={settings.autoBabysit}
-                        onChange={(autoBabysit) => onSettings({ ...settings, autoBabysit })}
-                      />
-                    </Setting>
                   </Rows>
                 </Group>
                 {import.meta.env.DEV && (
@@ -1204,6 +1267,8 @@ export default function SettingsPage({
                 )}
               </>
             )}
+
+            {page === 'git' && <VersionControlSection settings={settings} onSettings={onSettings} />}
 
             {page === 'prompts' && (
               <CustomPromptsSection
