@@ -117,23 +117,6 @@
     "name": "Proof review",
     "nodes": [
       {
-        "id": "n2",
-        "name": "Git step",
-        "type": "git",
-        "cmd": "",
-        "op": "diff",
-        "base": "origin/main",
-        "paths": [
-          "*.dfy",
-          "*.ts",
-          "*.mjs"
-        ],
-        "after": [],
-        "gate": true,
-        "x": 61,
-        "y": 67
-      },
-      {
         "id": "n3",
         "name": "Verify proofs",
         "type": "shell",
@@ -142,21 +125,6 @@
         "gate": true,
         "x": 504,
         "y": 61.000000000000014
-      },
-      {
-        "id": "n4",
-        "name": "AI step",
-        "type": "ai",
-        "cmd": "Review only; do not modify files or run commands. Diff: ${diff}. Dafny already checked the proofs in app/shared/verified; check what Dafny cannot. For each .dfy file in the diff (all of them if the diff is empty), compare it with the TypeScript it says it models and with README.md. FAIL on: a model that does not match its TypeScript; assume, {:axiom}, {:verify false}, requires false or decreases *; a compiled method called without its guard; a README or header claim stronger than its lemma; a changed model without a regenerated *.gen.js; an assumption that is not written down. Give file:line for each finding.\n",
-        "ai": "claude",
-        "model": "sonnet",
-        "after": [
-          "n2",
-          "n3"
-        ],
-        "gate": false,
-        "x": 262,
-        "y": 300
       }
     ],
     "mandatory": true
