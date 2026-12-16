@@ -158,7 +158,8 @@ that tab stops watching without cancelling the run.
   In `app/.env.local`, set `MAIN_VITE_GITHUB_CLIENT_ID` to the public client ID
   and `MAIN_VITE_GITHUB_APP_SLUG` to the name after `github.com/apps/` in the
   app's public URL. Restart the dev server. For release builds use the repository
-  Actions variables `GITHUB_CLIENT_ID` and `GITHUB_APP_SLUG`. The desktop process
+  Actions variables `FAROL_GITHUB_CLIENT_ID` and `FAROL_GITHUB_APP_SLUG` (GitHub
+  refuses variable names that start with `GITHUB_`); the release build fails without them. The desktop process
   also reads the two `MAIN_VITE_` variables at launch if unset at build time.
 
 - **Remote pipelines** — set *Runs on* to *Remote* in the pipeline editor and the

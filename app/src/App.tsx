@@ -2231,9 +2231,8 @@ export function ProjectWorkspace({
       const tabId = `run:${pipelineId}:${branch}`
       setEditor((ed) => (ed?.id === pipelineId ? null : ed))
       setDetailLogs([])
+      // The log tab is made in the background; the terminal opens only when asked (openRunLogs).
       setTabs((prev) => (prev.some((tab) => tab.id === tabId) ? prev : [...prev, runLogTab(p, pipelineId, branch, cwd)]))
-      setActiveTab(tabId)
-      reveal('terminal')
 
       const runtimeId = runtimePipelineId(pipelineId)
       const gen = (runStartGen.current[pipelineId] = (runStartGen.current[pipelineId] ?? 0) + 1)

@@ -66,12 +66,19 @@ jobs:
           git tag "${{ steps.version.outputs.tag }}"
           git push origin "${{ steps.version.outputs.tag }}"
 
+      # GitHub refuses variable names that start with GITHUB_, so the GitHub App's
+      # public values live in FAROL_GITHUB_CLIENT_ID and FAROL_GITHUB_APP_SLUG.
+      # Without them the app can never sign in to GitHub, so the build stops.
       - name: Build
         if: steps.version.outputs.release == 'true'
-        run: bun run release
+        run: |
+          for name in MAIN_VITE_GITHUB_CLIENT_ID MAIN_VITE_GITHUB_APP_SLUG; do
+            [ -n "${!name}" ] || { echo "::error::$name is empty: set the repository Actions variable FAROL_${name#MAIN_VITE_}"; exit 1; }
+          done
+          bun run release
         env:
-          MAIN_VITE_GITHUB_APP_SLUG: ${{ vars.GITHUB_APP_SLUG }}
-          MAIN_VITE_GITHUB_CLIENT_ID: ${{ vars.GITHUB_CLIENT_ID }}
+          MAIN_VITE_GITHUB_APP_SLUG: ${{ vars.FAROL_GITHUB_APP_SLUG }}
+          MAIN_VITE_GITHUB_CLIENT_ID: ${{ vars.FAROL_GITHUB_CLIENT_ID }}
 
       # electron-builder uploads in parallel and can split the files over several
       # draft releases, so it only builds; gh publishes one release with every file.
