@@ -58,7 +58,7 @@ describe('workspace layout', () => {
     expect(viewOf(showView(preset, 'browser').root)).toBe('browser')
     expect(viewOf(showView(preset, 'split').root)).toBe('split')
     expect(viewOf(closeSurface(preset, 'browser').root)).toBe('chat')
-    expect(viewOf(revealSurface(preset, 'terminal').root)).toBeNull()
+    expect(viewOf(revealSurface(preset, 'terminal').root)).toBe('split')
     expect(viewOf(revealSurface(showView(defaultLayout(), 'code'), 'browser').root)).toBeNull()
   })
 
@@ -103,6 +103,17 @@ describe('workspace layout', () => {
     expect(l.focus).toBe('terminal')
     const again = revealSurface(l, 'terminal')
     expect(again).toBe(l)
+  })
+
+  it('swaps a hidden surface into a split instead of adding a pane, keeping the pane in use', () => {
+    const split = resizeSplit({ ...showView(defaultLayout(), 'split'), focus: 'chat' }, 'w1', 70)
+    const l = revealSurface(split, 'board')
+    expect(computeLayout(l.root).panes).toEqual([
+      { id: 'chat', x: 0, y: 0, w: 70, h: 100 },
+      { id: 'board', x: 70, y: 0, w: 30, h: 100 }
+    ])
+    expect(l.focus).toBe('board')
+    expect(surfacesOf(revealSurface({ ...split, focus: 'terminal' }, 'code').root)).toEqual(['code', 'terminal'])
   })
 
   it('closes a surface into its sibling but never the last one', () => {

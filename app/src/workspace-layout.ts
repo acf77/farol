@@ -74,11 +74,20 @@ export function showView(layout: WorkspaceLayout, view: View): WorkspaceLayout {
   return { root, focus: surfaces.includes(layout.focus) ? layout.focus : surfaces[0] }
 }
 
-/** Put a surface on screen beside whatever is showing, and focus it. */
+const replaceLeaf = (n: PaneNode, from: string, to: string): PaneNode =>
+  n.t === 'leaf' ? (n.id === from ? leaf(to) : n) : { ...n, a: replaceLeaf(n.a, from, to), b: replaceLeaf(n.b, from, to) }
+
+/**
+ * Put a surface on screen and focus it. A single surface gets it beside; a split
+ * keeps its shape and swaps the surface into the last pane the user is not working in.
+ */
 export function revealSurface(layout: WorkspaceLayout, surface: Surface): WorkspaceLayout {
-  if (surfacesOf(layout.root).includes(surface)) {
+  const showing = surfacesOf(layout.root)
+  if (showing.includes(surface)) {
     return layout.focus === surface ? layout : { ...layout, focus: surface }
   }
+  const replaced = [...showing].reverse().find((s) => s !== layout.focus)
+  if (replaced) return { root: replaceLeaf(layout.root, replaced, surface), focus: surface }
   const root: PaneNode = {
     t: 'split',
     id: nextSplitId(layout.root),
