@@ -97,6 +97,12 @@ export interface BabysitCard {
 
 /** A chat watching its branch's pull request. Saved with the chat, so a restart resumes watching. */
 export interface BabysitWatch {
+  /** Repository watches have a dedicated chat even before their first worktree. */
+  repo?: string
+  headRepo?: string
+  merge?: boolean
+  paused?: boolean
+  worktree?: string
   branch: string
   /** The checkout the chat works in: where Farol reads the pull request and its Git actions run. */
   checkout: string
@@ -223,6 +229,9 @@ export function sanitizeBabysitWatch(raw: unknown): BabysitWatch | undefined {
   if (!state || pr === undefined || !branch || !checkout) return undefined
   const woke = isObj(raw.woke) ? raw.woke : undefined
   return defined({
+    ...(str(raw.repo) && str(raw.headRepo) ? {
+      repo: str(raw.repo), headRepo: str(raw.headRepo), merge: raw.merge === true, paused: raw.paused === true, worktree: str(raw.worktree)
+    } : {}),
     branch,
     checkout,
     pr,

@@ -1,3 +1,6 @@
+import { createHash } from 'node:crypto'
+import { validRepository, type PrTarget } from '../shared/pr-target'
+import { branchNameError } from '../shared/worktree'
 import { execCli } from './exec-cli'
 import { CHECKOUT_LOCKED, checkoutLocked, trackWork } from './checkout-lock'
 import fs from 'fs'
@@ -104,7 +107,8 @@ async function gitRemote(
 ): Promise<{ code: number; out: string; err: string }> {
   const push = args[0] === 'push'
   const named = remote ?? (await upstreamRemote(cwd))
-  const env = named && (await isGithubHttps(cwd, named, push)) ? await githubGitEnv() : undefined
+  const direct = named?.startsWith('https://github.com/') && args.includes(named)
+  const env = named && (direct || await isGithubHttps(cwd, named, push)) ? await githubGitEnv() : undefined
   if (!env) return git(cwd, push ? args : ['-c', `core.hooksPath=${os.devNull}`, ...args], timeout)
   // A fetch runs no hook. A push runs its hooks through shims that drop the grant, which git may never spend.
   const shield = push ? shieldHooks(await hooksInfo(cwd)) : undefined
@@ -166,6 +170,8 @@ export async function alone<T>(cwd: string, task: () => Promise<T>): Promise<T> 
  * so none is committed. A caller with no scope (the Git panel, an MCP tool) holds nothing fixed.
  */
 export interface GitScope {
+  taskId?: string
+  onValidated?: (sha:string) => void
   branch: string | undefined
   tree: string | undefined
   /** No validated snapshot exists to check a commit against (a request over the bridge). */
@@ -1239,7 +1245,10 @@ async function commitChecked(cwd: string, text: string, scope: GitScope | undefi
   const bad = listed.code === 0
     ? await scopeError(cwd, scope, selected, listed.out.split('\0').filter(Boolean), ['diff-tree', '-r'], [head])
     : 'Could not read the committed files.'
-  if (!bad) return done
+  if (!bad) {
+    scope.onValidated?.(head)
+    return done
+  }
   // Undo the commit only while HEAD is still it: the old-value check makes update-ref fail instead of
   // moving a branch another process advanced. The index keeps what the hook staged.
   const parent = (await git(cwd, ['rev-parse', '--verify', '-q', `${head}^`])).out.trim()
@@ -1320,7 +1329,7 @@ async function commitAllNow(
   const done = await commitChecked(cwd, text, scope, selected)
   if (!done.ok) {
     if ('committed' in done && done.committed) return { ok: false, error: done.message }
-    return failedCommit(cwd, added, removed, done.message, 'Commit failed', done.hookRun, saved, [...selected, ...removed])
+    return failedCommit(cwd, added, removed, done.message, 'Commit failed', 'hookRun' in done ? done.hookRun : undefined, saved, [...selected, ...removed])
   }
   await keepStaged(cwd, saved, removed)
   return { ok: true, message: text }
@@ -1387,4 +1396,99 @@ export class HeadWatcher {
     for (const watcher of this.watchers.values()) watcher.close()
     this.watchers.clear()
   }
+}
+
+function githubRemote(repo: string): string {
+  if (!validRepository(repo)) throw new Error('Invalid repository')
+  return 'https://github.com/' + repo + '.git'
+}
+
+export function watchBranch(number: number, task: string) {
+  return 'farol/pr-' + number + '-' + createHash('sha256').update(task).digest('hex').slice(0, 16)
+}
+
+export async function watchTree(cwd: string, target: PrTarget, task: string, busy: (dir: string) => boolean): Promise<WorktreeResult> {
+  const sha = target.headRefOid
+  if (!/^[0-9a-f]{40}$/.test(sha) || branchNameError(target.headRefName)) return { ok: false, message: 'Invalid PR revision.' }
+  const branch = watchBranch(target.number, task)
+  const root = await resolveWorktreeRoot(cwd)
+  if ('message' in root) return { ok: false, message: root.message }
+  const listed = await git(cwd, ['worktree', 'list', '--porcelain'])
+  if (listed.code !== 0) return { ok: false, message: 'Could not list worktrees.' }
+  const trees = parseWorktreeList(listed.out)
+  const existing = trees.find((t) => t.branch === branch)
+  if (existing && (existing === trees[0] || realPath(existing.path) === realPath(root.toplevel) || busy(existing.path)))
+    return { ok: false, message: 'PR worktree is in use.' }
+  const remote = githubRemote(target.repo)
+  const fetched = await gitRemote(
+    cwd,
+    ['fetch', '--no-tags', '--no-write-fetch-head', '--', remote, 'refs/pull/' + target.number + '/head'],
+    120000,
+    remote
+  )
+  if (fetched.code || (await git(cwd, ['cat-file', '-e', sha + '^{commit}'])).code)
+    return { ok: false, message: 'Could not fetch the selected PR revision.' }
+  return openWatchTree(cwd, root.toplevel, trees, existing?.path, branch, sha)
+}
+
+async function openWatchTree(
+  cwd: string,
+  top: string,
+  trees: WorktreeEntry[],
+  existing: string | undefined,
+  branch: string,
+  sha: string
+): Promise<WorktreeResult> {
+  let dir = existing
+  if (!dir) {
+    const dest = await resolveWorktreeDest(top, branch, undefined, primaryRepoFolderName(top, trees))
+    if (!('dest' in dest)) return { ok: false, message: 'PR worktree folder is occupied.' }
+    const args = (await refExists(cwd, 'refs/heads/' + branch)) ? [dest.dest, branch] : ['--no-track', '-b', branch, dest.dest, sha]
+    const add = await git(cwd, ['-c', 'core.hooksPath=' + os.devNull, 'worktree', 'add', ...args], 120000)
+    if (add.code) return { ok: false, message: 'Cannot create the PR worktree. Check for an existing local branch.' }
+    dir = dest.dest
+  }
+  return checkWatchTree(realPath(dir), branch, sha)
+}
+
+async function checkWatchTree(dir: string, branch: string, sha: string): Promise<WorktreeResult> {
+  const clean = await git(dir, ['status', '--porcelain'])
+  if (clean.code || clean.out || (await currentBranch(dir)) !== branch)
+    return { ok: false, message: 'PR worktree has local changes or moved. Inspect it before continuing.' }
+  if ((await git(dir, ['rev-parse', 'HEAD'])).out.trim() !== sha) {
+    const moved = await git(dir, ['-c', 'core.hooksPath=' + os.devNull, 'merge', '--ff-only', sha], 120000)
+    if (moved.code || (await git(dir, ['rev-parse', 'HEAD'])).out.trim() !== sha)
+      return { ok: false, message: 'PR worktree has diverged. Local commits were preserved.' }
+  }
+  return { ok: true, path: dir, branch, message: '' }
+}
+
+/** Called under the deletion lock. Normal tracked git commands cannot run there. */
+export async function removeCleanWatchTree(dir: string, branch: string) {
+  const run = (args: string[]) => execCli('git', dir, args, 10000)
+  const head = await run(['symbolic-ref', '-q', 'HEAD'])
+  const status = await run(['status', '--porcelain', '--ignored', '--untracked-files=all'])
+  if (head.code || head.out.trim() !== 'refs/heads/' + branch || status.code || status.out)
+    return { ok: false, message: 'The branch moved or the worktree has local or ignored files. Inspect it before removal.' }
+  return removeWorktree(dir)
+}
+
+export async function watchHead(dir: string): Promise<string> {
+  return (await git(dir, ['rev-parse', 'HEAD'])).out.trim()
+}
+
+export async function pushWatch(dir: string, target: PrTarget, commit: string, scope: GitScope) {
+  const blocked = await refusal(dir, scope)
+  if (
+    blocked ||
+    !/^[0-9a-f]{40}$/.test(commit) ||
+    branchNameError(target.headRefName) ||
+    (await watchHead(dir)) !== commit ||
+    (await git(dir, ['rev-parse', commit + '^'])).out.trim() !== target.headRefOid
+  ) {
+    return { ok: false, refused: true as const, message: blocked || 'The validated PR commit changed.' }
+  }
+  const remote = githubRemote(target.headRepo)
+  const result = await gitRemote(dir, ['push', '--', remote, commit + ':refs/heads/' + target.headRefName], 120000, remote)
+  return { ok: result.code === 0, message: result.code ? 'GitHub refused the PR push.' : 'Pushed to ' + target.headRefName }
 }

@@ -104,6 +104,7 @@ describe('Git actions a managed Chat asks for', () => {
     const [cwd, action, scope] = gitRun.mock.calls[0]!
     expect(cwd).toBe(repo)
     // The commit is held to the working copy validation saw: a git tree of it, taken when the attempt ended.
+    expect(scope.taskId).toBe('task-1')
     expect(scope.tree).toMatch(/^[0-9a-f]{40,64}$/)
     expect(action).toMatchObject({ action: 'commit', message: 'feat: rename widget' })
     expect(action.action === 'commit' && [...(action.files ?? [])].sort()).toEqual(['app.ts', 'new.ts'])
@@ -271,6 +272,19 @@ describe('Git actions a managed Chat asks for', () => {
     expect(vi.mocked(execute).mock.calls[1]![1]).toContain('Farol could not read a FAROL_GIT: line.')
     expect(gitRun).toHaveBeenCalledTimes(1)
     expect(gitRun.mock.calls[0]![1]).toEqual({ action: 'push' })
+  })
+
+  it('reserves the active watch checkout and excludes shell fallback from its prompt', async () => {
+    const execute = agent(['FAROL_PIPELINES: []'])
+    const { controller, completed } = setup(execute, {
+      request: { ...request(), id: 'repo-x:agent:pr-watch:00000000-0000-4000-8000-000000000000:52' }
+    })
+    expect(controller.busyIn(repo)).toBe(true)
+    await completed()
+    expect(controller.busyIn(repo)).toBe(false)
+    const prompt = vi.mocked(execute).mock.calls[0]![4]?.appendSystemPrompt
+    expect(prompt).toContain('Never use git or gh in the shell')
+    expect(prompt).not.toContain('only as a fallback')
   })
 
   it('keeps the Git rule when actions are off and refuses requests without another route', async () => {

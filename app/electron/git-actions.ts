@@ -1,3 +1,4 @@
+import type { WatchBinding } from './pr-babysit'
 import path from 'path'
 import { formatGitStatus, parseGitAction, prTargetRefusal, type GitAction, type GitActionResult } from '../shared/git-action'
 import { isSecretPath } from '../shared/git-status'
@@ -5,8 +6,8 @@ import { gitArgs, gitNamesArgs } from '../shared/git-step'
 import { cutJobLog, cutToLimit, formatPrComments, formatPrView } from '../shared/pull-request'
 import { execCli } from './exec-cli'
 import { isInside, realPath } from './confine'
-import { alone, commitAll, currentBranch, info as gitInfo, push, refusal, repoRoot, status, type GitScope } from './git'
-import { commentOnPullRequest, createPullRequest, editPullRequest, jobLog, openPullRequest, pullRequestComments, type Answer } from './github'
+import { watchHead, pushWatch, alone, commitAll, currentBranch, info as gitInfo, push, refusal, repoRoot, status, type GitScope } from './git'
+import { selectedPr, commentOnPullRequest, createPullRequest, editPullRequest, jobLog, openPullRequest, pullRequestComments, type Answer } from './github'
 
 /**
  * Perform one Git action for an agent, the way the Git panel would. Commit and push go
@@ -135,9 +136,12 @@ async function openPullRequestFor(root: string, request: Extract<GitAction, { ac
   return { ok: true, message: `Opened pull request #${made.number}${title}${url}` }
 }
 
-/** A pull request action, on the checked-out branch's open pull request only (prTargetRefusal). */
-async function pullRequestAction(root: string, request: PrAction): Promise<GitActionResult> {
-  const found = await openPullRequest(root)
+/** Ordinary actions use the branch PR. A repository watch must revalidate its pinned revision. */
+async function pullRequestAction(root: string, request: PrAction, binding?: WatchBinding): Promise<GitActionResult> {
+  const repo: [string] | [] = binding ? [binding.target.repo] : []
+  const found = binding
+    ? await selectedPr(root, binding.target, request.action === 'comment_pr' ? 'reply' : 'watch')
+    : await openPullRequest(root)
   if (!found.ok) return found
   const pr = found.value
   const refused = prTargetRefusal(request, pr && { number: pr.number, jobs: pr.checks.flatMap((check) => check.job ?? []) })
@@ -153,15 +157,15 @@ async function pullRequestAction(root: string, request: PrAction): Promise<GitAc
     case 'pr_view':
       return { ok: true, message: formatPrView(pr) }
     case 'pr_comments':
-      return told(await pullRequestComments(root, number), formatPrComments)
+      return told(await pullRequestComments(root, number, ...repo), formatPrComments)
     case 'ci_log':
-      return told(await jobLog(root, request.job), (log) => `Log of job ${request.job}:\n${cutJobLog(log)}`)
+      return told(await jobLog(root, request.job, ...repo), (log) => `Log of job ${request.job}:\n${cutJobLog(log)}`)
     case 'edit_pr': {
       const { action: _, ...edit } = request
       return told(await editPullRequest(root, number, edit), (url) => `Pull request #${number} updated${url ? `: ${url}` : '.'}`)
     }
     case 'comment_pr':
-      return commented(await commentOnPullRequest(root, number, request.body, request.replyTo), number, request.replyTo)
+      return commented(await commentOnPullRequest(root, number, request.body, request.replyTo, ...repo), number, request.replyTo)
   }
 }
 
@@ -174,7 +178,8 @@ export async function performGitAction(
   cwd: string,
   request: GitAction,
   checkout: string,
-  scope?: GitScope
+  scope?: GitScope,
+  binding?: WatchBinding
 ): Promise<GitActionResult> {
   const parsed = parseGitAction(request)
   if ('error' in parsed) return { ok: false, message: parsed.error }
@@ -183,7 +188,15 @@ export async function performGitAction(
   if (!root) return { ok: false, message: 'This folder is not in a Git repository.' }
   const home = await ownedHome(checkout, root)
   if (!home) return { ok: false, message: 'This folder is in a repository that is not part of the open project.' }
-  const at = within(home, root)
+  if (binding && (!scope || binding.dir !== root || scope.branch !== binding.branch)) return denied
+  if (binding && request.action !== 'comment_pr' && (await refusal(root, scope))) return denied
+  return dispatchAction(within(home, root), request, scope, binding)
+}
+
+const denied: GitActionResult = { ok: false, refused: true, message: 'This action is outside the selected PR or its permissions.' }
+
+async function dispatchAction(at: Within, request: GitAction, scope?: GitScope, binding?: WatchBinding): Promise<GitActionResult> {
+  const { root } = at
   switch (request.action) {
     case 'diff':
     case 'log':
@@ -194,20 +207,52 @@ export async function performGitAction(
       return { ok: true, message: formatGitStatus(git.branch, st) }
     }
     case 'commit':
+      if (binding) return watchAction(at, request, scope, binding)
       return commit(at, request.message, request.files ?? [], scope)
     case 'push':
+      if (binding) return watchAction(at, request, scope, binding)
       return pushBranch(root, scope)
     case 'pr_view':
     case 'pr_comments':
     case 'ci_log':
-      return pullRequestAction(root, request)
+      return pullRequestAction(root, request, binding)
     case 'create_pr':
     case 'edit_pr':
     case 'comment_pr':
+      if (binding && (request.action !== 'comment_pr' || !binding.reply)) return denied
       // A write takes its turn on the checkout like a commit or a push, and is refused in that turn the same way.
       return alone(root, async () => {
         const refused = await refusal(root, scope)
-        return refused ? { ok: false, message: refused } : pullRequestAction(root, request)
+        return refused ? { ok: false, message: refused } : pullRequestAction(root, request, binding)
       })
   }
+}
+
+async function watchAction(
+  at: Within,
+  request: Extract<GitAction, { action: 'commit' | 'push' }>,
+  scope: GitScope | undefined,
+  binding: WatchBinding
+): Promise<GitActionResult> {
+  const { root } = at
+  if (!scope) return denied
+  if (request.action === 'push') {
+    const commit = binding.commit
+    if (!binding.push || !commit) return denied
+    return alone(root, async () => {
+      const fresh = await selectedPr(root, binding.target, 'push')
+      if (!fresh.ok) return denied
+      const pushed = await pushWatch(root, binding.target, commit, scope)
+      if (pushed.ok) binding.target = { ...binding.target, headRefOid: commit }
+      return pushed
+    })
+  }
+  const fresh = await selectedPr(root, binding.target)
+  if (!fresh.ok || (await watchHead(root)) !== binding.target.headRefOid) return denied
+  return commit(at, request.message, request.files ?? [], {
+    ...scope,
+    onValidated: (sha) => {
+      binding.commit = sha
+    }
+  })
 }

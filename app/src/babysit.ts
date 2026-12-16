@@ -79,6 +79,7 @@ function stoppedLine(watch: BabysitWatch, read: BabysitRead | undefined): Babysi
 export function babysitLine(watch: BabysitWatch, read: BabysitRead | undefined, turnRunning: boolean): BabysitLine {
   const { state, pr } = watch
   if (state.status === 'stopped') return stoppedLine(watch, read)
+  if (watch.paused) return {tone:'quiet',words:'Paused'}
   if (watch.waking && turnRunning && watch.woke) return { tone: 'watching', words: `Fixing ${wokeOn(watch.woke)}` }
   if (!read) return { tone: 'watching', words: `Checking #${pr}…` }
   const checks = read.checks

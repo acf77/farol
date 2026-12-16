@@ -22,7 +22,7 @@ describe('SidebarTabs', () => {
   it('lists Pipelines and Changes, marking the active one', () => {
     mount('changes')
     expect(screen.getByRole('tablist')).toBeTruthy()
-    expect(screen.getAllByRole('tab').map((el) => el.textContent)).toEqual(['Pipelines', 'Changes'])
+    expect(screen.getAllByRole('tab').map((el) => el.textContent)).toEqual(['Pipelines', 'Changes', 'PRs'])
     expect(changesTab().getAttribute('aria-selected')).toBe('true')
     expect(screen.getByRole('tab', { name: 'Pipelines' }).getAttribute('aria-selected')).toBe('false')
   })

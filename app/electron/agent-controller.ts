@@ -98,6 +98,7 @@ import {
   type ControlLineState
 } from '../shared/control-line'
 import { formatGitResult, gitActionRefusal, gitActionsFrom, isGitReadAction, GIT_ACTION_NAMES, type GitAction, type GitActionResult } from '../shared/git-action'
+import { isWatchTask } from '../shared/pr-target'
 import { alone, repoRoot, type GitScope } from './git'
 import { isInside, realPath } from './confine'
 import { execCli } from './exec-cli'
@@ -1792,6 +1793,10 @@ export class AgentController {
     return waitUntil(() => !ids.some((id) => this.tasks.has(id)), timeoutMs)
   }
 
+  busyIn(dir: string): boolean {
+    return [...this.tasks.values()].some(task => (task.running || task.pendingQuestions) && insideCheckout(dir,task.request.cwd))
+  }
+
   /** Chats the main process still holds, whatever their state. */
   taskIds(): string[] {
     return [...this.tasks.keys()]
@@ -2361,6 +2366,7 @@ export class AgentController {
     if (errors.length) return { message: `Farol could not read a ${GIT_MARKER} line. ${errors.join(' ')} Send it again.` }
     if (!actions.length) return undefined
     const scope: GitScope = {
+      taskId: task.request.id,
       branch: task.turnBranch,
       tree: task.validatedTree,
       signal: task.abort.signal
@@ -3006,7 +3012,9 @@ export class AgentController {
     if (task.request.mode === 'plan') return `${rule} ${reads} Plan permits only Git read actions and has no shell.`
     return [
       rule,
-      GIT_FALLBACK_RULE,
+      isWatchTask(task.request.id)
+        ? 'For this watch, use only Farol Git actions on the selected PR. Never use git or gh in the shell. Never create or edit a PR.'
+        : GIT_FALLBACK_RULE,
       reads,
       `When this turn changed files, put one line ${GIT_MARKER} {"action":"commit","message":"<the full commit message>"} just before your final marker. Once validation passes, Farol commits exactly the files this turn changed.`,
       `Only when the developer asked for it, add ${GIT_MARKER} {"action":"push"} and then ${GIT_MARKER} {"action":"create_pr","base":"<branch>","title":"<title>","body":"<description>"} (base, title and body are optional) after the commit line. Only when the developer asked for it, change the open pull request with ${GIT_MARKER} {"action":"edit_pr","title":"<title>","body":"<description>","base":"<branch>"} (give only what changes), or comment with ${GIT_MARKER} {"action":"comment_pr","body":"<text>"}, adding "reply_to":<review comment id> to answer in a review thread. Farol performs them in order and stops at the first that fails.`,

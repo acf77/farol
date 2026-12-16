@@ -161,7 +161,7 @@ const isObj = (value: unknown): value is Obj => typeof value === 'object' && val
 const badReply = (): GitHubReply => new GitHubReply('GitHub sent a reply Farol could not read.')
 
 /** The `data` of a GraphQL reply, as an object whose fields the caller checks one by one. */
-async function graphql(query: string, variables: Record<string, unknown>): Promise<Obj> {
+export async function graphql(query: string, variables: Record<string, unknown>): Promise<Obj> {
   const body = await call('/graphql', {
     method: 'POST',
     headers: JSON_HEADERS,
@@ -197,7 +197,7 @@ const VIEW_PULL_REQUEST = `query($owner:String!,$repo:String!,$number:Int!){repo
 type CheckNode = CheckRollup & { isRequired?: boolean }
 
 /** The checks of the latest commit; a missing rollup means none ran. */
-function latestChecks(commits: unknown): CheckNode[] {
+export function latestChecks(commits: unknown): CheckNode[] {
   const nodes = isObj(commits) ? commits.nodes : undefined
   if (!Array.isArray(nodes)) throw badReply()
   const commit = isObj(nodes[0]) ? nodes[0].commit : undefined
@@ -252,7 +252,7 @@ export async function pullRequestView(
   return { pr: { ...pr, statusCheckRollup: contexts }, required: new Set(required.filter(Boolean)) }
 }
 
-const repoPath = (ref: RepoRef): string => `/repos/${encodeURIComponent(ref.owner)}/${encodeURIComponent(ref.repo)}`
+const repoPath = (ref: Pick<RepoRef, 'owner' | 'repo'>): string => `/repos/${encodeURIComponent(ref.owner)}/${encodeURIComponent(ref.repo)}`
 
 async function defaultBranch(ref: RepoRef): Promise<string> {
   const repo = (await call(repoPath(ref))) as { default_branch?: string }
@@ -302,11 +302,11 @@ export async function createPullRequestApi(
 }
 
 /** Merge a pull request with an explicit strategy; GitHub refuses one that is not mergeable. */
-export async function mergePullRequestApi(ref: RepoRef, number: number, strategy: MergeStrategy): Promise<string> {
+export async function mergePullRequestApi(ref: Pick<RepoRef, 'owner' | 'repo'>, number: number, strategy: MergeStrategy, sha?: string): Promise<string> {
   const done = (await call(`${repoPath(ref)}/pulls/${number}/merge`, {
     method: 'PUT',
     headers: JSON_HEADERS,
-    body: JSON.stringify({ merge_method: strategy })
+    body: JSON.stringify({ merge_method: strategy, sha })
   })) as { message?: string }
   return done.message ?? `Pull request #${number} merged (${strategy}).`
 }

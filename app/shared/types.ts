@@ -1,5 +1,6 @@
 /** Types shared between the main process, the preload bridge, and the renderer. */
 
+import type { RepositoryPr, PrTarget } from './pr-target'
 import type { BabysitCard, BabysitWake } from './pr-babysit'
 import type { BabysitRead } from './pr-babysit-read'
 import type { MergeStrategy } from './merge'
@@ -779,16 +780,19 @@ export interface FarolApi {
     hooks(projectPath: string): Promise<GitHookInfo[]>
     github(projectPath: string): Promise<GitHubInfo>
     /** One babysitting poll of pull request `number`, read for checkout `cwd`. */
-    babysitRead(cwd: string, number: number): Promise<{ ok: true; value: BabysitRead } | { ok: false; message: string }>
+    cleanupWatch(cwd:string,number:number,task:string):Promise<{ok:boolean;message:string}>
+    repositoryPrs(cwd: string, number?: number): Promise<{ok:true; value: RepositoryPr[]} | {ok:false; message:string}>
+    babysitRead(cwd: string, number: number, repo?: string): Promise<{ ok: true; value: BabysitRead } | { ok: false; message: string }>
     /** The prompt and card of a turn woken on pull request `number`. */
     babysitWake(
       cwd: string,
       number: number,
       wake: BabysitWake,
-      allow: { push: boolean; reply: boolean }
-    ): Promise<{ ok: true; value: { prompt: string; card: BabysitCard } } | { ok: false; message: string }>
+      allow: { push: boolean; reply: boolean },
+      selected?: {target: PrTarget; task: string}
+    ): Promise<{ ok: true; value: { prompt: string; card: BabysitCard; worktree?: string } } | { ok: false; message: string }>
     /** Merge pull request `number` for checkout `cwd`, only while it is that branch's open pull request. */
-    babysitMerge(cwd: string, number: number, strategy: MergeStrategy): Promise<{ ok: boolean; message: string }>
+    babysitMerge(cwd: string, number: number, strategy: MergeStrategy, target?: PrTarget): Promise<{ ok: boolean; message: string }>
     createPr(
       projectPath: string,
       base?: string,

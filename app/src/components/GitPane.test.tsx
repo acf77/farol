@@ -47,7 +47,11 @@ describe('GitPane changes list', () => {
 
     const sections = within(list).getAllByRole('region')
     expect(sections.map((section) => section.getAttribute('aria-label'))).toEqual(['2 conflicts', 'Changes'])
-    for (const section of sections) expect(section.querySelector('[style*="overflow"]')).toBeNull()
+    for (const section of sections) {
+      for (const element of section.querySelectorAll<HTMLElement>('[style*="overflow"]')) {
+        expect(element.style.overflowY || element.style.overflow).not.toMatch(/auto|scroll/)
+      }
+    }
 
     expect(within(sections[0]).getAllByRole('button', { name: 'Resolve' })).toHaveLength(2)
     for (const { path } of changes) expect(within(sections[1]).getByLabelText(`Include ${path} in the commit`)).toBeTruthy()

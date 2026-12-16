@@ -11,7 +11,7 @@
  * files that changed.
  */
 
-import { execFile } from 'child_process'
+import { execFile, type ExecFileOptions, type SpawnOptions } from 'child_process'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
@@ -25,10 +25,16 @@ export function git(cwd: string, args: string[], env?: Record<string, string>, s
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(new Error('Git operation stopped.'))
     let stopped: string | undefined
+    const options = {
+      cwd,
+      detached: process.platform !== 'win32',
+      maxBuffer: 16 * 1024 * 1024,
+      env: env ? { ...process.env, ...env } : process.env
+    } satisfies ExecFileOptions & Pick<SpawnOptions, 'detached'>
     const child = execFile(
       'git',
       ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', ...args],
-      { cwd, detached: process.platform !== 'win32', maxBuffer: 16 * 1024 * 1024, env: env ? { ...process.env, ...env } : process.env },
+      options,
       (error, stdout, stderr) => {
         clearTimeout(timer)
         signal?.removeEventListener('abort', abort)

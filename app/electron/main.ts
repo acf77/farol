@@ -19,8 +19,9 @@ import type {
 } from '../shared/types'
 import { ShellManager } from './shell'
 import { HeadWatcher, addWorktree, bringPrConflicts, checkout, commitAll, currentBranch, draftCommit, draftPullRequest, githubStatus, hooksInfo, info as gitInfo, pipelineStoreRootFor, pull as gitPull, push as gitPush, recentCommits, removeWorktree, status as gitStatus, syncManagedHooks, type GitScope } from './git'
-import { createPullRequest, mergePullRequest } from './github'
-import { babysitWake, readBabysit } from './pr-babysit'
+import { isWatchTask, type PrTarget } from '../shared/pr-target'
+import { createPullRequest, mergePullRequest, repositoryPrs } from './github'
+import { babysitWake, mergeWatch, readBabysit, WatchWorktrees } from './pr-babysit'
 import { confineToProjects } from './confine'
 import { performGitAction } from './git-actions'
 import { formatGitResult, parseGitAction, type GitAction, type GitActionResult } from '../shared/git-action'
@@ -76,7 +77,7 @@ import { mergeTodos, parseTodos } from '../shared/todos'
 import { boardOpsFrom } from '../shared/board'
 import { closedProjects } from '../shared/session'
 import { owningWorktree } from '../shared/worktree'
-import { CHECKOUT_LOCKED, awaitIdle, checkoutLocked, lockCheckout, unlockCheckout } from './checkout-lock'
+import { canonical, CHECKOUT_LOCKED, awaitIdle, checkoutLocked, lockCheckout, unlockCheckout } from './checkout-lock'
 import { scopedRuntimeId } from '../shared/runtime'
 import net from 'net'
 import { BrowserManager } from './browser'
@@ -171,9 +172,15 @@ const issues = createIssueService(boards, {
   },
   fetch: fetchIssue
 })
+const watchTrees = new WatchWorktrees((dir) => agents.busyIn(dir))
 const agents = new AgentController(
   runner,
-  (event) => send('agent:event', event),
+  (event) => {
+    if (event.kind === 'status' && ['completed','cancelled','failed','needs-attention'].includes(event.status)) {
+      watchTrees.release(event.taskId)
+    }
+    send('agent:event',event)
+  },
   undefined,
   todos,
   prompts,
@@ -255,7 +262,9 @@ function createWindow(): void {
     applyBrandIcon()
     win?.show()
   })
+  const disconnectWatches = () => watchTrees.disconnect(task=>agents.cancel(task))
   win.on('closed', () => {
+    disconnectWatches()
     voice.dispose()
     win = null
   })
@@ -267,13 +276,17 @@ function createWindow(): void {
   })
   // A reload skips React's unmount, so the helper would outlive the composer that started it.
   win.webContents.on('did-start-navigation', (details) => {
-    if (details.isMainFrame && !details.isSameDocument) voice.dispose()
+    if (details.isMainFrame && !details.isSameDocument) {
+      disconnectWatches()
+      voice.dispose()
+    }
   })
   win.webContents.on('will-navigate', (event) => {
     event.preventDefault()
   })
   // OOM / GPU faults kill the renderer and leave an empty frame — reload it.
   win.webContents.on('render-process-gone', (_event, details) => {
+    disconnectWatches()
     console.error('[farol] renderer process gone', details)
     voice.dispose()
     loadRenderer()
@@ -573,6 +586,7 @@ async function openProjectCwd(
   const resolved = path.resolve(projectPath).replace(/[/\\]+$/, '')
   const match = paths.find((p) => path.resolve(p).replace(/[/\\]+$/, '') === resolved)
   if (!match) return { ok: false, error: 'Not an open project' }
+  if (watchTrees.reserved(match)) return {ok:false,error:'This checkout is reserved for a PR watch.'}
   if (checkoutLocked(match)) return { ok: false, error: CHECKOUT_LOCKED }
   return { path: path.resolve(match) }
 }
@@ -584,8 +598,12 @@ async function openProjectCwd(
  * what a managed Chat turn's actions hold fixed; a request over the bridge holds its branch and its connection's signal.
  */
 async function runGitAction(cwd: string, request: GitAction, checkout: string, scope?: GitScope): Promise<GitActionResult> {
+  const binding = watchTrees.binding(scope?.taskId)
+  if (!watchTrees.permits(scope?.taskId ?? '', cwd, checkout)) {
+    return { ok: false, refused: true, message: 'This PR worktree belongs to a different watch.' }
+  }
   const result: GitActionResult = (await loadSettings()).gitActions
-    ? await performGitAction(cwd, request, checkout, scope)
+    ? await performGitAction(cwd, request, checkout, scope, binding)
     : { ok: false, refused: true, message: 'Git actions are turned off in Settings, so Farol did not do this.' }
   if (request.action !== 'status' || !result.ok) {
     // A comment Farol posted carries its id, so babysitting never wakes on it.
@@ -1115,7 +1133,9 @@ function registerGitIpc(): void {
     return gitInfo(projectPath)
   })
   ipcMain.handle('git:checkout', (_e, projectPath: string, branch: string) =>
-    checkout(projectPath, branch)
+    typeof projectPath !== 'string' || watchTrees.reserved(projectPath)
+      ? { ok: false, message: 'Invalid or reserved checkout.' }
+      : checkout(projectPath, branch)
   )
   ipcMain.handle('git:worktree', async (_e, projectPath: string, req: WorktreeRequest) => {
     const res = await addWorktree(projectPath, req)
@@ -1225,33 +1245,96 @@ async function babysitTarget(cwd: unknown, number: unknown): Promise<{ dir: stri
 }
 
 /** Babysitting a pull request; the folder must be an open project or one of its worktrees. */
+function validWatchTarget(value: unknown, number: number): value is PrTarget {
+  const t = value as PrTarget | undefined
+  return t?.number === number && [t.repo, t.headRepo, t.headRefName, t.headRefOid].every((s) => typeof s === 'string' && s.length > 0)
+}
+
 function registerBabysitIpc(): void {
-  ipcMain.handle('git:babysitRead', async (_e, cwd: unknown, number: unknown) => {
-    const target = await babysitTarget(cwd, number)
-    return 'dir' in target ? readBabysit(target.dir, target.number) : target
-  })
-  ipcMain.handle('git:babysitWake', async (_e, cwd: unknown, number: unknown, wake: unknown, allow: unknown) => {
+  ipcMain.handle('git:cleanupWatch', async (_e, cwd: unknown, number: unknown, task: unknown) => {
     const target = await babysitTarget(cwd, number)
     if (!('dir' in target)) return target
-    const raw = (wake ?? {}) as { failed?: unknown; comments?: unknown }
-    const failed = Array.isArray(raw.failed) ? raw.failed.filter((name): name is string => typeof name === 'string') : []
-    const comments = Array.isArray(raw.comments) ? raw.comments.filter((id): id is number => typeof id === 'number') : []
-    const perms = (allow ?? {}) as { push?: unknown; reply?: unknown }
-    return babysitWake(target.dir, target.number, { failed, comments }, { push: perms.push === true, reply: perms.reply === true })
+    if (!isWatchTask(task)) return {ok:false,message:'Invalid watch.'}
+    return watchTrees.cleanup(target.dir,target.number,task,async ()=>(await loadOpenProjects()).paths,quiesce)
   })
-  // mergePullRequest checks the strategy, and merges only while `number` is the branch's open pull request.
-  ipcMain.handle('git:babysitMerge', async (_e, cwd: unknown, number: unknown, strategy: unknown) => {
+  ipcMain.handle('git:repositoryPrs', async (_e, cwd: unknown, number?: unknown) => {
+    if (number === undefined) {
+      const at = await openProjectDir(cwd)
+      return at ? repositoryPrs(at.dir) : {ok:false,message:'Not an open project.'}
+    }
+    const target = await babysitTarget(cwd,number)
+    return 'dir' in target ? repositoryPrs(target.dir,target.number) : target
+  })
+  ipcMain.handle('git:babysitRead', async (_e, cwd: unknown, number: unknown, repo?: unknown) => {
     const target = await babysitTarget(cwd, number)
+    return 'dir' in target ? readBabysit(target.dir, target.number, typeof repo === 'string' ? repo : undefined) : target
+  })
+  ipcMain.handle(
+    'git:babysitWake',
+    async (_e, cwd: unknown, number: unknown, wake: unknown, allow: unknown, selected?: { task?: unknown; target?: unknown }) => {
+      const target = await babysitTarget(cwd, number)
+      if (!('dir' in target)) return target
+      const raw = (wake ?? {}) as { failed?: unknown; comments?: unknown }
+      const failed = Array.isArray(raw.failed) ? raw.failed.filter((name): name is string => typeof name === 'string') : []
+      const comments = Array.isArray(raw.comments) ? raw.comments.filter((id): id is number => typeof id === 'number') : []
+      const perms = (allow ?? {}) as { push?: unknown; reply?: unknown }
+      if (selected) {
+        const { task, target: pr } = selected
+        if (!isWatchTask(task) || !validWatchTarget(pr, target.number))
+          return { ok: false, message: 'Invalid watch.' }
+        const enabled = (await loadSettings()).gitActions
+        return watchTrees.prepare(
+          target.dir,
+          task,
+          pr,
+          { failed, comments },
+          { push: enabled && perms.push === true, reply: enabled && perms.reply === true }
+        )
+      }
+      return babysitWake(target.dir, target.number, { failed, comments }, { push: perms.push === true, reply: perms.reply === true })
+    }
+  )
+  // mergePullRequest checks the strategy, and merges only while `number` is the branch's open pull request.
+  ipcMain.handle('git:babysitMerge', async (_e, cwd: unknown, number: unknown, strategy: unknown, pr?: unknown) => {
+    const target = await babysitTarget(cwd, number)
+    if ('dir' in target && pr !== undefined) {
+      if (!validWatchTarget(pr, target.number)) return { ok: false, message: 'Invalid watch.' }
+      return mergeWatch(target.dir, pr, strategy, await loadSettings())
+    }
     return 'dir' in target ? mergePullRequest(target.dir, strategy as MergeStrategy, target.number) : target
   })
 }
 
+async function launchAgent(
+  task: string,
+  cwd: unknown,
+  checkout: unknown,
+  launch: (dir: string, root: string) => { ok: boolean; message?: string }
+) {
+  const at = await openProjectDir(cwd)
+  if (
+    !at ||
+    typeof checkout !== 'string' ||
+    !checkout ||
+    canonical(at.checkout) !== canonical(checkout) ||
+    !watchTrees.permits(task, at.dir, at.checkout)
+  ) {
+    return { ok: false, message: 'This checkout is reserved or outside the open project.' }
+  }
+  const result = launch(at.dir, canonical(at.checkout))
+  if (result.ok) watchTrees.claim(task)
+  return result
+}
+
 function registerTaskIpc(): void {
-  ipcMain.handle('run:start', (_e, pipeline: Pipeline, cwd: string, branch: string) =>
-    runner.start(pipeline, cwd, branch)
-  )
+  ipcMain.handle('run:start', (_e, pipeline: Pipeline, cwd: string, branch: string) => {
+    if (typeof cwd !== 'string' || watchTrees.reserved(cwd)) throw new Error('Invalid or reserved checkout.')
+    return runner.start(pipeline, cwd, branch)
+  })
   ipcMain.handle('run:cancel', (_e, pipelineId: string) => runner.cancelAndWait(pipelineId))
-  ipcMain.handle('agent:start', (_e, request: AgentTaskRequest) => agents.start(request))
+  ipcMain.handle('agent:start', (_e, request: AgentTaskRequest) =>
+    launchAgent(request?.id, request?.cwd, request?.checkout, (cwd, checkout) => agents.start({ ...request, cwd, checkout }))
+  )
   ipcMain.handle('agent:freshStart', (_e, taskId: string) => agents.freshStart(taskId))
   ipcMain.handle(
     'agent:message',
@@ -1267,15 +1350,24 @@ function registerTaskIpc(): void {
       cwd?: string,
       checkout?: string,
       effort?: unknown
-    ) => agents.message(taskId, text, provider, pipelines, model, mode, fallbacks, cwd, checkout, normalizeEffort(effort))
+    ) =>
+      launchAgent(taskId, cwd, checkout, (dir, root) =>
+        agents.message(taskId, text, provider, pipelines, model, mode, fallbacks, dir, root, normalizeEffort(effort))
+      )
   )
   ipcMain.handle(
     'agent:setProvider',
     (_e, taskId: string, provider: AgentTaskRequest['provider'], model?: string, mode?: AgentTaskRequest['mode']) =>
       agents.setProvider(taskId, provider, model, mode)
   )
-  ipcMain.handle('agent:cancel', (_e, taskId: string) => agents.cancel(taskId))
-  ipcMain.handle('agent:dispose', (_e, taskId: string) => agents.dispose(taskId))
+  ipcMain.handle('agent:cancel', (_e, taskId: string) => {
+    watchTrees.release(taskId)
+    return agents.cancel(taskId)
+  })
+  ipcMain.handle('agent:dispose', (_e, taskId: string) => {
+    watchTrees.release(taskId)
+    return agents.dispose(taskId)
+  })
   ipcMain.handle('agent:respondApproval', (_e, taskId: string, requestId: string, decision: unknown) =>
     decision === 'once' || decision === 'chat' || decision === 'deny'
       ? agents.respondApproval(taskId, requestId, decision)
@@ -1285,10 +1377,8 @@ function registerTaskIpc(): void {
   ipcMain.handle('agent:undoDelegate', (_e, taskId: string, delegateId: string, restore?: boolean) =>
     agents.undoDelegate(taskId, delegateId, restore === true)
   )
-  ipcMain.handle(
-    'agent:answer',
-    (_e, taskId: string, requestId: string, answers: string[][] | null) =>
-      agents.answer(taskId, requestId, answers)
+  ipcMain.handle('agent:answer', (_e, taskId: string, requestId: string, answers: string[][] | null) =>
+    agents.answer(taskId, requestId, answers)
   )
   registerTurnIpc()
 }

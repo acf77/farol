@@ -4,7 +4,8 @@
 // held-push stop that src/hooks/useBabysit.ts makes.
 //
 // What Farol does (and what this file models):
-//   * Pull request actions only ever touch the pull request whose head is the checked-out branch:
+//   * Repository watches use Permitted and Owns below to pin the selected revision and checkout.
+//   * Ordinary chat actions only touch the pull request whose head is the checked-out branch:
 //     none takes a pull request number. create_pr is refused while one is open; pr_comments,
 //     ci_log, edit_pr and comment_pr are refused while none is; ci_log reads only the log of a
 //     GitHub Actions job of that pull request's latest commit. pr_view always answers (it says
@@ -458,4 +459,32 @@ module FarolPr {
     assert CommentPosted(c.id) in CommentEvents(s);
     assert CommentPosted(c.id) in Fresh(b, s);
   }
+
+  datatype WatchKey = WatchKey(repo: string, number: nat)
+  datatype Revision = Revision(key: WatchKey, headRepo: string, branch: string, sha: string)
+  datatype Operation = Monitor | Push | Reply | MergePr
+  predicate Permitted(expected: Revision, actual: Revision, active: bool, eligible: bool,
+                      allowed: set<Operation>, op: Operation) {
+    active && eligible && expected == actual && (op == Monitor || op in allowed)
+  }
+
+  lemma OnlySelectedRevision(e: Revision, a: Revision, active: bool, eligible: bool, rights: set<Operation>, op: Operation)
+    requires Permitted(e, a, active, eligible, rights, op)
+    ensures e.key == a.key && e.headRepo == a.headRepo && e.branch == a.branch && e.sha == a.sha
+    ensures active && eligible && (op != Monitor ==> op in rights)
+  {}
+
+  predicate Owns(leases: map<string, WatchKey>, checkout: string, key: WatchKey) {
+    checkout in leases && leases[checkout] == key
+  }
+
+  lemma ExclusiveCheckout(leases: map<string, WatchKey>, checkout: string, a: WatchKey, b: WatchKey)
+    requires Owns(leases, checkout, a) && Owns(leases, checkout, b)
+    ensures a == b
+  {}
+
+  lemma IndependentWatches(watches: map<WatchKey, Babysit>, a: WatchKey, b: WatchKey, next: Babysit)
+    requires a != b && b in watches
+    ensures watches[a := next][b] == watches[b]
+  {}
 }

@@ -9,6 +9,9 @@ import type { PrCheck } from './types'
 
 /** One poll's reading: the loop's snapshot, and what the pill and the pull request view show. */
 export interface BabysitRead {
+  threads?: {path:string;line?:number;author:string;excerpt?:string}[]
+  headRepo?: string
+  branch?: string
   snapshot: PrSnapshot
   title?: string
   url?: string
@@ -48,6 +51,10 @@ export function openRead(pr: PullRequestDetail, conversation: PrConversation): B
       checks: pr.checks.map((check) => ({ name: check.name, state: check.state })),
       comments: comments.map((comment) => ({ id: comment.id, trusted: isTrustedAssociation(comment.association), own: false }))
     },
+    ...(conversation.threads ? {threads:conversation.threads.flatMap(thread=>{
+      const last=thread.comments.at(-1)
+      return last ? [{path:thread.path,line:thread.line,author:last.author,excerpt:excerpt(last.body)}] : []
+    })} : {}),
     title: pr.title,
     url: pr.url,
     checks: pr.checks,

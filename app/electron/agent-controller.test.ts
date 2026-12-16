@@ -1917,6 +1917,7 @@ describe('AgentController', () => {
     expect(run).not.toHaveBeenCalled()
     expect(execute).toHaveBeenCalledTimes(1)
     expect(execute.mock.calls[0][4]?.appendSystemPrompt).toContain('FAROL_QUESTIONS:')
+    expect(controller.busyIn(request.cwd)).toBe(true)
     const asked = events.find((event) => event.kind === 'question')
     expect(asked).toMatchObject({ kind: 'question', questions: [dbQuestion] })
   })

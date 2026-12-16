@@ -2,11 +2,12 @@ import type { KeyboardEvent } from 'react'
 import { C, MONO } from '../theme'
 import { gitBadge, type GitRailState } from '../git-rail'
 
-export type SidebarTab = 'pipelines' | 'changes'
+export type SidebarTab = 'pipelines' | 'changes' | 'prs'
 
 const TABS: { value: SidebarTab; label: string }[] = [
   { value: 'pipelines', label: 'Pipelines' },
-  { value: 'changes', label: 'Changes' }
+  { value: 'changes', label: 'Changes' },
+  {value: 'prs',label: 'PRs'}
 ]
 
 /** DOM ids carry a per-Sidebar prefix (React `useId`), since every open project keeps its own Sidebar mounted. */
@@ -14,10 +15,11 @@ export const tabId = (idPrefix: string, tab: SidebarTab): string => `${idPrefix}
 export const panelId = (idPrefix: string, tab: SidebarTab): string => `${idPrefix}-sidebar-panel-${tab}`
 
 /** The count beside "Changes": amber for changes, red for conflicts. */
-export function CountBadge({ count, conflict }: { count: number; conflict: boolean }) {
+function CountBadge({count,variant}:{count:number;variant:'attention'|'changes'|'conflicts'}) {
+  const conflict = variant !== 'changes'
   return (
     <span
-      data-variant={conflict ? 'conflicts' : 'changes'}
+      data-variant={variant}
       style={{
         display: 'inline-flex',
         alignItems: 'center',
@@ -40,13 +42,14 @@ export function CountBadge({ count, conflict }: { count: number; conflict: boole
   )
 }
 
-/** Pipelines | Changes, at the top of the right column. */
-export default function SidebarTabs({ tab, onTab, git, idPrefix }: { tab: SidebarTab; onTab: (tab: SidebarTab) => void; git: GitRailState | null | undefined; idPrefix: string }) {
+/** Pipelines | Changes | PRs, at the top of the right column. */
+export default function SidebarTabs({ tab, onTab, git, idPrefix, attention }: { attention?: number; tab: SidebarTab; onTab: (tab: SidebarTab) => void; git: GitRailState | null | undefined; idPrefix: string }) {
   const badge = gitBadge(git)
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
     if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
     event.preventDefault()
-    const next = tab === 'pipelines' ? 'changes' : 'pipelines'
+    const index = TABS.findIndex(t => t.value === tab)
+    const next = TABS[(index + (event.key === 'ArrowLeft' ? -1 : 1) + TABS.length) % TABS.length].value
     onTab(next)
     const buttons = event.currentTarget.querySelectorAll<HTMLElement>('[role="tab"]')
     buttons[TABS.findIndex((t) => t.value === next)]?.focus()
@@ -56,7 +59,7 @@ export default function SidebarTabs({ tab, onTab, git, idPrefix }: { tab: Sideba
       role="tablist"
       aria-label="Right column"
       onKeyDown={onKeyDown}
-      style={{ display: 'flex', alignItems: 'flex-start', gap: 20, flex: 'none', width: '100%', height: 36, boxSizing: 'border-box', padding: '0 16px', borderBottom: `1px solid ${C.hair}` }}
+      style={{ display: 'flex', alignItems: 'flex-start', gap: 14, flex: 'none', width: '100%', height: 36, boxSizing: 'border-box', padding: '0 16px', borderBottom: `1px solid ${C.hair}` }}
     >
       {TABS.map(({ value, label }) => {
         const on = value === tab
@@ -90,7 +93,8 @@ export default function SidebarTabs({ tab, onTab, git, idPrefix }: { tab: Sideba
             }}
           >
             {label}
-            {value === 'changes' && badge && <CountBadge {...badge} />}
+            {value === 'prs' && !!attention && <CountBadge count={attention} variant="attention" />}
+            {value === 'changes' && badge && <CountBadge count={badge.count} variant={badge.conflict?'conflicts':'changes'} />}
           </button>
         )
       })}

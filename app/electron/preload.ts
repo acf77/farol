@@ -102,9 +102,11 @@ const api: FarolApi = {
     pull: (projectPath: string) => ipcRenderer.invoke('git:pull', projectPath),
     hooks: (projectPath: string) => ipcRenderer.invoke('git:hooks', projectPath),
     github: (projectPath: string) => ipcRenderer.invoke('git:github', projectPath),
-    babysitRead: (cwd, number) => ipcRenderer.invoke('git:babysitRead', cwd, number),
-    babysitWake: (cwd, number, wake, allow) => ipcRenderer.invoke('git:babysitWake', cwd, number, wake, allow),
-    babysitMerge: (cwd, number, strategy) => ipcRenderer.invoke('git:babysitMerge', cwd, number, strategy),
+    cleanupWatch: (cwd, number, task) => ipcRenderer.invoke('git:cleanupWatch', cwd, number, task),
+    repositoryPrs: (cwd, number) => ipcRenderer.invoke('git:repositoryPrs', cwd, number),
+    babysitRead: (cwd, number, repo) => ipcRenderer.invoke('git:babysitRead', cwd, number, repo),
+    babysitWake: (cwd, number, wake, allow, selected) => ipcRenderer.invoke('git:babysitWake', cwd, number, wake, allow, selected),
+    babysitMerge: (cwd, number, strategy, target) => ipcRenderer.invoke('git:babysitMerge', cwd, number, strategy, target),
     createPr: (projectPath: string, base?: string, title?: string, body?: string) =>
       ipcRenderer.invoke('git:createPr', projectPath, base, title, body),
     draftPr: (projectPath: string, provider, model, base) =>

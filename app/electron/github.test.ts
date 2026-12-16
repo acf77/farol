@@ -26,6 +26,7 @@ import {
   normalizeCheckState,
   openPullRequest,
   parseStatusCheckRollup,
+  repositoryPrs, selectedPr, mergeSelected,
   pullRequestComments
 } from './github'
 
@@ -694,5 +695,71 @@ describe("the branch's pull request, for an agent", () => {
     rest.set('POST /repos/acme/repo/issues/9/comments', () => reply({ message: 'Resource not accessible by integration' }, 403))
     await expect(commentOnPullRequest('/repo', 9, 'hi')).resolves.toEqual({ ok: false, message: 'Resource not accessible by integration' })
     expect(ghCalls()).toEqual([])
+  })
+})
+
+describe('repository PRs', () => {
+  const node = (number: number, owner: string, role: string) =>
+    pullRequest({
+      number,
+      headRefName: 'fix',
+      headRefOid: 'a'.repeat(40),
+      author: { login: owner },
+      headRepository: { nameWithOwner: owner + '/repo', viewerPermission: role },
+      locked: false,
+      viewerCanEditFiles: role === 'WRITE'
+    })
+  const page = (fields: object) => ({
+    data: { viewer: { login: 'me' }, repository: { nameWithOwner: 'Acme/repo', viewerPermission: 'READ', ...fields } }
+  })
+
+  it('rejects cyclic pages and invalid repo arguments before invoking a CLI', async () => {
+    for (const endCursor of ['a','b','a']) {
+      githubFetch.mockResolvedValueOnce(reply(page({pullRequests:{nodes:[],pageInfo:{hasNextPage:true,endCursor}}})))
+    }
+    expect((await repositoryPrs('/repo')).ok).toBe(false)
+    expect(githubFetch).toHaveBeenCalledTimes(3)
+    execCli.mockClear()
+    expect((await jobLog('/repo',1,'--bad/name')).ok).toBe(false)
+    expect((await pullRequestComments('/repo',1,'bad/..')).ok).toBe(false)
+    expect((await commentOnPullRequest('/repo',1,'hello',1,'a/b/c')).ok).toBe(false)
+    expect(execCli).not.toHaveBeenCalled()
+  })
+
+  it('paginates independently of HEAD, separates fork branches and distinguishes authorship from write access', async () => {
+    githubFetch
+      .mockResolvedValueOnce(
+        reply(page({ pullRequests: { nodes: [node(2, 'me', 'READ')], pageInfo: { hasNextPage: true, endCursor: 'next' } } }))
+      )
+      .mockResolvedValueOnce(
+        reply(page({ pullRequests: { nodes: [node(1, 'peer', 'WRITE'), node(3, 'guest', 'READ')], pageInfo: { hasNextPage: false } } }))
+      )
+    const result = await repositoryPrs('/repo')
+    expect(result).toMatchObject({
+      ok: true,
+      value: [
+        { number: 2, repo: 'acme/repo', headRepo: 'me/repo', eligible: true, push: false, reply: true, merge: false },
+        { number: 1, headRepo: 'peer/repo', eligible: true, push: true },
+        { number: 3, eligible: false, push: false }
+      ]
+    })
+    expect(bodyOf(githubFetch.mock.calls[1][1])).toMatchObject({ variables: { after: 'next' } })
+  })
+
+  it('refuses a moved head, a revoked push and a different fork before acting', async () => {
+    const target = { repo: 'acme/repo', number: 2, headRepo: 'me/repo', headRefName: 'fix', headRefOid: 'a'.repeat(40) }
+    githubFetch.mockImplementation(async () => reply(page({ pullRequest: node(2, 'me', 'READ') })))
+    expect((await selectedPr('/repo', target)).ok).toBe(true)
+    expect((await selectedPr('/repo', target, 'push')).ok).toBe(false)
+    expect((await selectedPr('/repo', { ...target, headRepo: 'peer/repo' })).ok).toBe(false)
+    expect((await mergeSelected('/repo', { ...target, headRefOid: 'b'.repeat(40) }, 'merge')).ok).toBe(false)
+    expect(githubFetch.mock.calls.every(([path]) => path === '/graphql')).toBe(true)
+  })
+
+  it('uses explicit repository variables with gh when signed out', async () => {
+    githubFetch.mockRejectedValue(new GitHubSignInRequired())
+    gh = { ...GH_READY, 'api graphql': ok(JSON.stringify(page({ pullRequest: node(5, 'me', 'WRITE') }))) }
+    expect(await repositoryPrs('/repo', 5)).toMatchObject({ ok: true, value: [{ number: 5, push: true }] })
+    expect(ghCalls().at(-1)?.[2]).toEqual(expect.arrayContaining(['owner=acme', 'repo=repo', 'number=5']))
   })
 })

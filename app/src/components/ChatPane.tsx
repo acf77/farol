@@ -55,6 +55,7 @@ interface Props {
   /** Show the Board surface, from a turn's board card. */
   onOpenBoard?: () => void
   onNewChat: () => void
+  onLeaveWatch?: () => void
   clearChatConfirm?: boolean
   onConfirmClearChat?: () => void
   onCancelClearChat?: () => void
@@ -407,6 +408,7 @@ export default function ChatPane({
   onViewDiff,
   onOpenBoard,
   onNewChat,
+  onLeaveWatch,
   clearChatConfirm,
   onConfirmClearChat,
   onCancelClearChat,
@@ -466,6 +468,12 @@ export default function ChatPane({
 
   return (
     <div style={{ ...PANE, flex: '1 1 100%', position: 'relative' }}>
+      {babysit?.watch.repo && (
+        <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',padding:'8px 14px',borderBottom:'1px solid '+C.hair,color:C.textMuted,fontSize:12}}>
+          <span>PR #{babysit.watch.pr} · {babysit.watch.branch}</span>
+          <button style={{border:0,background:'transparent',color:C.accent,cursor:'pointer'}} onClick={onLeaveWatch}>Back to branch chat</button>
+        </div>
+      )}
       {clearChatConfirm && (
         <ClearChatOverlay
           onCancelClearChat={onCancelClearChat}
@@ -548,9 +556,9 @@ export default function ChatPane({
         onAutoApproveChange={onAutoApproveChange}
         sendTextRef={sendTextRef}
         showFade={showFade}
-        placeholder={isEmpty ? 'What are we breaking today?' : 'Reply to the agent…'}
+        placeholder={babysit?.watch.repo ? 'Watch chat · /babysit stop' : isEmpty ? 'What are we breaking today?' : 'Reply to the agent…'}
         hasRequired={!isEmpty && pipelines.some((p) => p.mandatory && p.nodes.length > 0)}
-        starters={isEmpty && usable && starters.length ? <StarterPills starters={starters} onPick={(prompt) => sendTextRef.current(prompt)} /> : undefined}
+        starters={!babysit?.watch.repo && isEmpty && usable && starters.length ? <StarterPills starters={starters} onPick={(prompt) => sendTextRef.current(prompt)} /> : undefined}
         above={babysit && pillVisible(babysit.watch, messages) ? <BabysitPill {...babysit} turnRunning={isBusy} /> : undefined}
         insert={insert}
         onInserted={onInserted}

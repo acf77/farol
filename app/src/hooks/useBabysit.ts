@@ -1,12 +1,17 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { watchKey, type PrTarget } from '@shared/pr-target'
 import { trimSlashes } from '@shared/project-groups'
-import { babysitDelay, babysitStep, mergeReady, seedBabysit, type BabysitCard, type BabysitWatch, type PrSnapshot } from '@shared/pr-babysit'
+import { babysitDelay, babysitStep, mergeReady, seedBabysit, type BabysitCard, type BabysitWake, type BabysitWatch, type PrSnapshot } from '@shared/pr-babysit'
 import type { BabysitRead } from '@shared/pr-babysit-read'
 import { AGENT_LIVE, type MergeStrategy, type PullRequest } from '@shared/types'
 import type { AgentPane, Pane, Tab } from '../types'
 import { rememberWakeCard } from '../babysit'
 
 const api = window.farol
+
+export function cancelAgentTask(taskId: string) {
+  void api.agent.cancel(taskId).catch(() => undefined)
+}
 
 /** How often the hook looks for a watch that is due; each watch keeps its own pace (babysitDelay). */
 const TICK = 5_000
@@ -25,12 +30,22 @@ export interface BabysitStart {
   budget: number
   push: boolean
   reply: boolean
-  /** The pull request asked for by number; it must be the branch's own. */
+  /** An explicit number selects a repository watch in App. */
   pr?: number
 }
 
-const agentPanes = (tabs: Tab[]): AgentPane[] =>
+export const agentPanes = (tabs: Tab[]): AgentPane[] =>
   tabs.flatMap((tab) => Object.values(tab.panes).filter((pane): pane is AgentPane => pane.kind === 'agent'))
+
+export function watchIdentity(w: BabysitWatch): string {
+  const repo = w.repo ?? w.url?.match(/^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\//i)?.[1] ?? w.checkout
+  return watchKey({ repo, number: w.pr })
+}
+
+function targetFor(w: BabysitWatch, snapshot: PrSnapshot): PrTarget | undefined {
+  if (!w.repo || !w.headRepo) return undefined
+  return { repo: w.repo, number: w.pr, headRepo: w.headRepo, headRefName: w.branch, headRefOid: snapshot.headSha }
+}
 
 const samePath = (a: string, b: string): boolean => trimSlashes(a) === trimSlashes(b)
 
@@ -49,9 +64,8 @@ function notify(title: string, body: string): void {
 }
 
 /**
- * Runs every chat's watch of its branch's pull request: polls at babysitDelay's pace, steps the
- * loop (shared/pr-babysit.ts), and wakes the chat with a Build turn through `wake`. The watch lives
- * on the chat pane, so it is saved with the session; the latest reading of each is kept here.
+ * One scheduler for repository watches and legacy branch watches. Each repository watch owns
+ * a dedicated chat in the saved session. Project views share claims keyed by repository and PR.
  */
 export function useBabysit({
   tabs,
@@ -59,12 +73,14 @@ export function useBabysit({
   wake,
   locate,
   auto,
+  owners,
   merge
 }: {
+  owners?: Map<string,string>
   tabs: Tab[]
   patchPane: (paneId: string, fn: (pane: Pane) => Pane) => void
   /** Send `prompt` in this chat as a Build turn. */
-  wake: (pane: AgentPane, prompt: string) => void
+  wake: (pane: AgentPane, prompt: string, worktree?: string) => void
   /** Where a chat works; undefined for a chat that has no checkout of its own. */
   locate: (pane: AgentPane) => BabysitPlace | undefined
   /** Start watching on its own when a chat's branch has an open pull request, with `budget` fixes; `push` is whether its fixes may be pushed. */
@@ -72,11 +88,13 @@ export function useBabysit({
   /** How to merge a watched pull request once every check passes; undefined never merges. */
   merge?: MergeStrategy | undefined
 }): {
+  claimWatch: (key:string,task:string)=>boolean
   reads: Record<string, BabysitRead>
   errors: Record<string, string>
   pollSoon: (taskId: string) => void
   begin: (pane: AgentPane, place: BabysitPlace, opts: BabysitStart, known?: PullRequest) => Promise<string | undefined>
 } {
+  const {claims,claimWatch} = useWatchClaims(tabs,owners)
   const [reads, setReads] = useState<Record<string, BabysitRead>>({})
   const [errors, setErrors] = useState<Record<string, string>>({})
   const tabsRef = useRef(tabs)
@@ -124,7 +142,9 @@ export function useBabysit({
   const mergeIfReady = async (pane: AgentPane, watch: BabysitWatch, snapshot: PrSnapshot, running: boolean): Promise<void> => {
     const strategy = mergeRef.current
     if (!strategy || !mergeReady(watch.state, snapshot, running)) return
-    const done = await api.git.babysitMerge(watch.checkout, watch.pr, strategy)
+    const target = targetFor(watch,snapshot)
+    if (target && !watch.merge) return
+    const done = await api.git.babysitMerge(watch.checkout,watch.pr,strategy,target)
     if (!mounted.current) return
     if (done.ok) {
       patchPane(pane.id, (current) => withLine(current, `Every check passed, so Farol merged #${watch.pr} (${strategy}).`))
@@ -143,23 +163,26 @@ export function useBabysit({
   }
 
   /** Step the loop on `read`; on a wake, fetch the logs and comments the agent will get; when allowed and green, merge. */
-  const step = async (taskId: string, pr: number, read: BabysitRead, pending: boolean): Promise<void> => {
-    // The pane may have changed while GitHub answered: step what it holds now.
-    const pane = paneFor(taskId)
-    const watch = pane?.babysit
-    if (!pane || watch?.state.status !== 'watching' || watch.pr !== pr) return
+  const step = async (pane: AgentPane, watch: BabysitWatch, read: BabysitRead, pending: boolean): Promise<void> => {
+    const { taskId } = pane
+    if (sourceMoved(watch, read)) {
+      return fail(taskId, 'The PR source branch changed. Stop and reselect it.', false)
+    }
     const own = new Set(watch.own)
     const snapshot = { ...read.snapshot, comments: read.snapshot.comments.map((comment) => ({ ...comment, own: own.has(comment.id) })) }
-    const running = AGENT_LIVE.has(pane.status)
+    const running = watchBusy(pane) || atCapacity(tabsRef.current, inFlight.current, watch)
     const next = babysitStep(watch.state, snapshot, running)
-    const woke = next.wake ? await api.git.babysitWake(watch.checkout, watch.pr, next.wake, { push: watch.push, reply: watch.reply }) : undefined
+    const woke = next.wake && (await prepareWake(taskId, watch, snapshot, next.wake))
     // A stop, another step or a turn that began while GitHub answered wins: this step is dropped
     // and the next poll steps again, so a wake never follows a stop or joins a running turn
     // (NoWakeDuringTurn). A step taken while the turn ran (a merge or close) still applies.
     const latest = paneFor(taskId)
-    if (!mounted.current || !latest || latest.babysit?.state !== watch.state) return
-    if (!running && AGENT_LIVE.has(latest.status)) return
+    if (!canDeliver(latest, watch, running, mounted.current)) {
+      if (woke?.ok && woke.value.worktree) cancelAgentTask(taskId)
+      return
+    }
     if (woke && !woke.ok) return fail(taskId, woke.message, pending)
+    const worktree = woke?.value.worktree
     const card: BabysitCard | undefined = woke?.value.card
     failures.current.delete(taskId)
     setErrors(({ [taskId]: _dropped, ...rest }) => rest)
@@ -171,6 +194,7 @@ export function useBabysit({
             ...current,
             state: next.state,
             checkedAt: now,
+            ...(worktree ? { worktree } : {}),
             ...(read.url ? { url: read.url } : {}),
             ...(card ? { woke: { at: now, checks: card.checks.length, comments: card.comments.length }, waking: true } : {}),
             ...(next.state.status === 'stopped' ? { stoppedAt: holder.messages.length } : {})
@@ -179,7 +203,7 @@ export function useBabysit({
     if (next.state.reason === 'exhausted') notify(`Babysitting #${watch.pr} stopped`, `After ${next.state.wakes} fixes it still needs you.`)
     if (card && woke?.value.prompt) {
       rememberWakeCard(latest.taskId, woke.value.prompt, card)
-      wakeRef.current(latest, woke.value.prompt)
+      wakeRef.current(latest, woke.value.prompt, worktree)
     }
     // MergeNeverWithWake: a step after which it may merge neither woke nor stopped.
     await mergeIfReady(latest, watch, snapshot, running)
@@ -189,23 +213,26 @@ export function useBabysit({
     async (taskId: string) => {
       const start = paneFor(taskId)?.babysit
       if (start?.state.status !== 'watching' || inFlight.current.has(taskId)) return
+      if (start.paused || claims.get(watchIdentity(start)) !== taskId) return
+      if (inFlight.current.size >= 2) return
       inFlight.current.add(taskId)
       try {
-        const answer = await api.git.babysitRead(start.checkout, start.pr)
-        if (!mounted.current) return
+        const answer = await api.git.babysitRead(start.checkout,start.pr,start.repo)
+        const pane = paneFor(taskId)
+        if (!mounted.current || pane?.babysit !== start) return
         if (!answer.ok) return fail(taskId, answer.message, true)
         const pending = answer.value.checks.some((check) => check.state === 'pending')
         // Paced before anything can drop the step, so a running turn never makes it poll every tick.
         nextAt.current.set(taskId, Date.now() + babysitDelay(pending, 0))
         setReads((prev) => ({ ...prev, [taskId]: answer.value }))
-        await step(taskId, start.pr, answer.value, pending)
+        await step(pane, start, answer.value, pending)
       } catch (error) {
-        if (mounted.current) fail(taskId, String(error instanceof Error ? error.message : error), true)
+        if (mounted.current) fail(taskId, String(error), true)
       } finally {
         inFlight.current.delete(taskId)
       }
     },
-    [patchWatch]
+    [patchWatch, claims]
   )
 
   // One clock for every watch; each is polled when its own time comes.
@@ -270,7 +297,7 @@ export function useBabysit({
       api.git.onAction((event) => {
         for (const pane of agentPanes(tabsRef.current)) {
           const watch = pane.babysit
-          if (!watch || !samePath(watch.checkout, event.projectPath)) continue
+          if (!watch || !samePath(watch.worktree ?? watch.checkout, event.projectPath)) continue
           if (event.action === 'comment_pr' && event.ok) ownComment(pane, event.commentId)
           else if (event.action === 'push' && !event.ok && watch.waking && watch.state.status === 'watching') {
             hold(pane, event.message.trim().split('\n')[0] || 'The push was refused.')
@@ -310,17 +337,19 @@ export function useBabysit({
         reply: opts.reply,
         own: []
       }
+      const key = watchIdentity(watch)
+      if (!claimWatch(key,pane.taskId)) return 'Already watching this PR. Open PRs to manage it.'
       patchPane(pane.id, (current) => (current.kind === 'agent' ? { ...current, babysit: watch } : current))
       setReads((prev) => ({ ...prev, [pane.taskId]: read.value }))
       pollSoon(pane.taskId)
       return undefined
     },
-    [patchPane, pollSoon]
+    [patchPane, pollSoon, claimWatch]
   )
 
   useAutoBabysit({ tabs, locate, auto, begin, patchPane })
 
-  return { reads, errors, pollSoon, begin }
+  return { reads, errors, pollSoon, begin, claimWatch }
 }
 
 /**
@@ -388,6 +417,7 @@ function useAutoBabysit({
         const watch = latest?.babysit
         if (!open || !latest || !mounted.current || !autoRef.current.on) return
         if (watch?.state.status === 'watching') return
+        if (agentPanes(tabsRef.current).some(p => p.babysit?.repo && p.babysit.pr === open.number)) return
         if (watch && watch.pr === open.number && samePath(watch.checkout, place.checkout)) return
         const { push, budget } = autoRef.current
         const refused = await begin(latest, place, { budget, push, reply: false }, open)
@@ -442,4 +472,66 @@ function useAutoBabysit({
       }),
     []
   )
+}
+
+function useWatchClaims(tabs: Tab[], owners?: Map<string, string>) {
+  const local = useRef(new Map<string, string>())
+  const claims = owners ?? local.current
+  const held = useRef(new Set<string>())
+  const claimWatch = useCallback(
+    (key: string, task: string) => {
+      if (claims.has(key) && claims.get(key) !== task) return false
+      claims.set(key, task)
+      held.current.add(key)
+      return true
+    },
+    [claims]
+  )
+
+  useLayoutEffect(() => {
+    const active = new Map<string, string>()
+    for (const pane of agentPanes(tabs)) {
+      if (pane.babysit?.state.status !== 'watching') continue
+      const key = watchIdentity(pane.babysit)
+      if (!active.has(key)) active.set(key, pane.taskId)
+    }
+    for (const key of held.current) {
+      if (active.get(key) === claims.get(key)) continue
+      claims.delete(key)
+      held.current.delete(key)
+    }
+    for (const [key, task] of active) claimWatch(key, task)
+  }, [tabs, claims, claimWatch])
+
+  useLayoutEffect(
+    () => () => {
+      for (const key of held.current) claims.delete(key)
+      held.current.clear()
+    },
+    [claims]
+  )
+  return { claims, claimWatch }
+}
+
+function prepareWake(task: string, watch: BabysitWatch, snapshot: PrSnapshot, wake: BabysitWake) {
+  const target = targetFor(watch, snapshot)
+  const allow = { push: watch.push, reply: watch.reply }
+  return api.git.babysitWake(watch.checkout, watch.pr, wake, allow, target ? { target, task } : undefined)
+}
+
+function canDeliver(pane: AgentPane | undefined, watch: BabysitWatch, running: boolean, mounted: boolean): pane is AgentPane {
+  return mounted && pane?.babysit === watch && (running || !watchBusy(pane))
+}
+
+function watchBusy(pane: AgentPane) {
+  return AGENT_LIVE.has(pane.status) || pane.status === 'asking'
+}
+
+function atCapacity(tabs: Tab[], pending: Set<string>, watch: BabysitWatch) {
+  const active = agentPanes(tabs).filter((p) => p.babysit?.repo && watchBusy(p))
+  return !!watch.repo && pending.size + active.length > 2
+}
+
+function sourceMoved(watch: BabysitWatch, read: BabysitRead) {
+  return watch.repo && read.snapshot.state === 'open' && (watch.headRepo !== read.headRepo || watch.branch !== read.branch)
 }

@@ -4,6 +4,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import fc from 'fast-check'
+import {allowedTarget, type RepositoryPr} from '../pr-target'
 import { prTargetRefusal, type GitAction } from '../git-action'
 import {
   babysitStep,
@@ -277,4 +278,41 @@ describe('babysitting against FarolPr.dfy', () => {
       })
     )
   })
+})
+
+it('OnlySelectedRevision requires a matching repository, PR, fork, branch, SHA and action grant', () => {
+  const target = { repo: 'base/r', number: 7, headRepo: 'peer/r', headRefName: 'fix', headRefOid: 'a' }
+  fc.assert(
+    fc.property(
+      fc.boolean(),
+      fc.boolean(),
+      fc.boolean(),
+      fc.constantFrom('watch', 'push', 'merge', 'reply') as fc.Arbitrary<'watch' | 'push' | 'merge' | 'reply'>,
+      (open, eligible, grant, op) => {
+        const actual = { ...target, state: open ? 'OPEN' : 'CLOSED', eligible, push: grant, reply: grant, merge: grant } as RepositoryPr
+        expect(allowedTarget(target, actual, op)).toBe(open && eligible && (op === 'watch' || grant))
+        for (const change of [{ repo: 'other/r' }, { number: 8 }, { headRepo: 'base/r' }, { headRefName: 'feat' }, { headRefOid: 'b' }]) {
+          expect(allowedTarget({ ...target, ...change }, actual, op)).toBe(false)
+        }
+      }
+    )
+  )
+})
+
+it('restores a paused repository watch independently of its last worktree and drops a stale wake', () => {
+  const watch = {
+    repo: 'acme/r',
+    headRepo: 'fork/r',
+    pr: 2,
+    branch: 'x',
+    checkout: '/project',
+    worktree: '/work',
+    paused: true,
+    merge: false,
+    push: false,
+    reply: true,
+    state: startBabysit(3),
+    own: [7]
+  }
+  expect(sanitizeBabysitWatch({ ...watch, waking: true })).toEqual(watch)
 })

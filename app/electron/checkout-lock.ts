@@ -9,7 +9,7 @@ const locked = new Set<string>()
 export const CHECKOUT_LOCKED = 'This checkout is being deleted.'
 
 /** Resolve symlinks and `..` so two spellings of one folder compare equal. */
-function canonical(p: string): string {
+export function canonical(p: string): string {
   try {
     return fs.realpathSync(p)
   } catch {

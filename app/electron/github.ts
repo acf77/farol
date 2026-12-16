@@ -1,3 +1,4 @@
+import { validRepository, allowedTarget, type RepositoryPr, type PrTarget } from '../shared/pr-target'
 import { app } from 'electron'
 import path from 'path'
 import { mergePullRequestBlockReason, summarizePrChecks } from '../shared/git-status'
@@ -20,6 +21,8 @@ import {
   createPullRequestApi,
   editPullRequestApi,
   findPullRequestNumber,
+  graphql,
+  latestChecks,
   GitHubReply,
   GitHubUnavailable,
   jobLogApi,
@@ -505,24 +508,26 @@ function ghConversation(raw: unknown): PrConversation {
 }
 
 /** Pull request `number`'s conversation, reviews and unresolved review threads. The gh CLI cannot list the threads. */
-export function pullRequestComments(cwd: string, number: number): Promise<Answer<PrConversation>> {
+export function pullRequestComments(cwd: string, number: number, repo?: string): Promise<Answer<PrConversation>> {
+  if (repo !== undefined && !validRepository(repo)) return Promise.resolve({ok:false,message:'Invalid GitHub repository.'})
   return apiOrGh(
     cwd,
-    (ref) => pullRequestCommentsApi(ref, number),
-    () => ghJson(cwd, ['pr', 'view', String(number), '--json', 'comments,reviews'], ghConversation)
+    (ref) => pullRequestCommentsApi(pinnedRepo(ref, repo), number),
+    () => ghJson(cwd, ['pr', 'view', String(number), '--json', 'comments,reviews', ...repoArgs(repo)], ghConversation)
   )
 }
 
 /** gh prints the failed steps' log, or nothing when no step failed: then the whole log. */
-async function ghJobLog(cwd: string, job: number): Promise<Answer<string>> {
-  const failed = await ghText(cwd, ['run', 'view', `--job=${job}`, '--log-failed'], JOB_LOG_TIMEOUT)
+async function ghJobLog(cwd: string, job: number, repo?: string): Promise<Answer<string>> {
+  const failed = await ghText(cwd, ['run', 'view', `--job=${job}`, '--log-failed', ...repoArgs(repo)], JOB_LOG_TIMEOUT)
   if (!failed.ok || failed.value.trim()) return failed
-  return ghText(cwd, ['run', 'view', `--job=${job}`, '--log'], JOB_LOG_TIMEOUT)
+  return ghText(cwd, ['run', 'view', `--job=${job}`, '--log', ...repoArgs(repo)], JOB_LOG_TIMEOUT)
 }
 
 /** The plain-text log of GitHub Actions job `job`. */
-export function jobLog(cwd: string, job: number): Promise<Answer<string>> {
-  return apiOrGh(cwd, (ref) => jobLogApi(ref, job), () => ghJobLog(cwd, job))
+export function jobLog(cwd: string, job: number, repo?: string): Promise<Answer<string>> {
+  if (repo !== undefined && !validRepository(repo)) return Promise.resolve({ok:false,message:'Invalid GitHub repository.'})
+  return apiOrGh(cwd, (ref) => jobLogApi(pinnedRepo(ref, repo), job), () => ghJobLog(cwd, job, repo))
 }
 
 /** Change pull request `number`'s title, description or base. Returns its URL. */
@@ -560,14 +565,16 @@ export function commentOnPullRequest(
   cwd: string,
   number: number,
   body: string,
-  replyTo?: number
+  replyTo?: number,
+  repo?: string
 ): Promise<Answer<{ id?: number; url: string }>> {
+  if (repo !== undefined && !validRepository(repo)) return Promise.resolve({ok:false,message:'Invalid GitHub repository.'})
   const args = replyTo
-    ? ['api', '--method=POST', `repos/{owner}/{repo}/pulls/${number}/comments/${replyTo}/replies`, `--raw-field=body=${body}`]
-    : ['pr', 'comment', String(number), `--body=${body}`]
+    ? ['api', '--method=POST', `repos/${repo ?? '{owner}/{repo}'}/pulls/${number}/comments/${replyTo}/replies`, `--raw-field=body=${body}`]
+    : ['pr', 'comment', String(number), `--body=${body}`, ...repoArgs(repo)]
   return apiOrGh(
     cwd,
-    (ref) => commentPullRequestApi(ref, number, body, replyTo),
+    (ref) => commentPullRequestApi(pinnedRepo(ref, repo), number, body, replyTo),
     async () => {
       const out = await ghText(cwd, args)
       if (!out.ok) return out
@@ -578,4 +585,149 @@ export function commentOnPullRequest(
       }
     }
   )
+}
+
+const repoArgs = (repo?: string) => (repo ? ['--repo', repo] : [])
+function pinnedRepo(ref: RepoRef, repo?: string): RepoRef {
+  if (repo && (ref.owner + '/' + ref.repo).toLowerCase() !== repo) throw new GitHubReply('The project repository changed.')
+  return ref
+}
+
+const PR_ROW = `number title state url baseRefName headRefName headRefOid isDraft mergeable reviewDecision
+  author{login} viewerCanUpdate viewerCanEditFiles locked headRepository{nameWithOwner}
+  commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){totalCount nodes{
+    __typename ... on CheckRun{name status conclusion detailsUrl databaseId checkSuite{app{slug}}}
+    ... on StatusContext{context state targetUrl}
+  }}}}}}`
+
+type PrNode = PullRequestView & {
+  author?: { login: string }
+  viewerCanUpdate: boolean
+  viewerCanEditFiles: boolean
+  locked: boolean
+  headRepository?: { nameWithOwner: string }
+  commits: { nodes: { commit: { statusCheckRollup?: { contexts: { totalCount: number } } } }[] }
+}
+type PrPage = {
+  viewer: { login: string }
+  repository: {
+    nameWithOwner: string
+    viewerPermission: string
+    pullRequest?: PrNode
+    pullRequests: { nodes: PrNode[]; pageInfo: { hasNextPage: boolean; endCursor: string } }
+  }
+}
+const writable = (role?: string) => role === 'ADMIN' || role === 'MAINTAIN' || role === 'WRITE'
+
+function repositoryRow(node: PrNode, repository: PrPage['repository'], viewer: string): RepositoryPr {
+  const checks = latestChecks(node.commits)
+  const detail = detailFromView({ ...node, state: 'OPEN', statusCheckRollup: checks })
+  if (!detail || !node.state || !Number.isSafeInteger(node.number)) throw new GitHubReply('Incomplete pull request.')
+  const author = node.author?.login ?? ''
+  const headRepo = validRepository(node.headRepository?.nameWithOwner) ? node.headRepository.nameWithOwner.toLowerCase() : ''
+  const push = node.viewerCanEditFiles === true && !!headRepo
+  const complete = (node.commits.nodes[0]?.commit.statusCheckRollup?.contexts.totalCount ?? 0) === detail.checks.length
+  return {
+    ...detail,
+    state: node.state,
+    repo: repository.nameWithOwner.toLowerCase(),
+    author,
+    viewer,
+    headRepo,
+    eligible: !!headRepo && (author === viewer || push || node.viewerCanUpdate === true || writable(repository.viewerPermission)),
+    push,
+    reply: node.locked === false || writable(repository.viewerPermission),
+    merge: complete && writable(repository.viewerPermission)
+  }
+}
+
+async function queryPage(query: string, vars: Record<string, string | number>, cli?: string): Promise<PrPage> {
+  if (!cli) return (await graphql(query, vars)) as unknown as PrPage
+  const fields = Object.entries(vars).flatMap(([k, v]) => [typeof v === 'number' ? '-F' : '-f', k + '=' + v])
+  const result = await ghJson(cli, ['api', 'graphql', '-f', 'query=' + query, ...fields], (raw) => (raw as { data: PrPage }).data)
+  if (!result.ok) throw new GitHubReply(result.message)
+  return result.value
+}
+
+async function repositoryRows(ref: RepoRef, number?: number, cli?: string): Promise<RepositoryPr[]> {
+  const query = number
+    ? `query($owner:String!,$repo:String!,$number:Int!){viewer{login} repository(owner:$owner,name:$repo){nameWithOwner viewerPermission pullRequest(number:$number){body ${PR_ROW}}}}`
+    : `query($owner:String!,$repo:String!,$after:String){viewer{login} repository(owner:$owner,name:$repo){nameWithOwner viewerPermission pullRequests(states:OPEN,first:30,after:$after,orderBy:{field:CREATED_AT,direction:DESC}){pageInfo{hasNextPage endCursor} nodes{${PR_ROW}}}}}`
+  const seen = new Set<string>()
+  const rows = new Map<number, RepositoryPr>()
+  const vars: Record<string, string | number> = { owner: ref.owner, repo: ref.repo }
+  if (number) vars.number = number
+  for (;;) {
+    const page = await queryPage(query, vars, cli)
+    const { repository } = page
+    for (const pr of parsePage(page, number)) rows.set(pr.number, pr)
+    if (number || !repository.pullRequests.pageInfo.hasNextPage) break
+    const cursor = repository.pullRequests.pageInfo.endCursor
+    if (!cursor || seen.has(cursor)) throw new GitHubReply('Invalid pull request page.')
+    if (seen.size >= 99) throw new GitHubReply('This repository exceeds the 3,000 open PR limit. Use /babysit #number.')
+    seen.add(cursor)
+    vars.after = cursor
+  }
+  return [...rows.values()]
+}
+
+export function repositoryPrs(cwd: string, number?: number): Promise<Answer<RepositoryPr[]>> {
+  return apiOrGh(
+    cwd,
+    (ref) => repositoryRows(ref, number),
+    async () => {
+      try {
+        return { ok: true, value: await repositoryRows(await repoRef(cwd), number, cwd) }
+      } catch (err) {
+        return { ok: false, message: publicMessage(err) }
+      }
+    }
+  )
+}
+
+export async function selectedPr(
+  cwd: string,
+  target: PrTarget,
+  action: 'watch' | 'push' | 'reply' | 'merge' = 'watch'
+): Promise<Answer<RepositoryPr>> {
+  const result = await repositoryPrs(cwd, target.number)
+  if (!result.ok) return result
+  const pr = result.value[0]
+  return pr && allowedTarget(target, pr, action)
+    ? { ok: true, value: pr }
+    : { ok: false, message: 'PR target or permissions changed. Refresh the watch.' }
+}
+
+export async function mergeSelected(cwd: string, target: PrTarget, strategy: MergeStrategy) {
+  if (!MERGE_STRATEGIES.includes(strategy)) return { ok: false, message: 'Invalid merge strategy.' }
+  const found = await selectedPr(cwd, target, 'merge')
+  if (!found.ok) return found
+  const pr = found.value
+  const reason = mergePullRequestBlockReason(parsePr(pr, summarizePrChecks(pr.checks, { requireAllWhenUnmarked: true })), strategy)
+  if (reason || !pr.checks.length || ['REVIEW_REQUIRED', 'CHANGES_REQUESTED'].includes(pr.reviewDecision) || pr.mergeable !== 'MERGEABLE')
+    return { ok: false, message: reason || 'PR is not ready to merge.' }
+  const [owner, repo] = pr.repo.split('/')
+  try {
+    return {
+      ok: true,
+      message: await mergePullRequestApi({ owner, repo }, pr.number, strategy, pr.headRefOid)
+    }
+  } catch (err) {
+    if (!ghMayHelp(err)) return { ok: false, message: publicMessage(err) }
+    const done = await ghText(
+      cwd,
+      ['pr', 'merge', String(pr.number), '--repo', pr.repo, '--' + strategy, '--match-head-commit', pr.headRefOid],
+      PR_MERGE_TIMEOUT
+    )
+    return done.ok ? { ok: true, message: done.value } : done
+  }
+}
+
+function parsePage({ viewer, repository }: PrPage, number?: number): RepositoryPr[] {
+  if (!viewer?.login || !validRepository(repository?.nameWithOwner)) throw new GitHubReply('GitHub repository unavailable.')
+  const nodes = number ? [repository.pullRequest] : repository.pullRequests.nodes
+  return nodes.map((node) => {
+    if (!node || (number && node.number !== number)) throw new GitHubReply('Pull request unavailable.')
+    return repositoryRow(node, repository, viewer.login)
+  })
 }

@@ -82,7 +82,7 @@ describe('useBabysit', () => {
     const { wake, pane } = setup()
     const answer = await wakePending()
     await act(async () => answer(woke))
-    expect(wake).toHaveBeenCalledWith(expect.objectContaining({ id: 'p1' }), 'Lint failed')
+    expect(wake).toHaveBeenCalledWith(expect.objectContaining({ id: 'p1' }), 'Lint failed', undefined)
     expect(pane().babysit).toMatchObject({ waking: true, state: { wakes: 1 } })
   })
 
@@ -150,7 +150,7 @@ describe('useBabysit merging', () => {
   it('merges the watched pull request once every check passed, when allowed', async () => {
     babysitMerge.mockResolvedValue({ ok: true, message: 'Pull Request successfully merged' })
     const { wake, pane } = setup('idle', { merge: 'squash' })
-    await vi.waitFor(() => expect(babysitMerge).toHaveBeenCalledWith('/repo', 51, 'squash'))
+    await vi.waitFor(() => expect(babysitMerge).toHaveBeenCalledWith('/repo', 51, 'squash', undefined))
     await vi.waitFor(() => expect(pane().messages.at(-1)).toMatchObject({ role: 'system', text: expect.stringContaining('merged #51') }))
     expect(wake).not.toHaveBeenCalled()
   })
@@ -221,4 +221,46 @@ describe('useBabysit on its own', () => {
     expect(github).toHaveBeenCalledTimes(2)
     expect(pane().babysit?.pr).toBe(52)
   })
+})
+
+it('wakes two selected fork PRs in independent worktrees and excludes a duplicate project view', async () => {
+  const panes = [51, 52, 51].map(
+    (pr, i) =>
+      ({
+        kind: 'agent',
+        id: 'p' + i,
+        taskId: 'task' + i,
+        status: 'idle',
+        messages: [],
+        babysit: { ...watch, pr, repo: 'o/r', headRepo: 'fork' + pr + '/r' }
+      }) as unknown as AgentPane
+  )
+  const tabs = panes.map((p) => ({ kind: 'agent', id: p.id, panes: { [p.id]: p } }) as unknown as Tab)
+  babysitRead.mockImplementation(async (_cwd, n) => ({ ok: true, value: { ...read, headRepo: 'fork' + n + '/r', branch: watch.branch } }))
+  babysitWake.mockImplementation(async (_cwd, n) => ({ ok: true, value: { ...woke.value, worktree: '/work/' + n } }))
+  const wake = vi.fn()
+  const patchPane = (id: string, fn: (p: Pane) => Pane) => {
+    const tab = tabs.find((t) => t.id === id)!
+    tab.panes[id] = fn(tab.panes[id])
+  }
+  renderHook(() => useBabysit({ tabs, patchPane, wake, locate: () => undefined, auto: { on: false, push: false, budget: 1 } }))
+  await vi.waitFor(() => expect(wake).toHaveBeenCalledTimes(2))
+  expect(babysitRead.mock.calls).toEqual([
+    ['/repo', 51, 'o/r'],
+    ['/repo', 52, 'o/r']
+  ])
+  expect(wake.mock.calls.map((call) => call[2])).toEqual(['/work/51', '/work/52'])
+  expect(babysitWake.mock.calls[0][4]).toMatchObject({
+    task: 'task0',
+    target: { repo: 'o/r', headRepo: 'fork51/r', headRefOid: 'a1', number: 51 }
+  })
+  expect(tabs.map((t) => (t.panes[t.id] as AgentPane).babysit?.state.wakes)).toEqual([1, 1, 0])
+})
+
+it('does not spend a fix or create a worktree for a changed source branch', async () => {
+  babysitRead.mockResolvedValue({ ok: true, value: { ...read, headRepo: 'other/r', branch: watch.branch } })
+  const { pane } = setup('idle', { babysit: { ...watch, repo: 'o/r', headRepo: 'peer/r' } })
+  await vi.waitFor(() => expect(babysitRead).toHaveBeenCalled())
+  expect(babysitWake).not.toHaveBeenCalled()
+  expect(pane().babysit?.state.wakes).toBe(0)
 })

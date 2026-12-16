@@ -38,6 +38,8 @@ interface Props {
   tab: SidebarTab
   onTab: (tab: SidebarTab) => void
   /** The Changes tab's body; with none (not a repository) the column has no tabs. */
+  prs?: ReactNode
+  attention?: number
   changes?: ReactNode
   /** Counts for the Changes tab's badge. */
   git?: GitRailState | null
@@ -375,13 +377,13 @@ function PipelineContextMenu({
   )
 }
 
-/** The Changes tab's body. It stays mounted while Pipelines shows, so the pane keeps its view and drafts. */
-function ChangesPanel({ show, idPrefix, children }: { show: boolean; idPrefix: string; children: ReactNode }) {
+/** Keep the pane mounted across tab switches so it retains selection and drafts. */
+function SidebarPanel({ show, idPrefix, children, tab }: { tab: SidebarTab; show: boolean; idPrefix: string; children: ReactNode }) {
   return (
     <div
-      id={panelId(idPrefix, 'changes')}
+      id={panelId(idPrefix, tab)}
       role="tabpanel"
-      aria-labelledby={tabId(idPrefix, 'changes')}
+      aria-labelledby={tabId(idPrefix, tab)}
       hidden={!show}
       style={{ width: PIPELINE_PANEL_WIDTH - 1, boxSizing: 'border-box', flex: 1, minHeight: 0, display: show ? 'flex' : 'none', flexDirection: 'column' }}
     >
@@ -419,7 +421,7 @@ export default function Sidebar({
   turns,
   tab,
   onTab,
-  changes,
+  changes, prs, attention,
   git
 }: Props) {
   const idPrefix = useId()
@@ -449,11 +451,12 @@ export default function Sidebar({
     <div className="bf-side-panel" style={shellStyle} onTransitionEnd={onWidthTransitionEnd}>
       {changes && (
         <>
-          <SidebarTabs tab={tab} onTab={onTab} git={git} idPrefix={idPrefix} />
-          <ChangesPanel show={showChanges} idPrefix={idPrefix}>{changes}</ChangesPanel>
+          <SidebarTabs attention={attention} tab={tab} onTab={onTab} git={git} idPrefix={idPrefix} />
+          <SidebarPanel tab="changes" show={showChanges} idPrefix={idPrefix}>{changes}</SidebarPanel>
+          <SidebarPanel tab="prs" show={tab === 'prs'} idPrefix={idPrefix}>{prs}</SidebarPanel>
         </>
       )}
-      <div {...pipelinesPanel(idPrefix, !!changes, showChanges)}>
+      <div {...pipelinesPanel(idPrefix, !!changes, !!changes && tab !== 'pipelines')}>
         <section aria-label="Pipelines" style={{ flex: '1 0 auto', display: 'flex', flexDirection: 'column', gap: 24, minWidth: 0 }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: changes ? 'flex-end' : 'space-between', height: 28, flex: 'none' }}>
             {!changes && <span style={SECTION_LABEL}>Pipelines</span>}
