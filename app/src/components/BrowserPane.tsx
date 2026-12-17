@@ -15,6 +15,8 @@ const K = IPHONE_W / FRAME.sw
 const PHONE = { w: FRAME.w * K, h: FRAME.h * K, x: FRAME.x * K, y: FRAME.y * K, sh: FRAME.sh * K }
 /** Status bar strip above the page, inside the screen (pt). */
 const STATUS_H = 47
+/** The screen's corner radius in the frame picture is about 55 px. */
+const SCREEN_R = Math.round(55 * K)
 const IPHONE_H = Math.round(PHONE.sh - STATUS_H)
 /** Room around the phone inside its dark stage. */
 const STAGE_PAD = 20
@@ -358,7 +360,7 @@ export default function BrowserPane({
         {failed && <UnreachableBody url={state.url} failure={state.failure} onReload={reloadOrStop} />}
         {active && !state.guest && <EmptyBody branch={branch} onOpen={(address) => void open(address)} />}
         {frame && (
-          <div aria-hidden style={{ position: 'absolute', left: phoneLeft + (PHONE.x - 2) * frame, top: phoneTop + (PHONE.y + STATUS_H) * frame, width: IPHONE_W + 4, height: IPHONE_H + 2, background: '#fff', borderRadius: '0 0 58px 58px', transformOrigin: '0 0', transform: `scale(${frame})` }} />
+          <div aria-hidden style={{ position: 'absolute', left: phoneLeft + (PHONE.x - 2) * frame, top: phoneTop + (PHONE.y + STATUS_H) * frame, width: IPHONE_W + 4, height: IPHONE_H + 2, background: '#fff', borderRadius: `0 0 ${SCREEN_R + 2}px ${SCREEN_R + 2}px`, transformOrigin: '0 0', transform: `scale(${frame})` }} />
         )}
         {state.guest && (
           <webview
@@ -369,7 +371,7 @@ export default function BrowserPane({
               minWidth: 0,
               minHeight: 0,
               ...(frame
-                ? { position: 'absolute', left: phoneLeft + PHONE.x * frame, top: phoneTop + (PHONE.y + STATUS_H) * frame, width: IPHONE_W, height: IPHONE_H, flex: 'none', transformOrigin: '0 0', transform: `scale(${frame})` }
+                ? { position: 'absolute', left: phoneLeft + PHONE.x * frame, top: phoneTop + (PHONE.y + STATUS_H) * frame, width: IPHONE_W, height: IPHONE_H, flex: 'none', transformOrigin: '0 0', transform: `scale(${frame})`, borderRadius: `0 0 ${SCREEN_R}px ${SCREEN_R}px`, clipPath: `inset(0 round 0 0 ${SCREEN_R}px ${SCREEN_R}px)` }
                 : { flex: 1, alignSelf: 'stretch' })
             }}
           />
