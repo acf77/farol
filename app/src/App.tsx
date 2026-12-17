@@ -34,7 +34,7 @@ import { watchTaskPrefix, watchKey, type RepositoryPr } from '@shared/pr-target'
 import PrSidebar from './components/PrSidebar'
 import { seedBabysit, extendBabysit, sanitizeBabysitCard, stopBabysit } from '@shared/pr-babysit'
 import { babysitCommand, takeWakeCard } from './babysit'
-import { cancelAgentTask, watchIdentity, agentPanes, useBabysit, type BabysitPlace, type BabysitStart } from './hooks/useBabysit'
+import { createWatchOwners, cancelAgentTask, watchIdentity, agentPanes, useBabysit, type BabysitPlace, type BabysitStart } from './hooks/useBabysit'
 import {
   defaultSettings,
   modeDefault,
@@ -954,7 +954,7 @@ function togglePathFlag(
 type WorkspaceActionKind = 'branch' | 'chat' | 'changes'
 
 interface ProjectWorkspaceProps {
-  watchOwners?: Map<string,string>
+  watchOwners?: ReturnType<typeof createWatchOwners>
   project: Project
   visible: boolean
   /** Rail poke for a keep-mounted workspace — nonce 0 means "not for this path". */
@@ -1297,12 +1297,7 @@ export function ProjectWorkspace({
 
   /** Discard the active worktree's conversation. Other agents continue. */
   const clearChat = useCallback((hadMessages = false) => {
-    if (!chatOwner) return
-    if (chatOwner.kind === 'agent') {
-      selectChat(undefined)
-      setClearChatConfirm(false)
-      return
-    }
+    if (!chatOwner || chatOwner.kind === 'agent') return
     const existing = chatTabFor(tabsRef.current, chatOwner.id)
     if (existing) {
       const pane = existing.panes[existing.focus]
@@ -1316,7 +1311,7 @@ export function ProjectWorkspace({
 
   /** One chat per branch — this clears it and shows a blank composer, not a second tab. */
   const requestNewChat = useCallback(() => {
-    if (!chatOwner) return
+    if (!chatOwner || chatOwner.kind === 'agent') return
     const existing = chatTabFor(tabsRef.current, chatOwner.id)
     const hasMessages = (agentPaneFor(existing)?.messages.length ?? 0) > 0
     if (hasMessages) {
@@ -3173,7 +3168,7 @@ export function ProjectWorkspace({
 }
 
 export default function App() {
-  const watchOwners = useRef(new Map<string,string>())
+  const [watchOwners] = useState(createWatchOwners)
   const [browserUrl, setBrowserUrl] = useState<string | null>(null)
   useEffect(() => api.browser.onOpen(setBrowserUrl), [])
   const clearBrowserUrl = useCallback(() => setBrowserUrl(null), [])
@@ -3459,7 +3454,7 @@ export default function App() {
               }}
             >
               <ProjectWorkspace
-                watchOwners={watchOwners.current}
+                watchOwners={watchOwners}
                 project={project}
                 visible={visible}
                 browserUrl={browserUrl}

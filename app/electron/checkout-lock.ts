@@ -77,3 +77,18 @@ export async function finishesWithin(work: Promise<unknown>, timeoutMs: number):
   clearTimeout(timer)
   return done
 }
+
+export async function withIdleCheckout(
+  dir: string,
+  quiesce: (dir: string) => Promise<string | null>,
+  remove: () => Promise<{ ok: boolean; message: string; dirty?: boolean }>
+) {
+  const lock = lockCheckout(dir)
+  if (!lock) return { ok: false, message: 'This checkout is already being deleted.' }
+  try {
+    const blocked = await quiesce(dir)
+    return blocked ? { ok: false, message: blocked } : await remove()
+  } finally {
+    unlockCheckout(lock)
+  }
+}

@@ -40,6 +40,14 @@ beforeEach(() => {
   mocks.selectedPr.mockResolvedValue({ ok: true, value: { number: 7, checks: [] } })
 })
 
+it('refuses watch reads and commits before contacting GitHub when the turn stops or the branch moves', async () => {
+  mocks.refusal.mockResolvedValueOnce('Stopped before it began.').mockResolvedValueOnce('Branch moved.')
+  expect(await run({ action: 'pr_view' })).toMatchObject({ ok: false, refused: true })
+  expect(await run({ action: 'commit', message: 'fix', files: ['index.ts'] })).toMatchObject({ ok: false, refused: true })
+  expect(mocks.selectedPr).not.toHaveBeenCalled()
+  expect(binding.commit).toBeUndefined()
+})
+
 it('binds a push to the validated commit and checks access again before publishing', async () => {
   expect((await run({ action: 'push' })).ok).toBe(false)
   expect((await run({ action: 'commit', message: 'fix', files: ['index.ts'] })).ok).toBe(true)

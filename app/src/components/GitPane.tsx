@@ -1,3 +1,4 @@
+import { ChecksList, FixBudget, Check, StatusGlyph } from './PrControls'
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { aiSelectionLabel, normalizeModel } from '@shared/ai'
 import {
@@ -18,8 +19,6 @@ import {
   type GitStatus,
   type GitStatusFile,
   type MergeStrategy,
-  type PrCheck,
-  type PrCheckState,
   type PrCheckSummary,
   type PrDraft,
   type PullRequest
@@ -28,8 +27,8 @@ import { useGitPanel, type GitAction, type GitLogEntry, type MergedPr } from '..
 import { remoteAccount } from '../remote-account'
 import { C, MONO, UI, ELLIPSIS, EYEBROW, BARE_BUTTON } from '../theme'
 import { BranchDropdown } from './controls'
-import { StatusGlyph as SharedStatusGlyph, Stroke } from './icons'
-import { budgetChoices, type BabysitWatch } from '@shared/pr-babysit'
+import { Stroke } from './icons'
+import { type BabysitWatch } from '@shared/pr-babysit'
 import type { BabysitRead } from '@shared/pr-babysit-read'
 import { ago, babysitLine, fixesLabel } from '../babysit'
 import { BabysitEye, BabysitGlyph } from './BabysitParts'
@@ -79,10 +78,7 @@ function RefreshGlyph({ spinning }: { spinning: boolean }) {
 }
 
 /** 16 px status glyph used by checks and summaries. */
-function StatusGlyph({ state }: { state: PrCheckState | 'conflict' }) {
-  const status = state === 'pending' ? 'running' : state === 'passed' ? 'pass' : state === 'failed' || state === 'conflict' ? 'fail' : 'cancelled'
-  return <SharedStatusGlyph status={status} speed="0.8s" />
-}
+
 
 function UpDownGlyph() {
   return (
@@ -640,7 +636,7 @@ const STRATEGIES: { key: MergeStrategy; label: string; action: string; hint: (ba
   { key: 'rebase', label: 'Rebase', action: 'rebase and merge', hint: () => 'Replay, no merge commit' }
 ]
 
-const CHECK_TEXT: Record<PrCheckState, string> = { passed: 'Passed', failed: 'Failed', pending: 'Running', skipped: 'Skipped', neutral: 'Neutral' }
+
 
 function PrHead({ label, title, url }: { label: string; title?: string; url?: string }) {
   return (
@@ -650,23 +646,6 @@ function PrHead({ label, title, url }: { label: string; title?: string; url?: st
         {url && <TextAction title="Open the pull request on GitHub" onClick={() => window.open(url, '_blank', 'noopener,noreferrer')}>Open on GitHub</TextAction>}
       </div>
       {title && <span style={{ fontSize: 16, fontWeight: 500, lineHeight: '24px', color: C.text }}>{title}</span>}
-    </div>
-  )
-}
-
-function ChecksList({ checks }: { checks: PrCheck[] }) {
-  return (
-    <div style={col(0)}>
-      {checks.map((check, index) => (
-        <div key={check.name} style={{ display: 'flex', alignItems: 'center', gap: 12, height: 36, ...rule(index) }}>
-          <StatusGlyph state={check.state} />
-          <span title={check.name} style={{ ...ui13, flex: 1, minWidth: 0, color: C.text, ...ELLIPSIS }}>
-            {check.name}
-            {check.required && <span style={{ color: C.faint }}> · required</span>}
-          </span>
-          <span style={{ fontSize: 12, lineHeight: '16px', color: C.textMuted }}>{CHECK_TEXT[check.state]}</span>
-        </div>
-      ))}
     </div>
   )
 }
@@ -826,15 +805,6 @@ export interface GitBabysit {
   onKeepGoing: () => void
 }
 
-function Check({ on, label, onChange }: { on: boolean; label: string; onChange: (on: boolean) => void }) {
-  return (
-    <label style={{ display: 'flex', alignItems: 'center', gap: 10, height: 20, cursor: 'pointer', ...ui13, color: on ? C.text : C.textMuted }}>
-      <input type="checkbox" className="bf-focus" checked={on} onChange={(event) => onChange(event.target.checked)} style={{ width: 14, height: 14, margin: 0, accentColor: C.accent, cursor: 'pointer' }} />
-      {label}
-    </label>
-  )
-}
-
 /** Choosing how to babysit, in place of the row: the fix budget and the two permissions. */
 function BabysitForm({ preferred, onStart, onCancel }: { preferred: number; onStart: GitBabysit['onStart']; onCancel: () => void }) {
   const [budget, setBudget] = useState(preferred)
@@ -859,29 +829,7 @@ function BabysitForm({ preferred, onStart, onCancel }: { preferred: number; onSt
       </div>
       <div style={{ ...between, paddingLeft: 28 }}>
         <span style={{ ...note12, color: C.textMuted }}>Fixes before it asks you</span>
-        <div role="radiogroup" aria-label="Fixes before it asks you" style={{ display: 'flex', gap: 12 }}>
-          {budgetChoices(preferred).map((n) => (
-            <button
-              key={n}
-              type="button"
-              role="radio"
-              aria-checked={budget === n}
-              className="bf-focus bf-link-btn"
-              onClick={() => setBudget(n)}
-              style={{
-                ...bare,
-                ...ui13,
-                cursor: 'pointer',
-                color: budget === n ? C.text : C.faint,
-                textDecoration: budget === n ? 'underline' : 'none',
-                textDecorationColor: C.accent,
-                textUnderlineOffset: 4
-              }}
-            >
-              {n}
-            </button>
-          ))}
-        </div>
+        <FixBudget preferred={preferred} budget={budget} setBudget={setBudget} />
       </div>
       <div style={{ ...col(10), paddingLeft: 28 }}>
         <Check on={push} label="Push fixes" onChange={setPush} />

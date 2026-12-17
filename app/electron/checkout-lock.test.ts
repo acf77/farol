@@ -2,9 +2,19 @@ import fs from 'fs'
 import os from 'os'
 import path from 'path'
 import { describe, expect, it } from 'vitest'
-import { awaitIdle, checkoutLocked, lockCheckout, repositoryOf, trackWork, unlockCheckout } from './checkout-lock'
+import { awaitIdle, checkoutLocked, lockCheckout, repositoryOf, trackWork, unlockCheckout, withIdleCheckout } from './checkout-lock'
 
 describe('checkout lock', () => {
+  it('releases the checkout before failed removal recovery runs', async () => {
+    const dir = '/mock/dirty-worktree'
+    const result = await withIdleCheckout(dir, async () => null, async () => {
+      expect(checkoutLocked(dir)).toBe(true)
+      return { ok: false, dirty: true, message: 'Local changes' }
+    })
+    expect(result).toMatchObject({ ok: false, dirty: true })
+    expect(checkoutLocked(dir)).toBe(false)
+  })
+
   it('holds a folder for one delete and covers paths inside it', () => {
     const key = lockCheckout('/mock/repo-wt')!
     expect(lockCheckout('/mock/repo-wt')).toBeNull()

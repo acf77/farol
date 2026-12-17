@@ -226,11 +226,13 @@ export function sanitizeBabysitWatch(raw: unknown): BabysitWatch | undefined {
   const pr = num(raw.pr)
   const branch = str(raw.branch)
   const checkout = str(raw.checkout)
+  const repo = str(raw.repo)
+  const headRepo = str(raw.headRepo)
   if (!state || pr === undefined || !branch || !checkout) return undefined
   const woke = isObj(raw.woke) ? raw.woke : undefined
   return defined({
-    ...(str(raw.repo) && str(raw.headRepo) ? {
-      repo: str(raw.repo), headRepo: str(raw.headRepo), merge: raw.merge === true, paused: raw.paused === true, worktree: str(raw.worktree)
+    ...(repo && headRepo ? {
+      repo, headRepo, merge: raw.merge === true, paused: raw.paused === true, worktree: str(raw.worktree)
     } : {}),
     branch,
     checkout,

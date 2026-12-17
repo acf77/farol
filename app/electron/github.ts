@@ -22,6 +22,7 @@ import {
   editPullRequestApi,
   findPullRequestNumber,
   graphql,
+  checkRollupFields,
   latestChecks,
   GitHubReply,
   GitHubUnavailable,
@@ -348,14 +349,19 @@ const STRATEGY_FLAG: Record<MergeStrategy, string> = {
   rebase: '--rebase'
 }
 
-async function ghMerge(
-  cwd: string,
-  cause: unknown,
-  number: number,
-  strategy: MergeStrategy
-): Promise<{ ok: boolean; message: string }> {
-  if (!(await ghReady(cwd))) return { ok: false, message: publicMessage(cause) }
-  const res = await execCli('gh', cwd, ['pr', 'merge', String(number), STRATEGY_FLAG[strategy]], PR_MERGE_TIMEOUT)
+async function mergeByNumber(cwd: string, pr: number | PrTarget, strategy: MergeStrategy) {
+  const number = typeof pr === 'number' ? pr : pr.number
+  const target = typeof pr === 'number' ? undefined : pr
+  let res
+  try {
+    const [owner, repo] = target?.repo.split('/') ?? []
+    const ref = target ? {owner,repo} : await repoRef(cwd)
+    return {ok:true,message:await mergePullRequestApi(ref,number,strategy,target?.headRefOid)}
+  } catch (err) {
+    if (!ghMayHelp(err) || !(await ghReady(cwd))) return {ok:false,message:publicMessage(err)}
+    const pin = target ? ['--repo', target.repo, '--match-head-commit', target.headRefOid] : []
+    res = await execCli('gh',cwd,['pr','merge',String(number),STRATEGY_FLAG[strategy], ...pin],PR_MERGE_TIMEOUT)
+  }
   const lines = `${res.out}\n${res.err}`.split('\n').map((l) => l.trim()).filter(Boolean)
   if (res.code !== 0) {
     return { ok: false, message: lines[0] ?? 'Could not merge the pull request' }
@@ -372,7 +378,7 @@ export async function mergePullRequest(
   strategy: MergeStrategy,
   expect?: number
 ): Promise<{ ok: boolean; message: string }> {
-  if (!(MERGE_STRATEGIES as readonly string[]).includes(strategy)) {
+  if (!MERGE_STRATEGIES.includes(strategy)) {
     return { ok: false, message: 'Choose a merge strategy.' }
   }
 
@@ -387,11 +393,7 @@ export async function mergePullRequest(
   const reason = mergePullRequestBlockReason(pr, strategy)
   if (reason) return { ok: false, message: reason }
 
-  try {
-    return { ok: true, message: await mergePullRequestApi(await repoRef(cwd), pr!.number, strategy) }
-  } catch (err) {
-    return ghMayHelp(err) ? ghMerge(cwd, err, pr!.number, strategy) : { ok: false, message: publicMessage(err) }
-  }
+  return mergeByNumber(cwd, pr!.number, strategy)
 }
 
 /* ------------------------------------------------------- the branch's pull request, for an agent */
@@ -400,9 +402,10 @@ export async function mergePullRequest(
 export type Answer<T> = { ok: true; value: T } | { ok: false; message: string }
 
 /** The API's answer; the gh CLI's when the API could not be asked and gh is installed and logged in. */
-async function apiOrGh<T>(cwd: string, api: (ref: RepoRef) => Promise<T>, gh: () => Promise<Answer<T>>): Promise<Answer<T>> {
+async function apiOrGh<T>(cwd: string, api: (ref: RepoRef) => Promise<T>, gh: () => Promise<Answer<T>>, repo?: string): Promise<Answer<T>> {
+  if (repo !== undefined && !validRepository(repo)) return {ok:false,message:'Invalid GitHub repository.'}
   try {
-    return { ok: true, value: await api(await repoRef(cwd)) }
+    return { ok: true, value: await api(pinnedRepo(await repoRef(cwd),repo)) }
   } catch (err) {
     if (!ghMayHelp(err) || !(await ghReady(cwd))) return { ok: false, message: publicMessage(err) }
     return gh()
@@ -430,6 +433,10 @@ async function ghJson<T>(cwd: string, args: string[], read: (raw: unknown) => T)
 /** A pull request as an agent reads it; a closed or merged one is no open pull request. */
 function detailFromView(view: PullRequestView, required?: Set<string>): PullRequestDetail | undefined {
   if (view.state && view.state.toUpperCase() !== 'OPEN') return undefined
+  return prDetail(view, required)
+}
+
+function prDetail(view: PullRequestView, required?: Set<string>): PullRequestDetail {
   return {
     number: view.number,
     title: view.title ?? '',
@@ -509,11 +516,10 @@ function ghConversation(raw: unknown): PrConversation {
 
 /** Pull request `number`'s conversation, reviews and unresolved review threads. The gh CLI cannot list the threads. */
 export function pullRequestComments(cwd: string, number: number, repo?: string): Promise<Answer<PrConversation>> {
-  if (repo !== undefined && !validRepository(repo)) return Promise.resolve({ok:false,message:'Invalid GitHub repository.'})
   return apiOrGh(
     cwd,
-    (ref) => pullRequestCommentsApi(pinnedRepo(ref, repo), number),
-    () => ghJson(cwd, ['pr', 'view', String(number), '--json', 'comments,reviews', ...repoArgs(repo)], ghConversation)
+    (ref) => pullRequestCommentsApi(ref, number),
+    () => ghJson(cwd, ['pr', 'view', String(number), '--json', 'comments,reviews', ...repoArgs(repo)], ghConversation), repo
   )
 }
 
@@ -526,8 +532,7 @@ async function ghJobLog(cwd: string, job: number, repo?: string): Promise<Answer
 
 /** The plain-text log of GitHub Actions job `job`. */
 export function jobLog(cwd: string, job: number, repo?: string): Promise<Answer<string>> {
-  if (repo !== undefined && !validRepository(repo)) return Promise.resolve({ok:false,message:'Invalid GitHub repository.'})
-  return apiOrGh(cwd, (ref) => jobLogApi(pinnedRepo(ref, repo), job), () => ghJobLog(cwd, job, repo))
+  return apiOrGh(cwd, (ref) => jobLogApi(ref, job), () => ghJobLog(cwd, job, repo), repo)
 }
 
 /** Change pull request `number`'s title, description or base. Returns its URL. */
@@ -568,13 +573,12 @@ export function commentOnPullRequest(
   replyTo?: number,
   repo?: string
 ): Promise<Answer<{ id?: number; url: string }>> {
-  if (repo !== undefined && !validRepository(repo)) return Promise.resolve({ok:false,message:'Invalid GitHub repository.'})
   const args = replyTo
     ? ['api', '--method=POST', `repos/${repo ?? '{owner}/{repo}'}/pulls/${number}/comments/${replyTo}/replies`, `--raw-field=body=${body}`]
     : ['pr', 'comment', String(number), `--body=${body}`, ...repoArgs(repo)]
   return apiOrGh(
     cwd,
-    (ref) => commentPullRequestApi(pinnedRepo(ref, repo), number, body, replyTo),
+    (ref) => commentPullRequestApi(ref, number, body, replyTo),
     async () => {
       const out = await ghText(cwd, args)
       if (!out.ok) return out
@@ -583,7 +587,7 @@ export function commentOnPullRequest(
       } catch {
         return { ok: true, value: { url: '' } }
       }
-    }
+    }, repo
   )
 }
 
@@ -595,10 +599,7 @@ function pinnedRepo(ref: RepoRef, repo?: string): RepoRef {
 
 const PR_ROW = `number title state url baseRefName headRefName headRefOid isDraft mergeable reviewDecision
   author{login} viewerCanUpdate viewerCanEditFiles locked headRepository{nameWithOwner}
-  commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){totalCount nodes{
-    __typename ... on CheckRun{name status conclusion detailsUrl databaseId checkSuite{app{slug}}}
-    ... on StatusContext{context state targetUrl}
-  }}}}}}`
+  ${checkRollupFields()}`
 
 type PrNode = PullRequestView & {
   author?: { login: string }
@@ -621,15 +622,14 @@ const writable = (role?: string) => role === 'ADMIN' || role === 'MAINTAIN' || r
 
 function repositoryRow(node: PrNode, repository: PrPage['repository'], viewer: string): RepositoryPr {
   const checks = latestChecks(node.commits)
-  const detail = detailFromView({ ...node, state: 'OPEN', statusCheckRollup: checks })
-  if (!detail || !node.state || !Number.isSafeInteger(node.number)) throw new GitHubReply('Incomplete pull request.')
+  const detail = prDetail({ ...node, statusCheckRollup: checks })
+  if (!node.state || !Number.isSafeInteger(node.number)) throw new GitHubReply('Incomplete pull request.')
   const author = node.author?.login ?? ''
   const headRepo = validRepository(node.headRepository?.nameWithOwner) ? node.headRepository.nameWithOwner.toLowerCase() : ''
   const push = node.viewerCanEditFiles === true && !!headRepo
   const complete = (node.commits.nodes[0]?.commit.statusCheckRollup?.contexts.totalCount ?? 0) === detail.checks.length
   return {
     ...detail,
-    state: node.state,
     repo: repository.nameWithOwner.toLowerCase(),
     author,
     viewer,
@@ -706,21 +706,7 @@ export async function mergeSelected(cwd: string, target: PrTarget, strategy: Mer
   const reason = mergePullRequestBlockReason(parsePr(pr, summarizePrChecks(pr.checks, { requireAllWhenUnmarked: true })), strategy)
   if (reason || !pr.checks.length || ['REVIEW_REQUIRED', 'CHANGES_REQUESTED'].includes(pr.reviewDecision) || pr.mergeable !== 'MERGEABLE')
     return { ok: false, message: reason || 'PR is not ready to merge.' }
-  const [owner, repo] = pr.repo.split('/')
-  try {
-    return {
-      ok: true,
-      message: await mergePullRequestApi({ owner, repo }, pr.number, strategy, pr.headRefOid)
-    }
-  } catch (err) {
-    if (!ghMayHelp(err)) return { ok: false, message: publicMessage(err) }
-    const done = await ghText(
-      cwd,
-      ['pr', 'merge', String(pr.number), '--repo', pr.repo, '--' + strategy, '--match-head-commit', pr.headRefOid],
-      PR_MERGE_TIMEOUT
-    )
-    return done.ok ? { ok: true, message: done.value } : done
-  }
+  return mergeByNumber(cwd,pr,strategy)
 }
 
 function parsePage({ viewer, repository }: PrPage, number?: number): RepositoryPr[] {

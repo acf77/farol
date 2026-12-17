@@ -4,7 +4,7 @@
  */
 
 import { watchKey, isWatchTask, type PrTarget } from '../shared/pr-target'
-import { canonical, insideCheckout, lockCheckout, unlockCheckout, checkoutLocked } from './checkout-lock'
+import { canonical, insideCheckout, withIdleCheckout, checkoutLocked } from './checkout-lock'
 import { watchTree, watchBranch, info, removeCleanWatchTree, alone } from './git'
 import type { BabysitCard, BabysitWake } from '../shared/pr-babysit'
 import { WAKE_LOG_LIMIT, babysitComments, closedRead, openRead, wakeCard, wakePrompt, type BabysitRead } from '../shared/pr-babysit-read'
@@ -153,17 +153,11 @@ export class WatchWorktrees {
     const tree = (await info(cwd)).worktrees?.find((w) => w.branch === branch)
     if (!tree || insideCheckout(tree.path, cwd)) return { ok: false, message: 'Managed worktree not found.' }
     const dir = canonical(tree.path)
-    const lock = lockCheckout(dir)
-    if (!lock) return { ok: false, message: 'Worktree busy.' }
-    try {
+    return withIdleCheckout(dir, async () => {
       const open = (await openPaths()).some((path) => insideCheckout(dir, path))
-      if (open || this.reserved(dir) || this.busy(dir)) return { ok: false, message: 'Close the worktree and stop its watch first.' }
-      const blocked = await quiesce(dir)
-      if (blocked) return { ok: false, message: blocked }
-      return await removeCleanWatchTree(dir, branch)
-    } finally {
-      unlockCheckout(lock)
-    }
+      if (open || this.reserved(dir) || this.busy(dir)) return 'Close the worktree and stop its watch first.'
+      return quiesce(dir)
+    }, () => removeCleanWatchTree(dir, branch))
   }
 
   async prepare(cwd: string, task: string, target: PrTarget, wake: BabysitWake, allow: { push: boolean; reply: boolean }) {

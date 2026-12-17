@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import fc from 'fast-check'
-import {allowedTarget, type RepositoryPr} from '../pr-target'
+import { allowedTarget, validWatchTarget, type RepositoryPr } from '../pr-target'
 import { prTargetRefusal, type GitAction } from '../git-action'
 import {
   babysitStep,
@@ -315,4 +315,12 @@ it('restores a paused repository watch independently of its last worktree and dr
     own: [7]
   }
   expect(sanitizeBabysitWatch({ ...watch, waking: true })).toEqual(watch)
+})
+
+it('requires a matching PR number, repositories, safe branch and full SHA at the IPC boundary', () => {
+  const target = { number: 52, repo: 'base/repo', headRepo: 'fork/repo', headRefName: 'feat/watch', headRefOid: 'a'.repeat(40) }
+  expect(validWatchTarget(target, 52)).toBe(true)
+  for (const patch of [{ number: 51 }, { repo: '../repo' }, { headRepo: 'fork' }, { headRefName: '--help' }, { headRefOid: 'abc' }]) {
+    expect(validWatchTarget({ ...target, ...patch }, 52)).toBe(false)
+  }
 })

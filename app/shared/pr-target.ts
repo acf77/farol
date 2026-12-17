@@ -1,3 +1,4 @@
+import { branchNameError } from './worktree'
 import type { PullRequestDetail } from './pull-request'
 
 export interface PrTarget {
@@ -40,4 +41,18 @@ export function isWatchTask(id: unknown): id is string {
 
 export function validRepository(repo: unknown): repo is string {
   return typeof repo === 'string' && /^[a-zA-Z0-9_][\w-]*\/[\w.-]+$/.test(repo) && !repo.includes('..') && !repo.endsWith('/.')
+}
+
+export function validWatchTarget(value: unknown, number: number): value is PrTarget {
+  const t = value as Partial<PrTarget> | undefined
+  return (
+    t?.number === number &&
+    validRepository(t.repo) &&
+    validRepository(t.headRepo) &&
+    typeof t.headRefName === 'string' &&
+    t.headRefName.trim() === t.headRefName &&
+    !branchNameError(t.headRefName) &&
+    typeof t.headRefOid === 'string' &&
+    /^[0-9a-f]{40}$/.test(t.headRefOid)
+  )
 }

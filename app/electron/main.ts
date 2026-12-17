@@ -19,7 +19,7 @@ import type {
 } from '../shared/types'
 import { ShellManager } from './shell'
 import { HeadWatcher, addWorktree, bringPrConflicts, checkout, commitAll, currentBranch, draftCommit, draftPullRequest, githubStatus, hooksInfo, info as gitInfo, pipelineStoreRootFor, pull as gitPull, push as gitPush, recentCommits, removeWorktree, status as gitStatus, syncManagedHooks, type GitScope } from './git'
-import { isWatchTask, type PrTarget } from '../shared/pr-target'
+import { isWatchTask, validWatchTarget } from '../shared/pr-target'
 import { createPullRequest, mergePullRequest, repositoryPrs } from './github'
 import { babysitWake, mergeWatch, readBabysit, WatchWorktrees } from './pr-babysit'
 import { confineToProjects } from './confine'
@@ -77,7 +77,7 @@ import { mergeTodos, parseTodos } from '../shared/todos'
 import { boardOpsFrom } from '../shared/board'
 import { closedProjects } from '../shared/session'
 import { owningWorktree } from '../shared/worktree'
-import { canonical, CHECKOUT_LOCKED, awaitIdle, checkoutLocked, lockCheckout, unlockCheckout } from './checkout-lock'
+import { canonical, CHECKOUT_LOCKED, awaitIdle, checkoutLocked, withIdleCheckout } from './checkout-lock'
 import { scopedRuntimeId } from '../shared/runtime'
 import net from 'net'
 import { BrowserManager } from './browser'
@@ -1111,19 +1111,19 @@ function registerWorktreeIpc(): void {
   ipcMain.handle('git:removeWorktree', async (_e, projectPath: unknown, force: unknown) => {
     const cwd = await openProjectCwd(projectPath)
     if ('error' in cwd) return { ok: false, message: cwd.error }
-    const key = lockCheckout(cwd.path)
-    if (!key) return { ok: false, message: 'This checkout is already being deleted.' }
-    let res: Awaited<ReturnType<typeof removeWorktree>>
+    let restoreWatcher = false
     try {
-      const blocked = await quiesce(cwd.path)
-      if (blocked) return { ok: false, message: blocked }
-      head.unwatch(cwd.path)
-      res = await removeWorktree(cwd.path, force === true)
+      return await withIdleCheckout(cwd.path, quiesce, async () => {
+        head.unwatch(cwd.path)
+        restoreWatcher = true
+        const res = await removeWorktree(cwd.path, force === true)
+        restoreWatcher = !res.ok
+        return res
+      })
     } finally {
-      unlockCheckout(key)
+      // HEAD discovery runs Git, which cannot start until the deletion lock is released.
+      if (restoreWatcher) await head.watch(cwd.path)
     }
-    if (!res.ok) void head.watch(cwd.path)
-    return res
   })
 }
 
@@ -1245,11 +1245,6 @@ async function babysitTarget(cwd: unknown, number: unknown): Promise<{ dir: stri
 }
 
 /** Babysitting a pull request; the folder must be an open project or one of its worktrees. */
-function validWatchTarget(value: unknown, number: number): value is PrTarget {
-  const t = value as PrTarget | undefined
-  return t?.number === number && [t.repo, t.headRepo, t.headRefName, t.headRefOid].every((s) => typeof s === 'string' && s.length > 0)
-}
-
 function registerBabysitIpc(): void {
   ipcMain.handle('git:cleanupWatch', async (_e, cwd: unknown, number: unknown, task: unknown) => {
     const target = await babysitTarget(cwd, number)

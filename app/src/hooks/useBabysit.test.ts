@@ -27,7 +27,7 @@ const onAction = (event: GitActionEvent): void => actionListeners.forEach((liste
   }
 }
 
-const { useBabysit } = await import('./useBabysit')
+const { useBabysit, createWatchOwners } = await import('./useBabysit')
 
 const read: BabysitRead = {
   snapshot: { state: 'open', headSha: 'a1', checks: [{ name: 'Lint', state: 'failed' }], comments: [] },
@@ -263,4 +263,19 @@ it('does not spend a fix or create a worktree for a changed source branch', asyn
   await vi.waitFor(() => expect(babysitRead).toHaveBeenCalled())
   expect(babysitWake).not.toHaveBeenCalled()
   expect(pane().babysit?.state.wakes).toBe(0)
+})
+
+it('hands a PR to another workspace only after its owner stops or unmounts', () => {
+  const owners = createWatchOwners()
+  const a = {}, b = {}
+  let active = true
+  const claim = () => owners.claim('o/r#52', 'second', b, () => true)
+  expect(owners.claim('o/r#52', 'first', a, () => active)).toBe(true)
+  expect(claim()).toBe(false)
+  active = false
+  expect(claim()).toBe(true)
+  owners.release(a)
+  expect(owners.claim('o/r#52', 'first', a, () => true)).toBe(false)
+  owners.release(b)
+  expect(owners.claim('o/r#52', 'first', a, () => true)).toBe(true)
 })

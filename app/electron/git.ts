@@ -320,7 +320,7 @@ type WorktreeResult = {
 
 async function resolveWorktreeRoot(
   cwd: string
-): Promise<{ toplevel: string; bare: boolean } | { message: string }> {
+): Promise<{ toplevel: string; bare: boolean; trees: WorktreeEntry[] } | { message: string }> {
   const [top, bareRes] = await Promise.all([
     git(cwd, ['rev-parse', '--show-toplevel']),
     git(cwd, ['rev-parse', '--is-bare-repository'])
@@ -331,7 +331,9 @@ async function resolveWorktreeRoot(
   if (!toplevel) {
     return { message: (top.err || top.out).trim() || 'not a git repository' }
   }
-  return { toplevel, bare }
+  const listed = await git(cwd, ['worktree', 'list', '--porcelain'])
+  if (listed.code !== 0) return { message: 'Could not list worktrees.' }
+  return { toplevel, bare, trees: parseWorktreeList(listed.out) }
 }
 
 async function reuseExistingWorktree(
@@ -416,8 +418,7 @@ export async function addWorktree(cwd: string, req: WorktreeRequest): Promise<Wo
   const root = await resolveWorktreeRoot(cwd)
   if ('message' in root) return { ok: false, message: root.message }
 
-  const listed = await git(cwd, ['worktree', 'list', '--porcelain'])
-  const trees = parseWorktreeList(listed.out)
+  const { trees } = root
   const repoFolder = primaryRepoFolderName(root.toplevel, trees)
 
   const reused = await reuseExistingWorktree(cwd, name, root.toplevel, root.bare, trees)
@@ -1413,9 +1414,7 @@ export async function watchTree(cwd: string, target: PrTarget, task: string, bus
   const branch = watchBranch(target.number, task)
   const root = await resolveWorktreeRoot(cwd)
   if ('message' in root) return { ok: false, message: root.message }
-  const listed = await git(cwd, ['worktree', 'list', '--porcelain'])
-  if (listed.code !== 0) return { ok: false, message: 'Could not list worktrees.' }
-  const trees = parseWorktreeList(listed.out)
+  const { trees } = root
   const existing = trees.find((t) => t.branch === branch)
   if (existing && (existing === trees[0] || realPath(existing.path) === realPath(root.toplevel) || busy(existing.path)))
     return { ok: false, message: 'PR worktree is in use.' }
@@ -1455,9 +1454,9 @@ async function checkWatchTree(dir: string, branch: string, sha: string): Promise
   const clean = await git(dir, ['status', '--porcelain'])
   if (clean.code || clean.out || (await currentBranch(dir)) !== branch)
     return { ok: false, message: 'PR worktree has local changes or moved. Inspect it before continuing.' }
-  if ((await git(dir, ['rev-parse', 'HEAD'])).out.trim() !== sha) {
+  if ((await watchHead(dir)) !== sha) {
     const moved = await git(dir, ['-c', 'core.hooksPath=' + os.devNull, 'merge', '--ff-only', sha], 120000)
-    if (moved.code || (await git(dir, ['rev-parse', 'HEAD'])).out.trim() !== sha)
+    if (moved.code || (await watchHead(dir)) !== sha)
       return { ok: false, message: 'PR worktree has diverged. Local commits were preserved.' }
   }
   return { ok: true, path: dir, branch, message: '' }

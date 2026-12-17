@@ -1,12 +1,14 @@
-import { useEffect, useState } from 'react'
-import { budgetChoices } from '@shared/pr-babysit'
-import { AGENT_LIVE } from '@shared/types'
+import { useEffect, useState, type CSSProperties, type ReactNode } from 'react'
+import { ChecksList, FixBudget, Check } from './PrControls'
+import { AGENT_LIVE, type PrCheck } from '@shared/types'
 import { watchKey, type RepositoryPr } from '@shared/pr-target'
 import { watchIdentity, type BabysitStart } from '../hooks/useBabysit'
 import type { AgentPane } from '../types'
-import { C, MONO, BARE_BUTTON } from '../theme'
+import { C, MONO, BARE_BUTTON, ELLIPSIS, EYEBROW } from '../theme'
 import type { BabysitRead } from '@shared/pr-babysit-read'
-import { babysitLine } from '../babysit'
+import { babysitLine, fixesLabel, type BabysitLine } from '../babysit'
+import { BabysitGlyph } from './BabysitParts'
+import { SearchIcon, RefreshIcon, StatusGlyph } from './icons'
 
 interface Props {
   cwd: string
@@ -26,93 +28,102 @@ interface Props {
   cleaned: (pane: AgentPane) => void
 }
 
-const button = { ...BARE_BUTTON, color: C.accent, cursor: 'pointer', padding: '4px 0' }
-const row = { display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' as const }
-const input = {
-  background: C.panel,
-  color: C.text,
-  border: '1px solid ' + C.border,
-  borderRadius: 6,
-  padding: 7,
-  font: 'inherit',
-  minWidth: 0
+const FILTERS = ['All open', 'Mine', 'Watching'] as const
+type Filter = (typeof FILTERS)[number]
+
+const text = (size: number, color: string, extra: CSSProperties = {}): CSSProperties => ({
+  fontSize: size,
+  lineHeight: size >= 13 ? '20px' : '16px',
+  color,
+  ...extra
+})
+const action = (color: string = C.textMuted, extra: CSSProperties = {}): CSSProperties => ({
+  ...BARE_BUTTON,
+  ...text(12, color),
+  cursor: 'pointer',
+  whiteSpace: 'nowrap',
+  ...extra
+})
+const LANE: CSSProperties = { width: 16, height: 20, flex: 'none', display: 'grid', placeItems: 'center' }
+const CHECKBOX: CSSProperties = { width: 14, height: 14, margin: 0, accentColor: C.accent, cursor: 'pointer' }
+
+const REVIEW: Record<string, string> = {
+  APPROVED: 'approved',
+  CHANGES_REQUESTED: 'changes requested',
+  REVIEW_REQUIRED: 'review required'
+}
+
+/** `@jun · changes requested`: who opened it and where review stands. */
+function reviewLine(pr: RepositoryPr): string {
+  const state = pr.isDraft ? 'draft' : REVIEW[pr.reviewDecision] || 'open'
+  const access = pr.eligible ? state : pr.headRepo !== pr.repo ? 'fork, read-only' : 'read-only'
+  return `@${pr.author} · ${access}`
+}
+
+/** One mark for a PR's checks: failed, running, passed, or nothing without checks. */
+function ChecksMark({ checks, watched }: { checks: PrCheck[]; watched: boolean }) {
+  if (!checks.length) return null
+  const failed = checks.filter((c) => c.state === 'failed').length
+  const pending = checks.some((c) => c.state === 'pending')
+  const label = failed ? `${failed} failed` : pending ? 'Checks running' : 'Checks passed'
+  return (
+    <span role="img" aria-label={label} title={label}>
+      <StatusGlyph status={failed ? 'fail' : pending ? (watched ? 'running' : 'idle') : 'pass'} />
+    </span>
+  )
+}
+
+function PausedGlyph() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden style={{ display: 'block', flex: 'none' }}>
+      <path d="M6 5v6M10 5v6" stroke={C.textMuted} strokeWidth="1.25" strokeLinecap="round" />
+    </svg>
+  )
+}
+
+function LockGlyph() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden style={{ display: 'block', flex: 'none' }}>
+      <rect x="3" y="6.25" width="8" height="5.5" rx="1.25" fill="none" stroke={C.faint} strokeWidth="1.1" />
+      <path d="M4.75 6.25V4.75a2.25 2.25 0 0 1 4.5 0v1.5" fill="none" stroke={C.faint} strokeWidth="1.1" />
+    </svg>
+  )
+}
+
+function GroupLabel({ children, end }: { children: ReactNode; end?: ReactNode }) {
+  return (
+    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', height: 24, marginTop: 16 }}>
+      <span style={EYEBROW}>{children}</span>
+      {end}
+    </div>
+  )
+}
+
+/** The words of a stopped watch once its PR left the list. */
+function finishedWords(line: BabysitLine, reason: string | undefined): string {
+  if (reason === 'merged') return 'Merged'
+  if (reason === 'closed') return 'Closed'
+  if (reason === 'missing') return 'No longer open'
+  return line.words
 }
 
 export default function PrSidebar(props: Props) {
-  const { cwd, visible, panes, reads, errors } = props
+  const { cwd, visible, panes, reads } = props
   const [prs, setPrs] = useState<RepositoryPr[]>([])
   const [query, setQuery] = useState('')
-  const [filter, setFilter] = useState('All open')
+  const [searching, setSearching] = useState(false)
+  const [filter, setFilter] = useState<Filter>('All open')
   const [revision, refresh] = useState(0)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [selected, select] = useState<string[]>([])
+  const [expanded, expand] = useState<string>()
   const [override, setBudget] = useState<number>()
   const budget = override ?? props.budget
   const [push, setPush] = useState(false)
   const [reply, setReply] = useState(false)
   const [merge, setMerge] = useState(false)
   const [busy, setBusy] = useState(false)
-  const [removing, setRemoving] = useState<string>()
-  const worktreeControls = (pane: AgentPane) => {
-    const watch = pane.babysit
-    if (!watch?.worktree) return null
-    const dir = watch.worktree
-    const cleanup = async () => {
-      const result = await window.farol.git.cleanupWatch(cwd, watch.pr, pane.taskId)
-      setRemoving(undefined)
-      if (result.ok) props.cleaned(pane)
-      else setError(result.message)
-    }
-    return (
-      <>
-        <button style={button} onClick={() => props.open(dir)}>
-          Worktree
-        </button>
-        {watch.state.status === 'stopped' &&
-          (removing === pane.id ? (
-            <>
-              <span>Remove clean worktree? The local branch stays.</span>
-              <button style={button} onClick={() => void cleanup().catch(() => setError('Could not remove worktree.'))}>
-                Remove
-              </button>
-              <button style={button} onClick={() => setRemoving(undefined)}>
-                Cancel
-              </button>
-            </>
-          ) : (
-            <button style={button} onClick={() => setRemoving(pane.id)}>
-              Clean up
-            </button>
-          ))}
-      </>
-    )
-  }
-  function watchControls(pane: AgentPane) {
-    const watch = pane.babysit
-    if (!watch) return null
-    return (
-      <>
-        <div style={{ color: C.yellow }}>{errors[pane.taskId] || watch.held || watch.mergeRefused}</div>
-        <div style={row}>
-          <button style={button} onClick={() => props.chat(pane)}>
-            Open chat
-          </button>
-          {watch.state.status === 'watching' && (
-            <button style={button} onClick={() => props.stop(pane)}>
-              Stop
-            </button>
-          )}
-          {watch.state.reason === 'exhausted' && (
-            <button style={button} onClick={() => props.extend(pane)}>
-              Keep going
-            </button>
-          )}
-          {worktreeControls(pane)}
-        </div>
-      </>
-    )
-  }
 
   useEffect(() => {
     if (!visible) return
@@ -141,6 +152,7 @@ export default function PrSidebar(props: Props) {
       clearTimeout(timer)
     }
   }, [cwd, visible, revision])
+
   const watches = new Map<string, AgentPane>()
   for (const pane of panes) {
     const watch = pane.babysit
@@ -151,17 +163,22 @@ export default function PrSidebar(props: Props) {
   const active = panes.filter((p) => p.babysit?.state.status === 'watching')
   const paused = active.length > 0 && active.every((p) => p.babysit?.paused)
   const watching = (pr: RepositoryPr) => watches.get(watchKey(pr))?.babysit?.state.status === 'watching'
+  /** Stopped on something only the developer can settle: out of fixes, or a held push. */
+  const needsYou = (pr: RepositoryPr) => {
+    const pane = watches.get(watchKey(pr))
+    return !!pane?.babysit && pane.babysit.state.status === 'stopped' && lineOf(pane, reads).tone === 'amber'
+  }
   const chosen = prs.filter((pr) => selected.includes(watchKey(pr)) && !watching(pr) && pr.eligible)
-  const list = prs
-    .filter((pr) => {
-      if (filter === 'Mine' && pr.viewer !== pr.author) return false
-      if (filter === 'Watching' && !watching(pr)) return false
-      return ['#' + pr.number, pr.title, '@' + pr.author, pr.headRefName, pr.headRepo]
-        .join(' ')
-        .toLowerCase()
-        .includes(query.trim().toLowerCase())
-    })
-    .sort((a, b) => Number(watching(b)) - Number(watching(a)))
+  const list = prs.filter((pr) => {
+    if (filter === 'Mine' && pr.viewer !== pr.author) return false
+    if (filter === 'Watching' && !watching(pr) && !needsYou(pr)) return false
+    return ['#' + pr.number, pr.title, '@' + pr.author, pr.headRefName, pr.headRepo].join(' ').toLowerCase().includes(query.trim().toLowerCase())
+  })
+  const asking = list.filter(needsYou)
+  const watched = list.filter(watching)
+  const rest = list.filter((pr) => !watching(pr) && !needsYou(pr))
+  const finished = panes.filter((p) => p.babysit?.repo && !prs.some((pr) => watchKey(pr) === watchIdentity(p.babysit!)))
+
   async function start() {
     setBusy(true)
     const failed: string[] = []
@@ -187,185 +204,443 @@ export default function PrSidebar(props: Props) {
       setBusy(false)
     }
   }
+
+  const row = (pr: RepositoryPr) => {
+    const key = watchKey(pr)
+    const pane = watches.get(key)
+    return (
+      <PrRow
+        key={key}
+        pr={pr}
+        pane={pane}
+        props={props}
+        setError={setError}
+        busy={busy}
+        isOpen={expanded === key}
+        expand={expand}
+        selected={selected.includes(key)}
+        toggle={() => select((prev) => (prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]))}
+      />
+    )
+  }
+
+  const permissions = (
+    [
+      ['Push fixes', push, setPush, 'push'],
+      ['Reply to reviewers', reply, setReply, 'reply'],
+      ['Merge when green', merge, setMerge, 'merge']
+    ] as const
+  ).map(([name, on, set, key]) => {
+    const setting = props.gitActions && (key !== 'merge' || props.merge)
+    const allowed = chosen.filter((pr) => pr[key]).length
+    const why = !setting ? 'Off in Settings' : allowed < chosen.length ? `${allowed} of ${chosen.length}` : ''
+    return <Check key={key} label={name} on={on} disabled={!setting || !allowed} onChange={set} hint={why} />
+  })
+
   return (
-    <section
-      aria-label="Pull requests"
-      style={{ overflowY: 'auto', padding: '14px 16px', fontSize: 12, lineHeight: 1.55, color: C.textMuted, accentColor: C.accent }}
-    >
-      <div style={row}>
-        <input
-          type="search"
-          aria-label="Search pull requests"
-          placeholder="Search PRs, branches, authors"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          style={{ ...input, flex: 1 }}
-        />
+    <section aria-label="Pull requests" style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', fontSize: 12, color: C.textMuted }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 16, height: 44, padding: '0 16px', flex: 'none' }}>
+        {searching ? (
+          <input
+            type="search"
+            autoFocus
+            aria-label="Search pull requests"
+            placeholder="Search PRs, branches, authors"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                setQuery('')
+                setSearching(false)
+              }
+            }}
+            onBlur={() => !query && setSearching(false)}
+            style={{
+              flex: 1,
+              minWidth: 0,
+              height: 28,
+              padding: '0 10px',
+              borderRadius: 6,
+              border: 0,
+              outline: 'none',
+              background: C.sidebar,
+              color: C.text,
+              font: 'inherit',
+              fontSize: 13
+            }}
+          />
+        ) : (
+          <>
+            {FILTERS.map((f) => (
+              <button
+                key={f}
+                className="bf-focus bf-chat-text-btn"
+                aria-pressed={filter === f}
+                style={action(f === filter ? C.text : C.faint)}
+                onClick={() => setFilter(f)}
+              >
+                {f}
+              </button>
+            ))}
+            <span style={{ flex: 1 }} />
+            <button
+              className="bf-focus"
+              aria-label="Search pull requests"
+              title="Search"
+              style={{ ...BARE_BUTTON, cursor: 'pointer', display: 'grid' }}
+              onClick={() => setSearching(true)}
+            >
+              <SearchIcon size={16} color={query ? C.accent : C.faint} aria-hidden />
+            </button>
+          </>
+        )}
         <button
-          style={button}
+          className="bf-focus"
+          aria-label="Refresh"
+          title="Refresh"
+          style={{ ...BARE_BUTTON, cursor: 'pointer', display: 'grid', flex: 'none' }}
           onClick={() => {
             setLoading(true)
             refresh((n) => n + 1)
           }}
         >
-          Refresh
+          <RefreshIcon size={16} color={C.faint} aria-hidden />
         </button>
       </div>
-      <div style={{ ...row, margin: '10px 0' }}>
-        {['All open', 'Mine', 'Watching'].map((f) => (
-          <button
-            key={f}
-            aria-pressed={filter === f}
-            style={{
-              ...button,
-              color: f === filter ? C.text : C.textMuted,
-              borderBottom: '1px solid ' + (f === filter ? C.accent : 'transparent')
-            }}
-            onClick={() => setFilter(f)}
-          >
-            {f}
-          </button>
-        ))}
-        {!!active.length && (
-          <button style={{ ...button, marginLeft: 'auto' }} onClick={() => active.forEach((p) => props.pause(p, !paused))}>
-            {paused ? 'Resume all' : 'Pause all'}
-          </button>
+
+      <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: '0 16px 16px' }}>
+        {error && (
+          <div role="alert" style={{ display: 'flex', gap: 10, alignItems: 'flex-start', padding: '8px 0' }}>
+            <span style={{ ...LANE, height: 20 }}>
+              <BabysitGlyph tone="amber" />
+            </span>
+            <span style={text(12, C.yellow)}>{error}</span>
+          </div>
         )}
+        {loading && !prs.length && (
+          <div role="status" aria-label="Reading GitHub">
+            {[190, 150].map((w) => (
+              <div key={w} style={{ display: 'flex', gap: 10, padding: '12px 0' }}>
+                <span style={{ width: 14, height: 14, borderRadius: 4, background: C.sidebar, flex: 'none', marginTop: 3 }} />
+                <span style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  <span style={{ width: w, height: 10, borderRadius: 5, background: C.sidebar }} />
+                  <span style={{ width: w - 70, height: 8, borderRadius: 4, background: C.sidebar }} />
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+        {!loading && !error && !list.length && !finished.length && (
+          <div style={{ padding: '24px 0', display: 'flex', flexDirection: 'column', gap: 4 }}>
+            <span style={text(13, C.text)}>{prs.length ? 'No matching pull requests' : 'No open pull requests'}</span>
+            <span style={text(12, C.textMuted)}>{prs.length ? 'Try another search or filter.' : 'Open one from Changes and it shows up here.'}</span>
+          </div>
+        )}
+        {!!asking.length && <GroupLabel>Needs you · {asking.length}</GroupLabel>}
+        {asking.map(row)}
+        {!!watched.length && (
+          <GroupLabel
+            end={
+              !!active.length && (
+                <button className="bf-focus bf-chat-text-btn" style={action()} onClick={() => active.forEach((p) => props.pause(p, !paused))}>
+                  {paused ? 'Resume all' : 'Pause all'}
+                </button>
+              )
+            }
+          >
+            Watching · {watched.length}
+          </GroupLabel>
+        )}
+        {watched.map(row)}
+        {!!rest.length && <GroupLabel>Open · {rest.length}</GroupLabel>}
+        {rest.map(row)}
+        {!!finished.length && <GroupLabel>Finished · {finished.length}</GroupLabel>}
+        {finished.map((p) => {
+          const watch = p.babysit!
+          const line = lineOf(p, reads)
+          return (
+            <article key={p.id} style={{ display: 'flex', alignItems: 'flex-start', gap: 10, padding: '10px 0' }}>
+              <span style={LANE}>
+                <BabysitGlyph tone={line.tone} />
+              </span>
+              <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
+                <span style={text(13, C.textMuted, ELLIPSIS)}>
+                  <span style={{ fontFamily: MONO, fontSize: 12, color: C.faint, marginRight: 6 }}>#{watch.pr}</span>
+                  {reads[p.taskId]?.title ?? watch.branch}
+                </span>
+                <span style={text(12, C.textMuted)}>{finishedWords(line, watch.state.reason)}</span>
+                <WatchActions props={props} pane={p} full={false} setError={setError} />
+              </div>
+            </article>
+          )
+        })}
       </div>
+
       {!!chosen.length && (
-        <div style={{ padding: 10, background: C.panel, borderRadius: 8 }}>
-          <div style={row}>
-            Fix budget
-            <select aria-label="Fix budget" style={input} value={budget} onChange={(e) => setBudget(Number(e.target.value))}>
-              {budgetChoices(props.budget).map((n) => (
-                <option key={n}>{n}</option>
-              ))}
-            </select>
-            <button style={button} disabled={busy} onClick={() => void start()}>
-              {busy ? 'Starting…' : 'Babysit ' + chosen.length}
+        <div
+          style={{
+            flex: 'none',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 14,
+            padding: '14px 16px 16px',
+            background: C.sidebar,
+            borderTop: '1px solid ' + C.hair
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+            <span style={text(13, C.text, { fontWeight: 500 })}>
+              Babysit {chosen.length} pull {chosen.length === 1 ? 'request' : 'requests'}
+            </span>
+            <button className="bf-focus bf-chat-text-btn" style={action()} onClick={() => select([])}>
+              Clear
             </button>
           </div>
-          <div style={row}>
-            {(
-              [
-                ['Push', push, setPush, 'push'],
-                ['Reply', reply, setReply, 'reply'],
-                ['Merge', merge, setMerge, 'merge']
-              ] as const
-            ).map(([name, on, set, key]) => {
-              const enabled = props.gitActions && (key !== 'merge' || props.merge) && chosen.some((pr) => pr[key])
-              return (
-                <label key={key}>
-                  <input type="checkbox" disabled={!enabled} checked={enabled && on} onChange={(e) => set(e.target.checked)} /> {name}
-                </label>
-              )
-            })}
+          <div role="radiogroup" aria-label="Fix budget" style={{ display: 'flex', alignItems: 'center', gap: 14, height: 20 }}>
+            <span style={text(12, C.textMuted, { flex: 1 })}>Fixes before it asks you</span>
+            <FixBudget preferred={props.budget} budget={budget} setBudget={setBudget} label="Fix budget" />
           </div>
-          Only permitted actions apply to each PR.
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>{permissions}</div>
           {chosen.some((pr) => pr.headRepo !== pr.repo) && (
-            <p style={{ color: C.yellow }}>Fork selected. Automated fixes can run code from the fork. Select only branches you trust.</p>
+            <div style={text(12, C.text, { lineHeight: '18px' })}>
+              <span style={{ color: C.yellow }}>A fork is selected.</span>{' '}
+              <span style={{ color: C.textMuted }}>Fixes run its code on this machine. Start it only if you trust the branch.</span>
+            </div>
           )}
+          <button
+            className="bf-focus bf-btn-primary"
+            disabled={busy}
+            onClick={() => void start()}
+            style={{
+              ...BARE_BUTTON,
+              height: 32,
+              borderRadius: 16,
+              background: C.accent,
+              color: C.accentInk,
+              fontSize: 13,
+              fontWeight: 500,
+              cursor: busy ? 'default' : 'pointer',
+              opacity: busy ? 0.6 : 1
+            }}
+          >
+            {busy ? 'Starting…' : 'Start babysitting'}
+          </button>
         </div>
       )}
-      {error && (
-        <p role="alert" style={{ color: C.yellow }}>
-          {error}
-        </p>
-      )}
-      {loading && <p>Reading GitHub…</p>}
-      {!loading && !error && !list.length && <p>{prs.length ? 'No matching pull requests.' : 'No open pull requests.'}</p>}
-      {list.map((pr) => {
-        const key = watchKey(pr)
-        const pane = watches.get(key)
-        const watch = pane?.babysit
-        const live = pane && AGENT_LIVE.has(pane.status)
-        const read = pane && reads[pane.taskId]
-        const checks = read?.checks ?? pr.checks
-        const failed = checks.filter((c) => c.state === 'failed').length
-        const line = watch && babysitLine(watch, read, !!live)
-        return (
-          <article key={key} style={{ padding: '12px 0', borderTop: '1px solid ' + C.hair, overflowWrap: 'anywhere' }}>
-            <div style={{ display: 'flex', gap: 6, alignItems: 'baseline' }}>
-              {watching(pr) ? (
-                <span style={{ color: C.accent }}>●</span>
-              ) : (
-                <input
-                  type="checkbox"
-                  aria-label={'Select #' + pr.number}
-                  disabled={!pr.eligible || busy || live}
-                  checked={selected.includes(key)}
-                  onChange={() => select((prev) => (prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]))}
-                />
-              )}
-              <details style={{ flex: 1, minWidth: 0 }}>
-                <summary style={{ cursor: 'pointer', color: C.text, fontSize: 13 }}>
-                  <span style={{ color: C.accent }}>#{pr.number}</span> {pr.title}
-                </summary>
-                <div>
-                  {pr.headRepo} → {pr.repo} · {pr.baseRefName}
-                </div>
-                <div>
-                  {pr.reviewDecision || 'No review decision'}
-                  {pr.isDraft ? ' · Draft' : ''}
-                </div>
-                {checks.map((c) => (
-                  <div key={c.name}>
-                    {c.name} · {c.state}
-                  </div>
-                ))}
-                {read?.threads?.map((thread, i) => (
-                  <div key={i} style={{ borderLeft: '2px solid ' + C.border, paddingLeft: 8, margin: '6px 0' }}>
-                    {thread.path}
-                    {thread.line ? ':' + thread.line : ''} · @{thread.author}
-                    <div>{thread.excerpt}</div>
-                  </div>
-                ))}
-                {watch && (
-                  <div>
-                    {watch.push ? 'Push enabled' : 'Local fixes'} · {watch.reply ? 'Replies enabled' : 'Replies off'} ·{' '}
-                    {watch.merge ? 'Auto-merge' : 'Manual merge'}
-                  </div>
-                )}
-                <div>
-                  {pr.push ? 'Can push' : 'Cannot push'} · {pr.reply ? 'Can reply' : 'Cannot reply'} ·{' '}
-                  {pr.merge ? 'Can merge' : 'Cannot merge'}
-                </div>
-              </details>
-            </div>
-            <div style={{ marginTop: 4, fontFamily: MONO }}>
-              {pr.headRefName} · @{pr.author}
-            </div>
-            <div style={{ color: failed ? C.red : C.textMuted }}>
-              {failed
-                ? failed + ' failed'
-                : checks.some((c) => c.state === 'pending')
-                  ? 'Checks running'
-                  : checks.length
-                    ? 'Checks complete'
-                    : 'No checks'}
-              {!pr.eligible ? ' · Read-only' : ''}
-            </div>
-            {pane && watch && (
-              <>
-                <div style={{ color: watch.paused ? C.yellow : C.accent }}>
-                  {watch.paused ? 'Paused' : line?.words} · {watch.state.wakes}/{watch.state.budget} fixes
-                </div>
-                {watchControls(pane)}
-              </>
-            )}
-          </article>
-        )
-      })}
-      {panes
-        .filter((p) => p.babysit?.repo && !prs.some((pr) => watchKey(pr) === watchIdentity(p.babysit!)))
-        .map((p) => (
-          <div key={p.id} style={row}>
-            <span>
-              #{p.babysit?.pr} · {p.babysit?.state.reason || 'Watching'}
-            </span>
-            {watchControls(p)}
-          </div>
-        ))}
     </section>
+  )
+}
+
+const lineOf = (pane: AgentPane, reads: Props['reads']): BabysitLine => babysitLine(pane.babysit!, reads[pane.taskId], AGENT_LIVE.has(pane.status))
+/** Keep going, Open chat, Pause, Worktree, Clean up and Stop: all of them once a row is open, the asks otherwise. */
+function WatchActions({ pane, full, props, setError }: { pane: AgentPane; full: boolean; props: Props; setError: (message: string) => void }) {
+  const { cwd, errors } = props
+  const [removing, setRemoving] = useState(false)
+  const watch = pane.babysit
+  if (!watch) return null
+  const on = watch.state.status === 'watching'
+  const note = errors[pane.taskId] || watch.held || watch.mergeRefused
+  const dir = watch.worktree
+  const cleanup = async () => {
+    if (!dir) return
+    const result = await window.farol.git.cleanupWatch(cwd, watch.pr, pane.taskId)
+    setRemoving(false)
+    if (result.ok) props.cleaned(pane)
+    else setError(result.message)
+  }
+  const exhausted = watch.state.reason === 'exhausted'
+  const items = [
+    exhausted && (
+      <button
+        key="extend"
+        className="bf-focus"
+        style={action(C.yellow, { fontWeight: 500, height: 24, padding: '0 10px', borderRadius: 12, background: '#FFBE2E1F' })}
+        onClick={() => props.extend(pane)}
+      >
+        Keep going
+      </button>
+    ),
+    (full || exhausted || watch.held) && (
+      <button
+        key="chat"
+        className="bf-focus bf-chat-text-btn"
+        style={action(full ? C.accent : C.textMuted, full ? { fontWeight: 500 } : {})}
+        onClick={() => props.chat(pane)}
+      >
+        Open chat
+      </button>
+    ),
+    full && on && (
+      <button key="pause" className="bf-focus bf-chat-text-btn" style={action()} onClick={() => props.pause(pane, !watch.paused)}>
+        {watch.paused ? 'Resume' : 'Pause'}
+      </button>
+    ),
+    full && dir && (
+      <button key="worktree" className="bf-focus bf-chat-text-btn" style={action()} onClick={() => props.open(dir)}>
+        Worktree
+      </button>
+    ),
+    !on && dir && !removing && (
+      <button key="cleanup" className="bf-focus bf-chat-text-btn" style={action()} onClick={() => setRemoving(true)}>
+        Clean up
+      </button>
+    ),
+    full && on && (
+      <button key="stop" className="bf-focus" style={action(C.red, { marginLeft: 'auto' })} onClick={() => props.stop(pane)}>
+        Stop
+      </button>
+    )
+  ].filter(Boolean)
+  return (
+    <>
+      {note && <div style={text(12, C.yellow, { marginTop: 6 })}>{note}</div>}
+      {!!items.length && <div style={{ display: 'flex', alignItems: 'center', gap: 14, marginTop: 8 }}>{items}</div>}
+      {!on && dir && removing && (
+        <div style={{ marginTop: 8, padding: '10px 12px', borderRadius: 8, background: C.sidebar, display: 'flex', flexDirection: 'column', gap: 8 }}>
+          <span style={text(12, C.text)}>
+            Remove its clean worktree? <span style={{ color: C.textMuted }}>The local branch stays.</span>
+          </span>
+          <span style={{ display: 'flex', gap: 14 }}>
+            <button
+              className="bf-focus"
+              style={action(C.red, { fontWeight: 500 })}
+              onClick={() => void cleanup().catch(() => setError('Could not remove worktree.'))}
+            >
+              Remove
+            </button>
+            <button className="bf-focus bf-chat-text-btn" style={action()} onClick={() => setRemoving(false)}>
+              Cancel
+            </button>
+          </span>
+        </div>
+      )}
+    </>
+  )
+}
+
+/** What a row's second line says, and in which colour. */
+function RowStatus({ pr, pane, reads }: { pr: RepositoryPr; pane?: AgentPane; reads: Props['reads'] }) {
+  const watch = pane?.babysit
+  if (!pane || !watch) return <span style={text(12, pr.eligible ? C.textMuted : C.faint, ELLIPSIS)}>{reviewLine(pr)}</span>
+  const line = lineOf(pane, reads)
+  const on = watch.state.status === 'watching'
+  const color = line.tone === 'amber' ? C.yellow : watch.paused || !on ? C.textMuted : watch.waking ? C.accent : C.text
+  const detail = on ? fixesLabel(watch) : line.detail
+  return (
+    <span style={text(12, color)}>
+      {line.words}
+      {detail && <span style={{ color: C.textMuted }}> · {detail}</span>}
+    </span>
+  )
+}
+
+type Selection = { pr: RepositoryPr; pane?: AgentPane; busy: boolean; selected: boolean; toggle: () => void }
+function PrLane({ pr, pane, reads, busy, selected, toggle }: Selection & { reads: Props['reads'] }) {
+  const watch = pane?.babysit
+  const tone = pane && watch && lineOf(pane, reads).tone
+  if (watch && tone && (watch.state.status === 'watching' || tone === 'amber')) {
+    return <span style={LANE}>{watch.paused ? <PausedGlyph /> : <BabysitGlyph tone={tone} />}</span>
+  }
+  if (!pr.eligible)
+    return (
+      <span style={LANE} title="Read-only">
+        <LockGlyph />
+      </span>
+    )
+  return (
+    <span style={LANE}>
+      <input
+        type="checkbox"
+        aria-label={'Select #' + pr.number}
+        disabled={busy || (!!pane && AGENT_LIVE.has(pane.status))}
+        checked={selected}
+        onChange={toggle}
+        style={CHECKBOX}
+      />
+    </span>
+  )
+}
+
+function PrRow({
+  pr,
+  pane,
+  props,
+  setError,
+  busy,
+  isOpen,
+  expand,
+  selected,
+  toggle
+}: Selection & {
+  props: Props
+  setError: (message: string) => void
+  isOpen: boolean
+  expand: (key?: string) => void
+}) {
+  const key = watchKey(pr)
+  const { reads } = props
+  const read = pane && reads[pane.taskId]
+  const checks = read?.checks ?? pr.checks
+  const isWatched = pane?.babysit?.state.status === 'watching'
+  return (
+    <article style={{ padding: '10px 0', overflowWrap: 'anywhere' }}>
+      <div style={{ display: 'flex', alignItems: 'flex-start', gap: 10 }}>
+        <PrLane pane={pane} pr={pr} reads={reads} busy={busy} selected={selected} toggle={toggle} />
+        <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
+          <button
+            className="bf-focus"
+            aria-expanded={isOpen}
+            onClick={() => expand(isOpen ? undefined : key)}
+            style={{
+              ...BARE_BUTTON,
+              ...text(13, pr.eligible ? C.text : C.textMuted, isOpen ? { fontWeight: 500 } : ELLIPSIS),
+              cursor: 'pointer',
+              textAlign: 'left',
+              display: 'block',
+              width: '100%'
+            }}
+          >
+            <span style={{ fontFamily: MONO, fontSize: 12, fontWeight: 400, color: C.faint, marginRight: 6 }}>#{pr.number}</span>
+            {pr.title}
+          </button>
+          {isOpen && (
+            <span style={text(11, C.faint, { fontFamily: MONO, ...ELLIPSIS })}>
+              {pr.headRefName} → {pr.baseRefName}
+            </span>
+          )}
+          <RowStatus pr={pr} pane={pane} reads={reads} />
+          {pane && <WatchActions props={props} pane={pane} full={isOpen} setError={setError} />}
+        </div>
+        <span style={{ width: 20, height: 20, flex: 'none', display: 'grid', placeItems: 'center end' }}>
+          <ChecksMark checks={checks} watched={isWatched} />
+        </span>
+      </div>
+      {isOpen && (checks.length > 0 || !!read?.threads?.length) && (
+        <div style={{ paddingLeft: 26, marginTop: 12, display: 'flex', flexDirection: 'column', gap: 14 }}>
+          {checks.length > 0 && (
+            <div>
+              <div style={{ ...EYEBROW, paddingBottom: 4 }}>
+                Checks ·{' '}
+                {checks.some((c) => c.state === 'failed')
+                  ? checks.filter((c) => c.state === 'failed').length + ' failed'
+                  : checks.some((c) => c.state === 'pending')
+                    ? 'running'
+                    : 'passed'}
+              </div>
+              <ChecksList checks={checks} compact />
+            </div>
+          )}
+          {read?.threads?.map((thread, i) => (
+            <div key={i} style={{ borderLeft: '1.5px solid #F0F0EC26', paddingLeft: 10 }}>
+              <div style={text(11, C.faint, { fontFamily: MONO, ...ELLIPSIS })}>
+                {thread.path}
+                {thread.line ? ':' + thread.line : ''} · @{thread.author}
+              </div>
+              {thread.excerpt && <div style={text(12, C.textMuted, { lineHeight: '18px' })}>{thread.excerpt}</div>}
+            </div>
+          ))}
+        </div>
+      )}
+    </article>
   )
 }

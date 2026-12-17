@@ -169,10 +169,27 @@ async function pullRequestAction(root: string, request: PrAction, binding?: Watc
   }
 }
 
+async function actionCheckout(
+  cwd: string,
+  checkout: string,
+  action: GitAction['action'],
+  binding?: WatchBinding,
+  scope?: GitScope
+): Promise<Within | GitActionResult> {
+  const root = await repoRoot(cwd)
+  if (!root) return { ok: false, message: 'This folder is not in a Git repository.' }
+  const home = await ownedHome(checkout, root)
+  if (!home) return { ok: false, message: 'This folder is in a repository that is not part of the open project.' }
+  if (binding && (!scope || binding.dir !== root || scope.branch !== binding.branch)) return denied
+  // Replies check inside the write queue. Watch reads also require a live turn on the bound branch.
+  if (binding && action !== 'comment_pr' && (await refusal(root, scope))) return denied
+  return within(home, root)
+}
+
 /**
  * `checkout` is the folder whose repository the action may touch; any other repository is refused, and so is an unknown checkout.
  * `scope` is what the actions of one turn hold fixed: a commit, a push or a pull request does not go on once the turn was
- * stopped, or the checkout is no longer on the branch the turn began on. Status only reads, so it ignores the scope.
+ * stopped, or the checkout is no longer on the branch the turn began on. Only ordinary reads ignore the scope.
  */
 export async function performGitAction(
   cwd: string,
@@ -184,18 +201,8 @@ export async function performGitAction(
   const parsed = parseGitAction(request)
   if ('error' in parsed) return { ok: false, message: parsed.error }
   request = parsed
-  const root = await repoRoot(cwd)
-  if (!root) return { ok: false, message: 'This folder is not in a Git repository.' }
-  const home = await ownedHome(checkout, root)
-  if (!home) return { ok: false, message: 'This folder is in a repository that is not part of the open project.' }
-  if (binding && (!scope || binding.dir !== root || scope.branch !== binding.branch)) return denied
-  if (binding && request.action !== 'comment_pr' && (await refusal(root, scope))) return denied
-  return dispatchAction(within(home, root), request, scope, binding)
-}
-
-const denied: GitActionResult = { ok: false, refused: true, message: 'This action is outside the selected PR or its permissions.' }
-
-async function dispatchAction(at: Within, request: GitAction, scope?: GitScope, binding?: WatchBinding): Promise<GitActionResult> {
+  const at = await actionCheckout(cwd, checkout, request.action, binding, scope)
+  if ('ok' in at) return at
   const { root } = at
   switch (request.action) {
     case 'diff':
@@ -219,14 +226,15 @@ async function dispatchAction(at: Within, request: GitAction, scope?: GitScope, 
     case 'create_pr':
     case 'edit_pr':
     case 'comment_pr':
-      if (binding && (request.action !== 'comment_pr' || !binding.reply)) return denied
-      // A write takes its turn on the checkout like a commit or a push, and is refused in that turn the same way.
       return alone(root, async () => {
+        if (binding && (request.action !== 'comment_pr' || !binding.reply)) return denied
         const refused = await refusal(root, scope)
         return refused ? { ok: false, message: refused } : pullRequestAction(root, request, binding)
       })
   }
 }
+
+const denied: GitActionResult = { ok: false, refused: true, message: 'This action is outside the selected PR or its permissions.' }
 
 async function watchAction(
   at: Within,

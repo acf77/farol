@@ -192,7 +192,15 @@ export async function findPullRequestNumber(ref: RepoRef): Promise<number | unde
   return undefined
 }
 
-const VIEW_PULL_REQUEST = `query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$number){number title body state mergeable baseRefName headRefName headRefOid reviewDecision url isDraft commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){nodes{__typename ... on CheckRun{name status conclusion detailsUrl databaseId checkSuite{app{slug}} isRequired(pullRequestNumber:$number)} ... on StatusContext{context state targetUrl isRequired(pullRequestNumber:$number)}}}}}}}}}}`
+export function checkRollupFields(required = false) {
+  const flag = required ? ' isRequired(pullRequestNumber:$number)' : ''
+  return `commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){totalCount nodes{
+    __typename ... on CheckRun{name status conclusion detailsUrl databaseId checkSuite{app{slug}}${flag}}
+    ... on StatusContext{context state targetUrl${flag}}
+  }}}}}}`
+}
+
+const VIEW_PULL_REQUEST = `query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$number){number title body state mergeable baseRefName headRefName headRefOid reviewDecision url isDraft ${checkRollupFields(true)}}}}`
 
 type CheckNode = CheckRollup & { isRequired?: boolean }
 
