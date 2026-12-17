@@ -350,23 +350,21 @@ const STRATEGY_FLAG: Record<MergeStrategy, string> = {
 }
 
 async function mergeByNumber(cwd: string, pr: number | PrTarget, strategy: MergeStrategy) {
-  const number = typeof pr === 'number' ? pr : pr.number
   const target = typeof pr === 'number' ? undefined : pr
-  let res
+  const number = target ? target.number : (pr as number)
   try {
     const [owner, repo] = target?.repo.split('/') ?? []
-    const ref = target ? {owner,repo} : await repoRef(cwd)
-    return {ok:true,message:await mergePullRequestApi(ref,number,strategy,target?.headRefOid)}
+    const ref = target ? { owner, repo } : await repoRef(cwd)
+    return { ok: true, message: await mergePullRequestApi(ref, number, strategy, target?.headRefOid) }
   } catch (err) {
-    if (!ghMayHelp(err) || !(await ghReady(cwd))) return {ok:false,message:publicMessage(err)}
+    if (!ghMayHelp(err) || !(await ghReady(cwd))) return { ok: false, message: publicMessage(err) }
     const pin = target ? ['--repo', target.repo, '--match-head-commit', target.headRefOid] : []
-    res = await execCli('gh',cwd,['pr','merge',String(number),STRATEGY_FLAG[strategy], ...pin],PR_MERGE_TIMEOUT)
+    const res = await execCli('gh', cwd, ['pr', 'merge', String(number), STRATEGY_FLAG[strategy], ...pin], PR_MERGE_TIMEOUT)
+    const lines = `${res.out}\n${res.err}`.split('\n').map((l) => l.trim()).filter(Boolean)
+    return res.code !== 0
+      ? { ok: false, message: lines[0] ?? 'Could not merge the pull request' }
+      : { ok: true, message: lines[0] || `Pull request #${number} merged (${strategy}).` }
   }
-  const lines = `${res.out}\n${res.err}`.split('\n').map((l) => l.trim()).filter(Boolean)
-  if (res.code !== 0) {
-    return { ok: false, message: lines[0] ?? 'Could not merge the pull request' }
-  }
-  return { ok: true, message: lines[0] || `Pull request #${number} merged (${strategy}).` }
 }
 
 /**
@@ -706,7 +704,7 @@ export async function mergeSelected(cwd: string, target: PrTarget, strategy: Mer
   const reason = mergePullRequestBlockReason(parsePr(pr, summarizePrChecks(pr.checks, { requireAllWhenUnmarked: true })), strategy)
   if (reason || !pr.checks.length || ['REVIEW_REQUIRED', 'CHANGES_REQUESTED'].includes(pr.reviewDecision) || pr.mergeable !== 'MERGEABLE')
     return { ok: false, message: reason || 'PR is not ready to merge.' }
-  return mergeByNumber(cwd,pr,strategy)
+  return mergeByNumber(cwd, pr, strategy)
 }
 
 function parsePage({ viewer, repository }: PrPage, number?: number): RepositoryPr[] {

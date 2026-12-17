@@ -3,12 +3,19 @@ import { MousePointerClick, Smartphone } from 'lucide-react'
 import { describeLoadFailure, EMPTY_BROWSER_STATE, pickedElementPrompt, type BrowserState } from '@shared/browser'
 import { C, ELLIPSIS, MONO, PANE } from '../theme'
 import { Glyph } from './icons'
+import iphoneFrame from '../assets/iphone-frame.png'
 
 const api = window.farol
 
-/** iPhone 15 logical viewport (pt). */
+/** The frame picture is 388 × 800 px; its see-through screen sits at (17, 14), 354 × 772. */
+const FRAME = { w: 388, h: 800, x: 17, y: 14, sw: 354, sh: 772 }
+/** The page sees a 390 pt wide screen, so the picture is drawn at this multiple of its own size. */
 const IPHONE_W = 390
-const IPHONE_H = 844
+const K = IPHONE_W / FRAME.sw
+const PHONE = { w: FRAME.w * K, h: FRAME.h * K, x: FRAME.x * K, y: FRAME.y * K, sh: FRAME.sh * K }
+/** Status bar strip above the page, inside the screen (pt). */
+const STATUS_H = 47
+const IPHONE_H = Math.round(PHONE.sh - STATUS_H)
 /** Room around the phone inside its dark stage. */
 const STAGE_PAD = 20
 const DEFAULT_PORT = 5173
@@ -16,9 +23,23 @@ const DEFAULT_ADDRESS = `localhost:${DEFAULT_PORT}`
 /** Disabled toolbar glyphs. */
 const DIM = '#F0F0EC2E'
 
-function fitIphone(outerW: number, outerH: number): { width: number; height: number } {
-  const scale = Math.min(1, (outerW - STAGE_PAD * 2) / IPHONE_W, (outerH - STAGE_PAD * 2) / IPHONE_H)
-  return { width: Math.round(IPHONE_W * scale), height: Math.round(IPHONE_H * scale) }
+/** Scale that fits the whole phone in the stage, never above life size. */
+function fitIphone(outerW: number, outerH: number): number {
+  return Math.min(1, (outerW - STAGE_PAD * 2) / PHONE.w, (outerH - STAGE_PAD * 2) / PHONE.h)
+}
+
+/** Clock and signal icons on the black strip beside the Dynamic Island. */
+function StatusBar() {
+  return (
+    <div aria-hidden style={{ position: 'absolute', left: PHONE.x, top: PHONE.y, width: IPHONE_W, height: STATUS_H, background: '#fff', borderRadius: '44px 44px 0 0', display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '8px 30px 0', boxSizing: 'border-box', pointerEvents: 'none' }}>
+      <span style={{ fontSize: 15, fontWeight: 600, color: '#000', lineHeight: 1 }}>9:41</span>
+      <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+        <svg width="18" height="12" viewBox="0 0 18 12" fill="#000"><rect x="0" y="8" width="3" height="4" rx="1" /><rect x="5" y="5.5" width="3" height="6.5" rx="1" /><rect x="10" y="3" width="3" height="9" rx="1" /><rect x="15" y="0" width="3" height="12" rx="1" /></svg>
+        <svg width="16" height="12" viewBox="0 0 16 12" fill="none" stroke="#000" strokeWidth="1.8" strokeLinecap="round"><path d="M1.5 4.2a9.5 9.5 0 0 1 13 0M4 7a6 6 0 0 1 8 0" /><circle cx="8" cy="10" r="1" fill="#000" stroke="none" /></svg>
+        <svg width="27" height="13" viewBox="0 0 27 13" fill="none"><rect x="0.5" y="0.5" width="22" height="12" rx="3.5" stroke="#000" opacity=".45" /><rect x="2" y="2" width="19" height="9" rx="2.2" fill="#000" /><path d="M24 4.5v4c.8-.3 1.5-1.1 1.5-2s-.7-1.7-1.5-2z" fill="#000" opacity=".5" /></svg>
+      </span>
+    </div>
+  )
 }
 
 /** `http://localhost:5173/docs` reads as the host, then the path in a quieter colour. */
@@ -198,6 +219,8 @@ export default function BrowserPane({
     }
   }
 
+  const phoneLeft = frame ? (outerSize.width - PHONE.w * frame) / 2 : 0
+  const phoneTop = frame ? (outerSize.height - PHONE.h * frame) / 2 : 0
   const reloadOrStop = (): void => void api.browser.reload(checkout)
   const { host, rest } = splitUrl(state.url)
   const editing = draft !== null
@@ -324,7 +347,7 @@ export default function BrowserPane({
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
-          padding: frame ? STAGE_PAD : 0,
+          position: 'relative',
           background: frame ? '#111110' : undefined
         }}
       >
@@ -339,10 +362,16 @@ export default function BrowserPane({
               minWidth: 0,
               minHeight: 0,
               ...(frame
-                ? { width: frame.width, height: frame.height, flex: 'none', borderRadius: 22, overflow: 'hidden', boxShadow: '0 8px 32px #00000073' }
+                ? { position: 'absolute', left: phoneLeft + PHONE.x * frame, top: phoneTop + (PHONE.y + STATUS_H) * frame, width: IPHONE_W, height: IPHONE_H, flex: 'none', transformOrigin: '0 0', transform: `scale(${frame})`, borderRadius: '0 0 54px 54px', overflow: 'hidden' }
                 : { flex: 1, alignSelf: 'stretch' })
             }}
           />
+        )}
+        {frame && (
+          <div aria-hidden style={{ position: 'absolute', left: phoneLeft, top: phoneTop, width: PHONE.w, height: PHONE.h, transformOrigin: '0 0', transform: `scale(${frame})`, pointerEvents: 'none' }}>
+            <StatusBar />
+            <img src={iphoneFrame} alt="" draggable={false} style={{ position: 'absolute', inset: 0, width: PHONE.w, height: PHONE.h }} />
+          </div>
         )}
       </div>
     </section>
