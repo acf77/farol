@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { MousePointerClick, Smartphone } from 'lucide-react'
 import { describeLoadFailure, EMPTY_BROWSER_STATE, pickedElementPrompt, type BrowserState } from '@shared/browser'
 import { C, ELLIPSIS, MONO, PANE } from '../theme'
@@ -25,13 +25,13 @@ const DIM = '#F0F0EC2E'
 
 /** Scale that fits the whole phone in the stage, never above life size. */
 function fitIphone(outerW: number, outerH: number): number {
-  return Math.min(1, (outerW - STAGE_PAD * 2) / PHONE.w, (outerH - STAGE_PAD * 2) / PHONE.h)
+  return Math.max(0.05, Math.min(1, (outerW - STAGE_PAD * 2) / PHONE.w, (outerH - STAGE_PAD * 2) / PHONE.h))
 }
 
-/** Clock and signal icons on the black strip beside the Dynamic Island. */
+/** Clock and signal icons on the white strip beside the Dynamic Island. */
 function StatusBar() {
   return (
-    <div aria-hidden style={{ position: 'absolute', left: PHONE.x, top: PHONE.y, width: IPHONE_W, height: STATUS_H, background: '#fff', borderRadius: '44px 44px 0 0', display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '8px 30px 0', boxSizing: 'border-box', pointerEvents: 'none' }}>
+    <div style={{ position: 'absolute', left: PHONE.x, top: PHONE.y, width: IPHONE_W, height: STATUS_H, background: '#fff', borderRadius: '44px 44px 0 0', display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '8px 30px 0', boxSizing: 'border-box', pointerEvents: 'none' }}>
       <span style={{ fontSize: 15, fontWeight: 600, color: '#000', lineHeight: 1 }}>9:41</span>
       <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
         <svg width="18" height="12" viewBox="0 0 18 12" fill="#000"><rect x="0" y="8" width="3" height="4" rx="1" /><rect x="5" y="5.5" width="3" height="6.5" rx="1" /><rect x="10" y="3" width="3" height="9" rx="1" /><rect x="15" y="0" width="3" height="12" rx="1" /></svg>
@@ -181,13 +181,16 @@ export default function BrowserPane({
   const frame =
     iphone && showPage && outerSize.width > 0 && outerSize.height > 0 ? fitIphone(outerSize.width, outerSize.height) : null
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const outer = outerRef.current
     if (!outer || !iphone || !showPage || !active) return
-    const observer = new ResizeObserver(() => {
+    const measure = (): void => {
       const { width, height } = outer.getBoundingClientRect()
-      setOuterSize({ width, height })
-    })
+      setOuterSize((old) => (old.width === width && old.height === height ? old : { width, height }))
+    }
+    // Layout effect, not a plain one: the first paint already needs the pane size, or the page flashes full width.
+    measure()
+    const observer = new ResizeObserver(measure)
     observer.observe(outer)
     return () => observer.disconnect()
   }, [active, iphone, showPage])
@@ -348,11 +351,15 @@ export default function BrowserPane({
           alignItems: 'center',
           justifyContent: 'center',
           position: 'relative',
+          overflow: 'hidden',
           background: frame ? '#111110' : undefined
         }}
       >
         {failed && <UnreachableBody url={state.url} failure={state.failure} onReload={reloadOrStop} />}
         {active && !state.guest && <EmptyBody branch={branch} onOpen={(address) => void open(address)} />}
+        {frame && (
+          <div aria-hidden style={{ position: 'absolute', left: phoneLeft + (PHONE.x - 2) * frame, top: phoneTop + (PHONE.y + STATUS_H) * frame, width: IPHONE_W + 4, height: IPHONE_H + 2, background: '#fff', borderRadius: '0 0 58px 58px', transformOrigin: '0 0', transform: `scale(${frame})` }} />
+        )}
         {state.guest && (
           <webview
             partition={state.guest.partition}
@@ -362,7 +369,7 @@ export default function BrowserPane({
               minWidth: 0,
               minHeight: 0,
               ...(frame
-                ? { position: 'absolute', left: phoneLeft + PHONE.x * frame, top: phoneTop + (PHONE.y + STATUS_H) * frame, width: IPHONE_W, height: IPHONE_H, flex: 'none', transformOrigin: '0 0', transform: `scale(${frame})`, borderRadius: '0 0 54px 54px', overflow: 'hidden' }
+                ? { position: 'absolute', left: phoneLeft + PHONE.x * frame, top: phoneTop + (PHONE.y + STATUS_H) * frame, width: IPHONE_W, height: IPHONE_H, flex: 'none', transformOrigin: '0 0', transform: `scale(${frame})` }
                 : { flex: 1, alignSelf: 'stretch' })
             }}
           />
