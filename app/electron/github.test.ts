@@ -771,4 +771,16 @@ describe('repository PRs', () => {
     expect(await repositoryPrs('/repo', 5)).toMatchObject({ ok: true, value: [{ number: 5, push: true }] })
     expect(ghCalls().at(-1)?.[2]).toEqual(expect.arrayContaining(['owner=acme', 'repo=repo', 'number=5']))
   })
+
+  it('asks gh when GraphQL hides the repository or a field from this sign-in', async () => {
+    gh = { ...GH_READY, 'api graphql': ok(JSON.stringify(page({ pullRequest: node(5, 'me', 'WRITE') }))) }
+    const hidden = [
+      { data: { viewer: { login: 'me' }, repository: null }, errors: [{ type: 'NOT_FOUND', message: 'Could not resolve to a Repository.' }] },
+      { ...page({ pullRequest: node(5, 'me', 'READ') }), errors: [{ type: 'FORBIDDEN', message: 'Resource not accessible by integration' }] }
+    ]
+    for (const body of hidden) {
+      githubFetch.mockResolvedValueOnce(reply(body))
+      expect(await repositoryPrs('/repo', 5)).toMatchObject({ ok: true, value: [{ number: 5, push: true }] })
+    }
+  })
 })

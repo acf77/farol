@@ -171,9 +171,13 @@ export async function graphql(query: string, variables: Record<string, unknown>)
     headers: JSON_HEADERS,
     body: JSON.stringify({ query, variables })
   })
+  const errors: unknown[] = isObj(body) && Array.isArray(body.errors) ? body.errors : []
+  const text = (error: unknown): string | undefined => (isObj(error) && typeof error.message === 'string' ? error.message : undefined)
+  // GraphQL refuses with HTTP 200: fields this sign-in may not read (SAML, app permissions, scopes) come back null.
+  const denied = errors.find((error) => isObj(error) && (error.type === 'FORBIDDEN' || error.type === 'INSUFFICIENT_SCOPES'))
+  if (denied) throw new GitHubAccessDenied(text(denied) ?? 'GitHub refused this sign-in.')
   if (isObj(body) && isObj(body.data)) return body.data
-  const first = isObj(body) && Array.isArray(body.errors) ? body.errors[0] : undefined
-  throw new GitHubReply(isObj(first) && typeof first.message === 'string' ? first.message : 'GitHub returned no data.')
+  throw new GitHubReply(text(errors[0]) ?? 'GitHub returned no data.')
 }
 
 const noRepository = (ref: RepoRef): GitHubReply =>

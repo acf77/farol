@@ -709,7 +709,8 @@ export async function mergeSelected(cwd: string, target: PrTarget, strategy: Mer
 }
 
 function parsePage({ viewer, repository }: PrPage, number?: number): RepositoryPr[] {
-  if (!viewer?.login || !validRepository(repository?.nameWithOwner)) throw new GitHubReply('GitHub repository unavailable.')
+  if (!repository) throw new GitHubAccessDenied('GitHub could not find this repository, or this sign-in has no access to it.')
+  if (!viewer?.login || !validRepository(repository.nameWithOwner)) throw new GitHubReply('GitHub repository unavailable.')
   const nodes = number ? [repository.pullRequest] : repository.pullRequests.nodes
   return nodes.map((node) => {
     if (!node || (number && node.number !== number)) throw new GitHubReply('Pull request unavailable.')
