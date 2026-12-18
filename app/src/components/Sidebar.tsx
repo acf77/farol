@@ -433,6 +433,12 @@ export default function Sidebar({
   const canRunRequired = required.some((p) => runs[p.id]?.status !== 'running')
   const showChanges = !!changes && tab === 'changes'
 
+  const collapseButton = (
+    <button type="button" className="bf-focus bf-chat-text-btn" onClick={() => onSetCollapsed(true)} title="Collapse" aria-label="Collapse pipelines panel" style={headerButton}>
+      <ChevronRight size={12} />
+    </button>
+  )
+
   if (showRail) {
     return (
       <CollapsedRail
@@ -451,7 +457,7 @@ export default function Sidebar({
     <div className="bf-side-panel" style={shellStyle} onTransitionEnd={onWidthTransitionEnd}>
       {changes && (
         <>
-          <SidebarTabs attention={attention} tab={tab} onTab={onTab} git={git} idPrefix={idPrefix} />
+          <SidebarTabs attention={attention} tab={tab} onTab={onTab} git={git} idPrefix={idPrefix} trailing={collapseButton} />
           <SidebarPanel tab="changes" show={showChanges} idPrefix={idPrefix}>{changes}</SidebarPanel>
           <SidebarPanel tab="prs" show={tab === 'prs'} idPrefix={idPrefix}>{prs}</SidebarPanel>
         </>
@@ -474,9 +480,7 @@ export default function Sidebar({
               <button type="button" className="bf-focus bf-chat-text-btn" onClick={onNew} title="New pipeline" aria-label="New pipeline" style={{ ...headerButton, fontSize: 16 }}>
                 +
               </button>
-              <button type="button" className="bf-focus bf-chat-text-btn" onClick={() => onSetCollapsed(true)} title="Collapse" aria-label="Collapse pipelines panel" style={headerButton}>
-                <ChevronRight size={12} />
-              </button>
+              {!changes && collapseButton}
             </div>
           </div>
           {pipelines.map((p) => (

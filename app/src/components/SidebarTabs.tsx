@@ -1,4 +1,4 @@
-import type { KeyboardEvent } from 'react'
+import type { KeyboardEvent, ReactNode } from 'react'
 import { C, MONO } from '../theme'
 import { gitBadge, type GitRailState } from '../git-rail'
 
@@ -43,7 +43,7 @@ function CountBadge({count,variant}:{count:number;variant:'attention'|'changes'|
 }
 
 /** Pipelines | Changes | PRs, at the top of the right column. */
-export default function SidebarTabs({ tab, onTab, git, idPrefix, attention }: { attention?: number; tab: SidebarTab; onTab: (tab: SidebarTab) => void; git: GitRailState | null | undefined; idPrefix: string }) {
+export default function SidebarTabs({ tab, onTab, git, idPrefix, attention, trailing }: { trailing?: ReactNode; attention?: number; tab: SidebarTab; onTab: (tab: SidebarTab) => void; git: GitRailState | null | undefined; idPrefix: string }) {
   const badge = gitBadge(git)
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
     if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
@@ -98,6 +98,7 @@ export default function SidebarTabs({ tab, onTab, git, idPrefix, attention }: { 
           </button>
         )
       })}
+      {trailing && <div style={{ marginLeft: 'auto', height: 36, display: 'flex', alignItems: 'center' }}>{trailing}</div>}
     </div>
   )
 }
