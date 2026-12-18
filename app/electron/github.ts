@@ -24,6 +24,7 @@ import {
   graphql,
   checkRollupFields,
   latestChecks,
+  GitHubAccessDenied,
   GitHubReply,
   GitHubUnavailable,
   jobLogApi,
@@ -152,7 +153,7 @@ function checksFromView(raw: PullRequestView, required?: Set<string>): PrCheckSu
 }
 
 /** Whether the gh CLI should take over from an API call that failed with `err`; any other error is GitHub's own answer. */
-const ghMayHelp = (err: unknown): boolean => err instanceof GitHubUnavailable || err instanceof GitHubSignInRequired
+const ghMayHelp = (err: unknown): boolean => err instanceof GitHubUnavailable || err instanceof GitHubSignInRequired || err instanceof GitHubAccessDenied
 
 const UNEXPECTED_MESSAGE = 'Could not complete the GitHub request.'
 

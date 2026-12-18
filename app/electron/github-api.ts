@@ -21,6 +21,9 @@ export class GitHubUnavailable extends Error {}
 /** GitHub's own answer, or a refusal Farol worded itself: safe to show. Any other error stays in the main process. */
 export class GitHubReply extends Error {}
 
+/** GitHub refused this sign-in (401, 403, 404, no such repository): the gh CLI, with its own token, may still be allowed. */
+export class GitHubAccessDenied extends GitHubReply {}
+
 /** One check run or commit status in a pull request's rollup. */
 export interface CheckRollup {
   __typename?: string
@@ -137,9 +140,10 @@ async function request(path: string, init?: RequestInit): Promise<{ res: Respons
 
 /** GitHub's refusal, worded to be shown. */
 function refusal(res: Response, body: ApiBody): GitHubReply {
-  if (res.status === 404) return new GitHubReply('GitHub could not find this repository, or this sign-in has no access to it.')
+  if (res.status === 404) return new GitHubAccessDenied('GitHub could not find this repository, or this sign-in has no access to it.')
   const detail = body.errors?.find((error) => error.message)?.message
-  return new GitHubReply([body.message ?? `GitHub replied HTTP ${res.status}`, detail].filter(Boolean).join(': '))
+  const Reply = res.status === 401 || res.status === 403 ? GitHubAccessDenied : GitHubReply
+  return new Reply([body.message ?? `GitHub replied HTTP ${res.status}`, detail].filter(Boolean).join(': '))
 }
 
 /**
@@ -173,7 +177,7 @@ export async function graphql(query: string, variables: Record<string, unknown>)
 }
 
 const noRepository = (ref: RepoRef): GitHubReply =>
-  new GitHubReply(`GitHub could not find ${ref.owner}/${ref.repo}, or this sign-in has no access to it.`)
+  new GitHubAccessDenied(`GitHub could not find ${ref.owner}/${ref.repo}, or this sign-in has no access to it.`)
 
 const FIND_PULL_REQUEST = `query($owner:String!,$repo:String!,$head:String!){repository(owner:$owner,name:$repo){pullRequests(headRefName:$head,states:OPEN,first:10,orderBy:{field:CREATED_AT,direction:DESC}){nodes{number headRepositoryOwner{login}}}}}`
 

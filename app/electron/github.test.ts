@@ -692,9 +692,18 @@ describe("the branch's pull request, for an agent", () => {
   })
 
   it("shows GitHub's refusal without asking gh", async () => {
-    rest.set('POST /repos/acme/repo/issues/9/comments', () => reply({ message: 'Resource not accessible by integration' }, 403))
-    await expect(commentOnPullRequest('/repo', 9, 'hi')).resolves.toEqual({ ok: false, message: 'Resource not accessible by integration' })
+    rest.set('POST /repos/acme/repo/issues/9/comments', () => reply({ message: 'Validation Failed' }, 422))
+    await expect(commentOnPullRequest('/repo', 9, 'hi')).resolves.toEqual({ ok: false, message: 'Validation Failed' })
     expect(ghCalls()).toEqual([])
+  })
+
+  it("asks gh when GitHub refuses this sign-in's access, as gh has its own token", async () => {
+    rest.set('POST /repos/acme/repo/issues/9/comments', () => reply({ message: 'Resource not accessible by integration' }, 403))
+    gh = { ...GH_READY, 'pr comment': ok('https://github.com/acme/repo/pull/9#issuecomment-5\n') }
+    await expect(commentOnPullRequest('/repo', 9, 'hi')).resolves.toEqual({
+      ok: true,
+      value: { id: 5, url: 'https://github.com/acme/repo/pull/9#issuecomment-5' }
+    })
   })
 })
 
