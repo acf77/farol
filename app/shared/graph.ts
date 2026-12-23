@@ -163,43 +163,31 @@ export function newPipelineNode(nodes: PipelineNode[], type: StepType): Pipeline
   }
 }
 
-function incomingCount(nodes: PipelineNode[], byId: Map<string, PipelineNode>): Map<string, number> {
-  const indeg = new Map<string, number>()
-  for (const n of nodes) indeg.set(n.id, 0)
-  for (const n of nodes) {
-    // Each parent once: releaseDependents frees a child once per parent, however often `after` lists it.
-    for (const p of new Set(n.after)) {
-      if (!byId.has(p)) continue
-      indeg.set(n.id, (indeg.get(n.id) ?? 0) + 1)
-    }
-  }
-  return indeg
-}
-
-function releaseDependents(
-  nodes: PipelineNode[],
-  id: string,
-  indeg: Map<string, number>,
-  queue: string[]
-): void {
-  for (const c of nodes) {
-    if (!c.after.includes(id)) continue
-    const d = (indeg.get(c.id) ?? 1) - 1
-    indeg.set(c.id, d)
-    if (d === 0) queue.push(c.id)
-  }
-}
-
 export function topoSort(nodes: PipelineNode[]): PipelineNode[] | null {
   const byId = new Map(nodes.map((n) => [n.id, n]))
-  const indeg = incomingCount(nodes, byId)
-  const queue = nodes.filter((n) => (indeg.get(n.id) ?? 0) === 0).map((n) => n.id)
+  const waiting = new Map(nodes.map((n) => [n.id, 0]))
+  const children = new Map<string, string[]>()
+  for (const n of nodes) {
+    // Each parent once, however often `after` lists it.
+    for (const p of new Set(n.after)) {
+      if (!byId.has(p)) continue
+      waiting.set(n.id, (waiting.get(n.id) ?? 0) + 1)
+      const siblings = children.get(p)
+      if (siblings) siblings.push(n.id)
+      else children.set(p, [n.id])
+    }
+  }
+  const queue = nodes.filter((n) => waiting.get(n.id) === 0).map((n) => n.id)
   const out: PipelineNode[] = []
-  while (queue.length) {
-    const id = queue.shift() as string
+  // The queue grows while it is read.
+  for (const id of queue) {
     const n = byId.get(id)
     if (n) out.push(n)
-    releaseDependents(nodes, id, indeg, queue)
+    for (const c of children.get(id) ?? []) {
+      const left = (waiting.get(c) ?? 1) - 1
+      waiting.set(c, left)
+      if (left === 0) queue.push(c)
+    }
   }
   return out.length === nodes.length ? out : null
 }
@@ -258,8 +246,9 @@ export function ancestorVars(
   outputsById: Readonly<Record<string, string>>,
   stepResults: ReadonlyMap<string, Pick<PipelineStepResult, 'ok' | 'skipped'>>
 ): Record<string, string> {
-  const ancestorIds = new Set(ancestors(nodes, consumerId))
   const vars: Record<string, string> = {}
+  if (!nodes.some((n) => n.as)) return vars
+  const ancestorIds = new Set(ancestors(nodes, consumerId))
   for (const n of topoSort(nodes) ?? nodes) {
     if (!ancestorIds.has(n.id) || !n.as) continue
     vars[n.as] = stepResults.get(n.id)?.ok ? namedStepOutput(outputsById[n.id] || '') : ''
@@ -274,7 +263,7 @@ function concurrentPair(anc: Map<string, Set<string>>, a: string, b: string): bo
 
 /** Ids that share an `as` with a concurrent sibling (neither is an ancestor). */
 export function parallelAsClashIds(nodes: PipelineNode[]): Set<string> {
-  const anc = new Map(nodes.map((n) => [n.id, new Set(ancestors(nodes, n.id))]))
+  const anc = new Map(nodes.filter((n) => n.as).map((n) => [n.id, new Set(ancestors(nodes, n.id))]))
   const clash = new Set<string>()
   for (let i = 0; i < nodes.length; i++) {
     const a = nodes[i]
