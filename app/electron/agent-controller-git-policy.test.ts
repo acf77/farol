@@ -85,7 +85,14 @@ describe('managed Git execution boundary', () => {
       return proc
     })
     const events: AgentTaskEvent[] = []
-    const controller = new AgentController({ run: vi.fn() }, (event) => events.push(event))
+    const release = vi.fn()
+    const written: unknown[] = []
+    const developerMcp = {
+      read: () => ({ paper: { command: 'paper' } }),
+      write: (servers: Record<string, unknown>) => (written.push(servers), { config: '/data/developer-mcp/launch.json', release })
+    }
+    const managed = { mcp: () => ({ command: '/app/Farol', args: ['/app/mcp.js'] }), developerMcp }
+    const controller = new AgentController({ run: vi.fn() }, (event) => events.push(event), undefined, undefined, undefined, undefined, managed)
     controller.start(request('claude', 'build'))
     await vi.waitFor(() => expect(events.some((event) => event.kind === 'status' && event.status === 'completed')).toBe(true))
     expect(spawn).toHaveBeenCalledTimes(1)
@@ -93,6 +100,11 @@ describe('managed Git execution boundary', () => {
     expect(bin).toBe('/fake/claude')
     expect(args).toContain('--restricted')
     expect(args).toContain('--strict-mcp-config')
+    // The chat agent's Build loads the developer's own MCP servers, beside Farol's.
+    expect(args).toContain('/data/developer-mcp/launch.json')
+    // The launch got its own file of exactly the servers the turn recorded, let go once it ended.
+    expect(written).toEqual([{ paper: { command: 'paper' } }])
+    expect(release).toHaveBeenCalledTimes(1)
     expect(args[args.indexOf('--tools') + 1]).toContain('Edit')
     // Build has the shell; Claude Code's sandbox confines it.
     expect(args[args.indexOf('--tools') + 1]).toContain('Bash')

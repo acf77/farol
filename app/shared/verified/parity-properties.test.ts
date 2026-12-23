@@ -6,7 +6,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import { AI_PROVIDERS, managedAiCommand, subagentCommand, type AiCommand } from '../ai'
-import { DELEGATE_TOOLS, MANAGED_MCP_SERVER_KEY, servedTools, TOOLS_ENV, type McpServerEntry } from '../mcp-config'
+import { APPROVE_TOOL, DELEGATE_TOOLS, MANAGED_MCP_SERVER_KEY, servedTools, TOOLS_ENV, type ManagedTool, type McpServerEntry } from '../mcp-config'
 import { SUBAGENTS, codexProfile, codexSandbox, codexSettings, flag, opencodeRule, subagentName, tools } from './launch-reading'
 
 type Mode = 'plan' | 'build'
@@ -27,19 +27,20 @@ function required(m: Mode, r: Role): Set<Cap> {
     'WebFetch',
     'WebSearch',
     ...(m === 'build' ? (['Edit', 'Shell', 'ShellNetwork'] as const) : []),
-    ...(r === 'chat' ? (['Delegate'] as const) : [])
+    ...(r === 'chat' ? (['Delegate'] as const) : []),
+    ...(r === 'chat' && m === 'build' ? (['UserMcp'] as const) : [])
   ])
 }
 const hasLaunch = (h: Harness, r: Role): boolean => r === 'subagent' || h === 'claude' || h === 'codex' || h === 'agy'
 const ALL_BUT_WEB: Cap[] = ['Read', 'Edit', 'Shell', 'ShellNetwork']
 const OFFERS: Record<Harness, Cap[]> = {
-  claude: [...ALL_BUT_WEB, 'WebFetch', 'WebSearch', 'Delegate'],
-  codex: [...ALL_BUT_WEB, 'WebSearch', 'Delegate'],
-  agent: [...ALL_BUT_WEB, 'WebFetch', 'WebSearch'],
-  opencode: [...ALL_BUT_WEB, 'WebFetch', 'WebSearch'],
-  omp: [...ALL_BUT_WEB, 'WebFetch', 'WebSearch'],
+  claude: [...ALL_BUT_WEB, 'WebFetch', 'WebSearch', 'Delegate', 'UserMcp'],
+  codex: [...ALL_BUT_WEB, 'WebSearch', 'Delegate', 'UserMcp'],
+  agent: [...ALL_BUT_WEB, 'WebFetch', 'WebSearch', 'UserMcp'],
+  opencode: [...ALL_BUT_WEB, 'WebFetch', 'WebSearch', 'UserMcp'],
+  omp: [...ALL_BUT_WEB, 'WebFetch', 'WebSearch', 'UserMcp'],
   pi: ALL_BUT_WEB,
-  agy: [...ALL_BUT_WEB, 'WebFetch', 'WebSearch', 'Delegate']
+  agy: [...ALL_BUT_WEB, 'WebFetch', 'WebSearch', 'Delegate', 'UserMcp']
 }
 const pinned = (h: Harness, m: Mode): Cap[] =>
   h === 'codex' || h === 'omp' || h === 'agy' || (h === 'opencode' && m === 'build') ? ['UserMcp'] : []
@@ -56,11 +57,16 @@ const parity = (h: Harness, m: Mode, r: Role): boolean =>
 
 // ------------------------------------------------------------ reading a launch
 
-/** Whether Claude's launch serves Farol's delegate tools: its only MCP server is Farol's and lists them. */
+/** Whether Claude's launch serves Farol's delegate tools: Farol's MCP server is there and lists them. */
 function claudeDelegates(cmd: AiCommand): boolean {
+  return claudeServes(cmd, 'delegate') && flag(cmd, '--allowedTools').split(',').includes(DELEGATE_TOOLS[0])
+}
+
+/** Whether Farol's MCP server is in Claude's launch and offers `tool`. */
+function claudeServes(cmd: AiCommand, tool: ManagedTool): boolean {
   const servers = (JSON.parse(flag(cmd, '--mcp-config')) as { mcpServers: Record<string, McpServerEntry> }).mcpServers
   const farol = servers[MANAGED_MCP_SERVER_KEY]
-  return !!farol && servedTools(farol.env ?? {}).includes('delegate') && flag(cmd, '--allowedTools').split(',').includes(DELEGATE_TOOLS[0])
+  return !!farol && servedTools(farol.env ?? {}).includes(tool)
 }
 
 type Reading = Partial<Record<Cap, boolean>>
@@ -68,6 +74,8 @@ type Reading = Partial<Record<Cap, boolean>>
 /** The abilities each launch turns on. A value with no flag behind it is FarolParity.dfy's assumption about that CLI. */
 const READ: Record<Harness, (cmd: AiCommand) => Reading> = {
   claude: (cmd) => {
+    // Every managed Claude launch, Plan and subagents included, loads only the MCP configuration Farol passes.
+    expect(cmd.args).toContain('--strict-mcp-config')
     const list = tools(cmd)
     const plan = flag(cmd, '--permission-mode') === 'plan'
     const settings = JSON.parse(flag(cmd, '--settings')) as { sandbox?: { network?: { allowedDomains?: string[] } } }
@@ -80,7 +88,11 @@ const READ: Record<Harness, (cmd: AiCommand) => Reading> = {
       WebFetch: list.includes('WebFetch'),
       WebSearch: list.includes('WebSearch'),
       Delegate: claudeDelegates(cmd),
-      UserMcp: !cmd.args.includes('--strict-mcp-config')
+      // Claude loads none by itself: Farol passes the developer's config after its own, and their tools ask.
+      UserMcp:
+        cmd.args[cmd.args.indexOf('--mcp-config') + 2] === DEVELOPER_MCP.config &&
+        flag(cmd, '--permission-prompt-tool') === APPROVE_TOOL &&
+        claudeServes(cmd, 'approve')
     }
   },
   codex: (cmd) => {
@@ -164,6 +176,9 @@ function readAccess(cmd: AiCommand): Cap[] {
   return sorted(CAPS.filter((cap) => reading[cap] === true))
 }
 
+/** The developer's own servers, as the controller reads them from the Claude config. */
+const DEVELOPER_MCP = { config: '/home/dev/.claude.json', servers: ['paper'] }
+
 /** Farol's server as the controller passes it: delegate tools for the chat agent, only `approve` for a subagent that asks. */
 const server = (tools: string): McpServerEntry => ({ command: '/app/Farol', args: ['/app/mcp.js'], env: { [TOOLS_ENV]: tools } })
 
@@ -195,14 +210,15 @@ describe('Every launch has the access FarolParity.dfy gives it (Claude is the ba
 
     it(`Claude chat agent in ${mode}, with Ask first off and on`, () => {
       for (const askApproval of [false, true]) {
-        const tools = askApproval && mode === 'build' ? 'delegate,delegate_many,approve' : 'delegate,delegate_many'
-        const cmd = managedAiCommand('claude', 'task', undefined, { mode, mcp: server(tools), askApproval })
+        // The developer's MCP tools always ask, so Build serves `approve` with or without Ask first (managedToolsFor).
+        const tools = mode === 'build' ? 'delegate,delegate_many,approve' : 'delegate,delegate_many'
+        const cmd = managedAiCommand('claude', 'task', undefined, { mode, mcp: server(tools), askApproval, developerMcp: DEVELOPER_MCP })
         expect(readAccess(cmd)).toEqual(sorted(access('claude', mode, 'chat')))
       }
     })
 
     it(`Claude subagent in ${mode} with Ask first has the same access`, () => {
-      const cmd = subagentCommand('claude', 'task', undefined, { mode, mcp: server('approve'), askApproval: true })
+      const cmd = subagentCommand('claude', 'task', undefined, { mode, mcp: server('approve'), askApproval: true, developerMcp: DEVELOPER_MCP })
       expect(readAccess(cmd)).toEqual(sorted(access('claude', mode, 'subagent')))
     })
   }
@@ -241,15 +257,15 @@ describe('FarolParity.dfy theorems hold on the tables this test reads against', 
     }
     for (const h of HARNESSES.filter((x) => x !== 'claude' && x !== 'codex' && x !== 'agy')) for (const m of MODES) expect(access(h, m, 'chat').size).toBe(0)
     for (const m of MODES) {
-      expect(sorted(access('agy', m, 'chat'))).toEqual(sorted([...required(m, 'chat'), 'UserMcp']))
-      expect(sorted(access('codex', m, 'chat'))).toEqual(sorted([...[...required(m, 'chat')].filter((c) => c !== 'WebFetch'), 'UserMcp']))
+      expect(sorted(access('agy', m, 'chat'))).toEqual(sorted(new Set([...required(m, 'chat'), 'UserMcp'] as const)))
+      expect(sorted(access('codex', m, 'chat'))).toEqual(sorted(new Set([...[...required(m, 'chat')].filter((c) => c !== 'WebFetch'), 'UserMcp'] as const)))
     }
   })
 
-  it('WhoHasParity: Claude in Plan; as a subagent, Cursor in both modes and OpenCode in Plan', () => {
+  it('WhoHasParity: Claude in Plan; the Antigravity chat agent in Build; as a subagent, Cursor in both modes and OpenCode in Plan', () => {
     const have = cases.filter(({ h, m, r }) => parity(h, m, r)).map(({ h, m, r }) => `${h}/${m}/${r}`)
     expect(have.sort()).toEqual(
-      ['claude/plan/chat', 'claude/plan/subagent', 'agent/plan/subagent', 'agent/build/subagent', 'opencode/plan/subagent'].sort()
+      ['claude/plan/chat', 'claude/plan/subagent', 'agy/build/chat', 'agent/plan/subagent', 'agent/build/subagent', 'opencode/plan/subagent'].sort()
     )
   })
 })

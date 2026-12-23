@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import type { AiProvider } from '@shared/types'
+import type { AiProvider, ApprovalDecision } from '@shared/types'
 import { AI_LABELS, aiModelLabel, aiSelectionLabel } from '@shared/ai'
 import type { AgentMessage, AgentPipelineStep, AgentToolCard } from '../../types'
 import { formatElapsed, toolElapsed, toolKind, toolLabel, toolPreview, toolTitle, type ToolKind } from '../../tool-groups'
@@ -319,12 +319,15 @@ export function BabysitCard({ card, defaultOpen = false }: { card: NonNullable<A
 const DECIDED = {
   once: 'Allowed once',
   chat: 'Allowed for this chat',
+  server: 'Allowed with every tool of its server for this chat',
   deny: 'Declined',
   expired: 'No longer waiting'
 } as const
 
+export type ApprovalChoice = Exclude<ApprovalDecision, 'expired'>
+
 /**
- * The agent wants to run a tool and auto-approve is off. Claude is paused on
+ * The agent wants to run a tool that asks first (auto-approve is off, or it is one of the developer's MCP tools). Claude is paused on
  * this until the developer answers; once answered it shrinks to one line.
  */
 export function ApprovalCard({
@@ -332,7 +335,7 @@ export function ApprovalCard({
   onDecide
 }: {
   card: NonNullable<AgentMessage['approval']>
-  onDecide?: (decision: 'once' | 'chat' | 'deny') => void
+  onDecide?: (decision: ApprovalChoice) => void
 }) {
   const who = `${AI_LABELS[card.provider]}${card.delegateId ? ' subagent' : ''}`
   if (card.decision) {
@@ -363,6 +366,11 @@ export function ApprovalCard({
           <Button disabled={!onDecide} onClick={() => onDecide?.('chat')}>
             Allow {card.toolName} for this chat
           </Button>
+          {card.server && (
+            <Button disabled={!onDecide} onClick={() => onDecide?.('server')}>
+              Allow all {card.server} tools for this chat
+            </Button>
+          )}
           <Button variant="ghost" disabled={!onDecide} onClick={() => onDecide?.('deny')}>
             Deny
           </Button>

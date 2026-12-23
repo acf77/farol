@@ -4,6 +4,8 @@ import {
   questionsFromToolInput,
   type AgentQuestion
 } from './questions'
+import { mcpApprovalDetail } from './approval'
+import { isOutsideMcpTool } from './mcp-config'
 
 /**
  * Turning a coding CLI's realtime NDJSON stream into chat events.
@@ -459,12 +461,23 @@ export class AgentStreamParser {
     return this.endedInError
   }
 
+  /** Inside a record that outgrew the buffer: what follows is dropped up to its newline. */
+  private skipping = false
+
   /** Feed raw stdout. Chunks split lines anywhere, so partials are held back. */
   push(chunk: string): AgentStreamEvent[] {
+    if (this.skipping) {
+      // The rest of an oversized record, up to where it ends: never read as text, whatever it holds.
+      const end = chunk.indexOf('\n')
+      if (end < 0) return []
+      this.skipping = false
+      return this.push(chunk.slice(end + 1))
+    }
     this.buffer += chunk
     if (this.buffer.length > MAX_LINE && !this.buffer.includes('\n')) {
       const text = this.buffer
       this.buffer = ''
+      this.skipping = true
       // Oversized JSONL (Codex shell aggregated_output) — recover the card, never
       // dump the payload into Chat as assistant text.
       if (looksLikeStreamJson(text)) return handleBrokenStreamJson(text)
@@ -570,16 +583,22 @@ export class AgentStreamParser {
     this.names.set(toolId, name)
     const asked = isQuestionToolName(name) ? questionsFromToolInput(item.input) : undefined
     if (asked) return { kind: 'question', toolId, questions: asked }
-    return { kind: 'tool', toolId, name, detail: toolDetail(item.input), state: 'running' }
+    // An outside MCP tool's input can hold a key or a signed link: Chat gets its argument names, as the approval card does.
+    const detail = isOutsideMcpTool(name) ? mcpApprovalDetail(item.input) : toolDetail(item.input)
+    return { kind: 'tool', toolId, name, detail, state: 'running' }
   }
 
   private userToolResult(item: Record<string, unknown>): AgentStreamEvent | undefined {
     if (item.type !== 'tool_result') return undefined
     const toolId = normalizeId(item.tool_use_id, '')
     if (!toolId) return undefined
-    const name = this.names.get(toolId) ?? 'tool'
+    const known = this.names.get(toolId)
+    const name = known ?? 'tool'
     if (isQuestionToolName(name)) return undefined
-    return { kind: 'tool', toolId, name, state: item.is_error === true ? 'error' : 'done', ...toolOutputTail(item.content) }
+    // What an outside MCP tool answered can hold a key or a token as well: Chat gets how it ended, not what
+    // it said. The same for a result whose call was never seen, which may be one of theirs.
+    const output = !known || isOutsideMcpTool(known) ? undefined : toolOutputTail(item.content)
+    return { kind: 'tool', toolId, name, state: item.is_error === true ? 'error' : 'done', ...output }
   }
 
   /** Cursor: `{ type: 'tool_call', subtype, call_id, tool_call: { shellToolCall: { args } } }`. */

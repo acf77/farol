@@ -372,7 +372,7 @@ export type AgentTaskStatus =
 export const AGENT_LIVE: ReadonlySet<string> = new Set(['working', 'validating', 'repairing'])
 
 /** How the developer answered an approval request; `expired` when nobody can answer any more. */
-export type ApprovalDecision = 'once' | 'chat' | 'deny' | 'expired'
+export type ApprovalDecision = 'once' | 'chat' | 'server' | 'deny' | 'expired'
 
 /** One piece of work for a subagent, as the agent's `delegate` or `delegate_many` call states it. */
 export interface DelegateTask {
@@ -508,6 +508,8 @@ export type AgentTaskEvent =
       provider: AiProvider
       delegateId?: string
       toolName: string
+      /** The developer's MCP server the tool belongs to: `server` then allows all its tools for the chat. */
+      server?: string
       detail?: string
       decision?: ApprovalDecision
     }
@@ -857,7 +859,7 @@ export interface FarolApi {
      * before the run, discarding that many files' changes.
      */
     /** Answer a pending approval request. */
-    respondApproval(taskId: string, requestId: string, decision: 'once' | 'chat' | 'deny'): Promise<{ ok: boolean; message?: string }>
+    respondApproval(taskId: string, requestId: string, decision: Exclude<ApprovalDecision, 'expired'>): Promise<{ ok: boolean; message?: string }>
     /** Turn auto-approve on or off for the chat's next turn. */
     setAutoApprove(taskId: string, on: boolean): Promise<{ ok: boolean; message?: string }>
     undoDelegate(

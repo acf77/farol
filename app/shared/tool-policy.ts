@@ -276,7 +276,8 @@ function forbiddenClause(omitted: readonly ToolCapabilityId[]): string {
   return order.filter((id) => omitted.includes(id)).map((id) => CAPABILITY_FORBIDDEN_LABEL[id]).join('; ')
 }
 
-const UNKNOWN_TOOLS_RULE = 'Do not call unknown custom or Farol MCP tools — use FAROL control lines instead.'
+const UNKNOWN_TOOLS_RULE =
+  "Do not call Farol's MCP tools for Git or pipelines — use FAROL control lines instead. Tools of the developer's own MCP servers may be used when they are offered."
 
 /** Prompt clause for the managed launch. Plan never allows edits or the shell. */
 export function toolPolicyPrompt(policy: ToolPolicy): string {

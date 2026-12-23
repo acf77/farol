@@ -5,10 +5,15 @@
 //
 // What Farol does today (and what this file models):
 //   * A tool call that needs approval is refused while no turn runs, or the turn was stopped.
-//     A tool the developer allowed for the chat runs without asking. Any other call waits as a
-//     pending request until it is settled.
-//   * Settling: `once` and `chat` allow the call, `chat` also allows the tool for the rest of the
-//     chat; `deny` and `expired` refuse it. A request is settled once; one no longer pending is
+//     A tool the developer allowed for the chat runs without asking, and so does a tool of one of
+//     the developer's MCP servers they allowed whole. Any other call waits as a pending request
+//     until it is settled.
+//   * A tool of the developer's MCP servers always asks, Ask first or not (shared/ai.ts never allows
+//     one up front); in a run that otherwise approves without asking, any other call that reaches
+//     an approval is refused (requestApproval), which is outside this model.
+//   * Settling: `once`, `chat` and `server` allow the call; `chat` also allows the tool for the rest
+//     of the chat, and `server` every tool of the tool's MCP server (on a tool of no server it adds
+//     nothing); `deny` and `expired` refuse it. A request is settled once; one no longer pending is
 //     ignored. Stopping a turn expires every pending request.
 //   * A run approves tools without asking unless the CLI can ask, the managed server is there,
 //     auto-approve is off and the mode is Build.
@@ -17,10 +22,11 @@
 //     none runs after the first that fails.
 //
 // What is proved (see the THEOREMS section at the end):
-//   1. SettleAnswers: a pending request is allowed exactly when the decision is once or chat.
+//   1. SettleAnswers: a pending request is allowed exactly when the decision is once, chat or server.
 //   2. SettledOnce: a settled request is no longer pending; settling it again does nothing.
-//   3. AllowedOnlyGrows: settling adds the tool to the chat's allowed tools on `chat` only, and
-//      never removes one.
+//   3. AllowedOnlyGrows: settling adds the tool to the chat's allowed tools on `chat` only, and the
+//      tool's server to its allowed servers on `server` only; neither ever loses one. A server grant
+//      covers that server's tools and no other's (ServerGrantStaysInServer).
 //   4. ExpireLeavesNothingPending: expiring every request leaves none pending and allows nothing.
 //   5. NoApprovalOutsideTurn: no call is allowed, and none waits, while no turn runs.
 //   6. AutoApprovesExactly: the auto-approve rule, and that Plan always auto-approves.
@@ -31,7 +37,8 @@
 // approval-properties.test.ts checks. Theorems 2 to 5 are about the approvals map and theorem 8
 // about performGitActions' loop, which agent-controller.ts keeps; that it takes exactly these
 // steps is checked by review only:
-//   Settle    settleApproval: delete the request, add the tool on `chat`, answer approvalAnswer
+//   Settle    settleApproval: delete the request, add the tool on `chat` or its server on `server`,
+//             answer approvalAnswer
 //   ExpireAll expireApprovals: settle every pending request as `expired`
 //   Request   requestApproval after managedToolRefusal and writeApprovalRefusal passed
 //   Performed performGitActions: `break` on the first result that is not ok (a hook block
@@ -39,6 +46,11 @@
 //
 // Assumed, not proved:
 //   * Request ids are fresh (approvalSeq only grows).
+//   * A grant for a developer MCP tool or server is kept with a fingerprint of the server's configuration
+//     (grantKey, mcpPrint), so a tool or server here stands for the name together with that configuration:
+//     the same name configured differently is another tool, another server.
+//   * ServerOf is developerMcpServerOf over the servers the chat agent's launch loaded: which
+//     server a tool name belongs to, None for a built-in or Farol's own.
 //   * The refusals checked before a request waits (managedToolRefusal, writeApprovalRefusal) are
 //     outside this model.
 
@@ -48,20 +60,29 @@ module FarolApproval {
 
   // ------------------------------------------------------------ approvals
 
-  datatype Decision = Once | Chat | Deny | Expired
+  datatype Decision = Once | Chat | Server | Deny | Expired
 
   // approvalAnswer(decision).allow
-  predicate Allows(d: Decision) { d == Once || d == Chat }
+  predicate Allows(d: Decision) { d == Once || d == Chat || d == Server }
 
-  // pending: request id -> tool name. allowed: tools allowed for the rest of the chat.
-  datatype Approvals = Approvals(pending: map<nat, string>, allowed: set<string>)
+  // The developer's MCP server a tool belongs to (assumed: see the header).
+  function ServerOf(tool: string): Option<string>
+
+  // pending: request id -> tool name. allowed: tools allowed for the rest of the chat. servers: the
+  // developer's MCP servers whose every tool is.
+  datatype Approvals = Approvals(pending: map<nat, string>, allowed: set<string>, servers: set<string>)
+
+  predicate Granted(s: Approvals, tool: string) {
+    tool in s.allowed || (ServerOf(tool).Some? && ServerOf(tool).value in s.servers)
+  }
 
   // settleApproval: the new state, and the answer when the request was pending.
   function Settle(s: Approvals, id: nat, d: Decision): (Approvals, Option<bool>) {
     if id !in s.pending then (s, None)
     else
       var tool := s.pending[id];
-      (Approvals(s.pending - {id}, s.allowed + (if d == Chat then {tool} else {})), Some(Allows(d)))
+      var server := if d == Server && ServerOf(tool).Some? then {ServerOf(tool).value} else {};
+      (Approvals(s.pending - {id}, s.allowed + (if d == Chat then {tool} else {}), s.servers + server), Some(Allows(d)))
   }
 
   // expireApprovals: settle each id as expired, in turn.
@@ -76,8 +97,8 @@ module FarolApproval {
   // requestApproval, once the earlier refusals passed. `id` is a fresh request id.
   function Request(s: Approvals, running: bool, cancelled: bool, tool: string, id: nat): (Approvals, Outcome) {
     if !running || cancelled then (s, Refused)
-    else if tool in s.allowed then (s, Allowed)
-    else (Approvals(s.pending[id := tool], s.allowed), Waiting)
+    else if Granted(s, tool) then (s, Allowed)
+    else (Approvals(s.pending[id := tool], s.allowed, s.servers), Waiting)
   }
 
   // autoApproves. autoApprove: the chat's switch, None when never set.
@@ -111,10 +132,10 @@ module FarolApproval {
 
   // ---------------------------------------------------------------- THEOREMS
 
-  // 1. A pending request is allowed exactly on once or chat.
+  // 1. A pending request is allowed exactly on once, chat or server.
   lemma SettleAnswers(s: Approvals, id: nat, d: Decision)
     requires id in s.pending
-    ensures Settle(s, id, d).1 == Some(d == Once || d == Chat)
+    ensures Settle(s, id, d).1 == Some(d == Once || d == Chat || d == Server)
   {
   }
 
@@ -124,11 +145,23 @@ module FarolApproval {
   {
   }
 
-  // 3. Allowed tools only grow, and only on `chat`.
+  // 3. Allowed tools only grow, and only on `chat`; allowed servers only grow, and only on `server`.
   lemma AllowedOnlyGrows(s: Approvals, id: nat, d: Decision)
     ensures s.allowed <= Settle(s, id, d).0.allowed
     ensures d != Chat ==> Settle(s, id, d).0.allowed == s.allowed
     ensures d == Chat && id in s.pending ==> s.pending[id] in Settle(s, id, d).0.allowed
+    ensures s.servers <= Settle(s, id, d).0.servers
+    ensures d != Server ==> Settle(s, id, d).0.servers == s.servers
+    ensures d == Server && id in s.pending && ServerOf(s.pending[id]).Some? ==> Granted(Settle(s, id, d).0, s.pending[id])
+  {
+  }
+
+  //    A server grant lets through that server's tools only: a tool it newly grants shares the server
+  //    of the tool that was asked about.
+  lemma ServerGrantStaysInServer(s: Approvals, id: nat, other: string)
+    requires id in s.pending
+    requires !Granted(s, other) && Granted(Settle(s, id, Server).0, other)
+    ensures ServerOf(other).Some? && ServerOf(other) == ServerOf(s.pending[id])
   {
   }
 
@@ -137,6 +170,7 @@ module FarolApproval {
     requires forall id :: id in s.pending ==> id in ids
     ensures SettleAll(s, ids).pending == map[]
     ensures SettleAll(s, ids).allowed == s.allowed
+    ensures SettleAll(s, ids).servers == s.servers
     decreases |ids|
   {
     if |ids| == 0 {

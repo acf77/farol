@@ -33,7 +33,9 @@ import {
   saveOpenRouterKey,
   setOpenRouterPinned
 } from './openrouter'
-import { refreshAgentCatalogs } from './agent-models'
+import { createDeveloperMcp, refreshAgentCatalogs, type McpStartConfirm } from './agent-models'
+import { MCP_SUMMARY_LIMIT, mcpServerSummary } from '../shared/mcp-config'
+import { isApprovalChoice } from '../shared/approval'
 import { errorMessage } from '../shared/jev'
 import { REPO_URL, feedbackIssueUrl, isFeedbackTemplate, type FeedbackTemplate } from '../shared/feedback'
 import { checkJev, clearJev, saveJevKey } from './jev'
@@ -173,6 +175,33 @@ const issues = createIssueService(boards, {
   fetch: fetchIssue
 })
 const watchTrees = new WatchWorktrees((dir) => agents.busyIn(dir))
+/**
+ * Asked in a native dialog before Farol first starts one of the developer's MCP servers, whose program runs
+ * as soon as Chat launches: the window cannot answer for the developer.
+ */
+const confirmMcpStart: McpStartConfirm = async ({ name, entry, cwd, refused, signal }) => {
+  if (!win || win.isDestroyed()) return undefined
+  // Cut only for a server that is refused: one that may be started is always shown whole.
+  const about = `${mcpServerSummary(entry).slice(0, MCP_SUMMARY_LIMIT)}\nIn: ${cwd}`
+  if (refused) {
+    await dialog.showMessageBox(win, { type: 'warning', message: `Chat does not start your MCP server "${name}"`, detail: `${about}\n\n${refused}`, signal })
+    return signal?.aborted ? undefined : false
+  }
+  const answer = await dialog.showMessageBox(win, {
+    type: 'question',
+    message: `Let Chat start your MCP server "${name}" in this folder?`,
+    detail: `${about}\n\nIt starts with every Chat turn in Build there, outside Farol's sandbox. Each of its tools still asks before it runs. Asked again for another folder, or if this configuration changes.`,
+    buttons: ["Don't start", 'Start'],
+    cancelId: 0,
+    defaultId: 0,
+    signal
+  })
+  // The chat was stopped, which closed the dialog: that is no answer.
+  return signal?.aborted ? undefined : answer.response === 1
+}
+
+const developerMcp = createDeveloperMcp(() => app.getPath('userData'), confirmMcpStart)
+
 const agents = new AgentController(
   runner,
   (event) => {
@@ -187,7 +216,8 @@ const agents = new AgentController(
   loadPipelines,
   MANAGED_MCP_TOOLS.length
     ? {
-        mcp: (taskId, delegateId, tools) => managedMcpEntry(managedScript('mcp.js'), taskId, delegateId, tools)
+        mcp: (taskId, delegateId, tools) => managedMcpEntry(managedScript('mcp.js'), taskId, delegateId, tools),
+        developerMcp
       }
     : undefined,
   procs,
@@ -1364,7 +1394,7 @@ function registerTaskIpc(): void {
     return agents.dispose(taskId)
   })
   ipcMain.handle('agent:respondApproval', (_e, taskId: string, requestId: string, decision: unknown) =>
-    decision === 'once' || decision === 'chat' || decision === 'deny'
+    isApprovalChoice(decision)
       ? agents.respondApproval(taskId, requestId, decision)
       : { ok: false, message: 'Unknown decision.' }
   )
@@ -1562,6 +1592,7 @@ function applyBrandIcon(): void {
 }
 
 app.whenReady().then(() => {
+  developerMcp.clearStale()
   const userData = () => app.getPath('userData')
   configureJevLogs(userData)
   configureAgentFailureLogs(userData)
@@ -1610,6 +1641,7 @@ app.on('before-quit', (event) => {
     procSampler.stop()
     head.stop()
     pipelineFiles.stop()
+    developerMcp.stop()
     for (const server of bridges.values()) server.close()
     bridges.clear()
 

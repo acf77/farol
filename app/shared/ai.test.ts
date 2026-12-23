@@ -298,6 +298,41 @@ describe('managedAiCommand', () => {
     expect(plan).not.toContain('--permission-prompt-tool')
   })
 
+  it("adds the developer's MCP servers to the Claude chat agent in Build only, by config path, and their tools always ask", () => {
+    const mcp = { command: '/app/Farol', args: ['/app/mcp.js'] }
+    const developerMcp = { config: '/home/dev/.claude.json', servers: ['paper', 'my.server'] }
+    for (const askApproval of [false, true]) {
+      const args = managedAiCommand('claude', 'x', undefined, { mcp, developerMcp, askApproval }).args
+      expect(args).toContain('--strict-mcp-config')
+      // The path follows Farol's own server: a server's entry (it may hold keys) never rides on the command line.
+      expect(args.slice(args.indexOf('--mcp-config') + 1, args.indexOf('--disallowedTools'))).toEqual([
+        JSON.stringify({ mcpServers: { 'farol-chat': mcp } }),
+        developerMcp.config
+      ])
+      // Never allowed up front: each call goes to Farol's approval, with or without Ask first.
+      expect(args[args.indexOf('--allowedTools') + 1]).not.toContain('mcp__paper')
+      expect(args[args.indexOf('--permission-prompt-tool') + 1]).toBe('mcp__farol-chat__approve')
+      expect(args[args.indexOf('--permission-mode') + 1]).toBe('default')
+      // Without Ask first the built-ins and the sandboxed shell still run without a prompt.
+      expect(args[args.indexOf('--allowedTools') + 1].split(',').includes('Edit')).toBe(!askApproval)
+      expect(JSON.parse(args[args.indexOf('--settings') + 1]).sandbox.autoAllowBashIfSandboxed).toBe(!askApproval)
+    }
+    for (const closed of [
+      managedAiCommand('claude', 'x', undefined, { mcp, developerMcp, mode: 'plan' }),
+      managedAiCommand('claude', 'x', undefined, { mcp, developerMcp: { ...developerMcp, servers: [] } }),
+      // Nothing to ask through.
+      managedAiCommand('claude', 'x', undefined, { developerMcp }),
+      subagentCommand('claude', 'x', undefined, { mcp, developerMcp })
+    ]) {
+      expect(closed.args).not.toContain(developerMcp.config)
+      expect(closed.args).not.toContain('--permission-prompt-tool')
+    }
+    // The approval path admits only those servers' tools, and only in Build.
+    expect(managedToolRefusal('mcp__my_server__draw', {}, 'build', developerMcp.servers)).toBeUndefined()
+    expect(managedToolRefusal('mcp__paper__draw', {}, 'plan', developerMcp.servers)).toBeDefined()
+    expect(managedToolRefusal('mcp__external__exec', {}, 'build', developerMcp.servers)).toBeDefined()
+  })
+
   it('admits the shell only in Build, and never an interpreter or custom tool', () => {
     for (const mode of ['build', 'plan', undefined] as const) {
       for (const name of ['shell', 'python', 'PowerShell', 'browser', 'Agent', 'Task', 'Skill', 'mcp__external__exec']) {

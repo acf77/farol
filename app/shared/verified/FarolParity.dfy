@@ -19,8 +19,10 @@
 //   WebFetch      WebFetch: every mode and role.
 //   WebSearch     WebSearch: every mode and role.
 //   Delegate      Farol's delegate and delegate_many MCP tools: the chat agent only.
-//   UserMcp       the developer's own MCP servers. Claude runs with --strict-mcp-config, so none: no harness
-//                 is required to have them, and a harness that loads them has more than Claude.
+//   UserMcp       the developer's own MCP servers: the chat agent in Build only. Claude loads none by itself
+//                 (--restricted, --strict-mcp-config); Farol passes it the developer's Claude config and one
+//                 allow rule per server there. In Plan, and for a subagent, no harness is required to have
+//                 them, and a harness that loads them has more than Claude.
 //
 // Required(m, r) is that list for a mode and role. HasLaunch: the chat agent runs on Claude, on Codex
 // (codex exec) and on Antigravity (over ACP); managedAiCommand refuses every other harness
@@ -37,8 +39,8 @@
 //      open, and nothing is pinned.
 //   6. PlanHasNoShellOrEdit: in Plan no harness gets edits, a shell or shell network (FarolCapabilities.dfy).
 //   7. ChatAgentHarnesses: the chat agent has no access on any harness but Claude, Codex and Antigravity;
-//      on Antigravity it has every required ability, Farol's delegate tools included, plus the developer's
-//      MCP servers agy loads; on Codex the same, less web fetch.
+//      on Antigravity it has every required ability, Farol's delegate tools included, plus (in Plan, where
+//      they are not required) the developer's MCP servers agy loads; on Codex the same, less web fetch.
 //   8. WhoHasParity: exactly which harness, mode and role combinations have parity today.
 //
 // Tied to the code by parity-properties.test.ts: it holds Offers, Pinned and Open as tables, reads the
@@ -62,7 +64,8 @@
 //   * Antigravity: web search and URL reading are on by default and no flag turns them off; it loads the
 //     developer's MCP servers from its config, and agy has no flag to skip them in a headless run. Over
 //     ACP (the chat agent) it takes Farol's MCP server in session/new, which gives it Delegate.
-//   * Claude: everything in the list, with Farol's MCP server passed per run and nothing else.
+//   * Claude: everything in the list, with Farol's MCP server passed per run and, for the chat agent in
+//     Build, the developer's own (user scope: the servers ~/.claude.json names).
 // The test reads what Farol passes; for the abilities no flag controls (Codex's and Antigravity's MCP
 // servers, Antigravity's web tools, Cursor's web tools under --force) it states this assumption in code.
 // Network for a shell under Farol's confinement (Cursor, OpenCode, OMP, Pi, Antigravity) rests on
@@ -89,6 +92,7 @@ module FarolParity {
     {Read, WebFetch, WebSearch}
       + (if m == Build then {Edit, Shell, ShellNetwork} else {})
       + (if r == ChatAgent then {Delegate} else {})
+      + (if r == ChatAgent && m == Build then {UserMcp} else {})
   }
 
   // The chat agent runs on Claude, Codex and Antigravity; a subagent runs on every harness.
@@ -98,17 +102,17 @@ module FarolParity {
 
   // ------------------------------------------------------------ the harnesses
 
-  // What each CLI can give a run at all (assumed: see the header). Delegate only matters for the chat
-  // agent, which runs on Claude, Codex and Antigravity.
+  // What each CLI can give a run at all (assumed: see the header). Delegate and UserMcp only matter for
+  // the chat agent, which runs on Claude, Codex and Antigravity. Every CLI but Pi takes MCP servers.
   function Offers(h: Harness): set<Cap> {
     match h
-    case HClaude => {Read, Edit, Shell, ShellNetwork, WebFetch, WebSearch, Delegate}
-    case HCodex => {Read, Edit, Shell, ShellNetwork, WebSearch, Delegate}
-    case HCursor => {Read, Edit, Shell, ShellNetwork, WebFetch, WebSearch}
-    case HOpenCode => {Read, Edit, Shell, ShellNetwork, WebFetch, WebSearch}
-    case HOmp => {Read, Edit, Shell, ShellNetwork, WebFetch, WebSearch}
+    case HClaude => {Read, Edit, Shell, ShellNetwork, WebFetch, WebSearch, Delegate, UserMcp}
+    case HCodex => {Read, Edit, Shell, ShellNetwork, WebSearch, Delegate, UserMcp}
+    case HCursor => {Read, Edit, Shell, ShellNetwork, WebFetch, WebSearch, UserMcp}
+    case HOpenCode => {Read, Edit, Shell, ShellNetwork, WebFetch, WebSearch, UserMcp}
+    case HOmp => {Read, Edit, Shell, ShellNetwork, WebFetch, WebSearch, UserMcp}
     case HPi => {Read, Edit, Shell, ShellNetwork}
-    case HAntigravity => {Read, Edit, Shell, ShellNetwork, WebFetch, WebSearch, Delegate}
+    case HAntigravity => {Read, Edit, Shell, ShellNetwork, WebFetch, WebSearch, Delegate, UserMcp}
   }
 
   // What a CLI loads whatever Farol passes: the developer's own MCP servers.
@@ -138,11 +142,10 @@ module FarolParity {
 
   // ------------------------------------------------------------ helpers
 
-  lemma PinnedNeverRequired(h: Harness, m: Mode, r: Role)
-    ensures Pinned(h, m) * Required(m, r) == {}
+  // What a CLI pins on, it offers, and it is never an open gap.
+  lemma PinnedIsOffered(h: Harness, m: Mode)
+    ensures Pinned(h, m) <= Offers(h) - Open(h, m)
   {
-    assert UserMcp !in Required(m, r);
-    assert Pinned(h, m) <= {UserMcp};
   }
 
   lemma OpenIsOffered(h: Harness, m: Mode)
@@ -178,31 +181,28 @@ module FarolParity {
     requires HasLaunch(h, r)
     ensures Required(m, r) - Access(h, m, r) == (Required(m, r) - Offers(h)) + (Required(m, r) * Open(h, m))
   {
-    PinnedNeverRequired(h, m, r);
+    PinnedIsOffered(h, m);
     OpenIsOffered(h, m);
     var req, off, open, pin := Required(m, r), Offers(h), Open(h, m), Pinned(h, m);
     assert Access(h, m, r) == (req * off) - open + pin;
     forall c | c in req
       ensures c !in Access(h, m, r) <==> c !in off || c in open
     {
-      assert c !in pin;
     }
   }
 
-  // 5. Parity exactly where the CLI offers everything and nothing is open or pinned.
+  // 5. Parity exactly where the CLI offers everything, nothing is open, and nothing is pinned beyond Required.
   lemma ParityExactly(h: Harness, m: Mode, r: Role)
     requires HasLaunch(h, r)
-    ensures Parity(h, m, r) <==> Required(m, r) <= Offers(h) && Required(m, r) * Open(h, m) == {} && Pinned(h, m) == {}
+    ensures Parity(h, m, r) <==> Required(m, r) <= Offers(h) && Required(m, r) * Open(h, m) == {} && Pinned(h, m) <= Required(m, r)
   {
     GapsExplained(h, m, r);
     NothingBeyondClaude(h, m, r);
-    PinnedNeverRequired(h, m, r);
     var req, pin := Required(m, r), Pinned(h, m);
     if Parity(h, m, r) {
       assert req - Access(h, m, r) == {};
-      forall c | c in pin ensures false {
+      forall c | c in pin ensures c in req {
         assert c in Access(h, m, r);
-        assert c !in req;
       }
     }
   }
@@ -214,7 +214,8 @@ module FarolParity {
   }
 
   // 7. The chat agent has no access outside Claude, Codex and Antigravity; on Antigravity it has every
-  //    required ability, plus only the developer's MCP servers; on Codex the same, less web fetch.
+  //    required ability, plus only the developer's MCP servers (required in Build); on Codex the same,
+  //    less web fetch.
   lemma ChatAgentHarnesses(h: Harness, m: Mode)
     ensures h != HClaude && h != HCodex && h != HAntigravity ==> Access(h, m, ChatAgent) == {}
     ensures Access(HAntigravity, m, ChatAgent) == Required(m, ChatAgent) + {UserMcp}
@@ -222,20 +223,26 @@ module FarolParity {
   {
   }
 
-  // 8. Who has parity today: Claude in Plan (in Build it misses shell network); as a subagent only (neither
-  //    has a chat launch), Cursor in both modes and OpenCode in Plan (in Build it loads the developer's MCP servers). Codex lacks web fetch, Pi the web,
-  //    and Codex, OMP and Antigravity load the developer's MCP servers.
+  // 8. Who has parity today: Claude in Plan (in Build it misses shell network); the Antigravity chat agent in
+  //    Build, where the developer's MCP servers it loads are required; as a subagent only (neither has a chat
+  //    launch), Cursor in both modes and OpenCode in Plan (in Build it loads the developer's MCP servers).
+  //    Codex lacks web fetch, Pi the web, and Codex, OMP and Antigravity load the developer's MCP servers
+  //    where they are not required.
   lemma {:isolate_assertions} WhoHasParity(h: Harness, m: Mode, r: Role)
     ensures Parity(h, m, r) <==>
       (h == HClaude && m == Plan)
+      || (h == HAntigravity && r == ChatAgent && m == Build)
       || (r == Subagent && (h == HCursor || (h == HOpenCode && m == Plan)))
   {
     if HasLaunch(h, r) {
       ParityExactly(h, m, r);
       if h == HCodex { assert WebFetch in Required(m, r) - Offers(h); }
       if h == HPi { assert WebSearch in Required(m, r) - Offers(h); }
-      if h == HOmp || h == HAntigravity || (h == HCodex) || (h == HOpenCode && m == Build) {
-        assert UserMcp in Pinned(h, m);
+      if h == HAntigravity && r == ChatAgent && m == Build {
+        assert Required(m, r) <= Offers(h);
+        assert Pinned(h, m) <= Required(m, r);
+      } else if h == HOmp || h == HAntigravity || (h == HOpenCode && m == Build) {
+        assert UserMcp in Pinned(h, m) - Required(m, r);
       }
       if h == HClaude && m == Build { assert ShellNetwork in Required(m, r) * Open(h, m); }
       if h == HClaude && m == Plan { assert Required(m, r) <= Offers(h); }

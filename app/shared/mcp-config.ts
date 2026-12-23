@@ -107,7 +107,8 @@ export const SUBAGENT_DEADLINE_HOURS = 2
 /**
  * The tools one run's server offers: `delegate` and `delegate_many` for the
  * chat's own agent (never a subagent's), and `approve` only where Claude asks
- * through it — no other CLI needs it, and a model that sees it might call it.
+ * through it (Ask first, or a run with the developer's MCP servers, whose tools
+ * always ask) — no other CLI needs it, and a model that sees it might call it.
  */
 export function managedToolsFor(run: { subagent: boolean; claudeAsks: boolean }): ManagedTool[] {
   return [
@@ -136,6 +137,119 @@ export const DELEGATE_TOOLS = (['delegate', 'delegate_many'] as const).map(
 /** The supported managed CLI's name for one of those tools. */
 export function isDelegateToolName(name: string): boolean {
   return DELEGATE_TOOLS.includes(name)
+}
+
+/**
+ * The developer's own MCP servers for the Claude chat agent in Build: a config file holding exactly those
+ * (a path, never the entries themselves on the command line, since an entry can hold keys) and their names.
+ */
+export interface DeveloperMcp {
+  config: string
+  servers: string[]
+}
+
+/** Claude's name prefix for a server's tools: characters outside its tool-name set become `_`. */
+const developerToolPrefix = (server: string): string => `mcp__${server.replace(/[^a-zA-Z0-9_-]/g, '_')}__`
+
+/**
+ * The servers of a Claude MCP config (`{ mcpServers }`) the chat agent may load, by name. Left out: Farol's
+ * own two, and any server whose tools could be taken for another's or for Farol's (the same prefix once
+ * Claude rewrites the name, or one prefix inside the other), so an approval always names the right server.
+ */
+export function developerMcpServers(config: unknown): Record<string, unknown> {
+  const servers = (config as { mcpServers?: unknown } | null)?.mcpServers
+  if (!servers || typeof servers !== 'object') return {}
+  const names = Object.keys(servers)
+  const apart = (a: string, b: string): boolean => !a.startsWith(b) && !b.startsWith(a)
+  const clear = (name: string): boolean =>
+    [MCP_SERVER_KEY, MANAGED_MCP_SERVER_KEY, ...names.filter((other) => other !== name)].every((other) =>
+      apart(developerToolPrefix(name), developerToolPrefix(other))
+    )
+  return Object.fromEntries(Object.entries(servers).filter(([name]) => clear(name)))
+}
+
+/** A server entry Farol knows how to start, holding nothing but the fields it read and checked. */
+export type McpLaunchEntry =
+  | { command: string; args: string[]; env?: Record<string, string> }
+  | { type: 'http' | 'sse'; url: string; headers?: Record<string, string> }
+
+const isStrings = (value: unknown): value is Record<string, string> =>
+  !!value && typeof value === 'object' && !Array.isArray(value) && Object.values(value).every((item) => typeof item === 'string')
+
+function stdioEntry(record: Record<string, unknown>): McpLaunchEntry | undefined {
+  const { command, args = [], env } = record
+  if (typeof command !== 'string' || !command.trim()) return undefined
+  if (!Array.isArray(args) || !args.every((arg): arg is string => typeof arg === 'string')) return undefined
+  if (env !== undefined && !isStrings(env)) return undefined
+  return { command, args, ...(env ? { env } : {}) }
+}
+
+function remoteEntry(record: Record<string, unknown>): McpLaunchEntry | undefined {
+  const { type, url, headers } = record
+  if ((type !== 'http' && type !== 'sse') || typeof url !== 'string' || !/^https?:\/\//.test(url)) return undefined
+  if (headers !== undefined && !isStrings(headers)) return undefined
+  return { type, url, ...(headers ? { headers } : {}) }
+}
+
+const ENTRY_KEYS = { stdio: ['type', 'command', 'args', 'env'], remote: ['type', 'url', 'headers'] }
+
+/**
+ * A developer's server entry as Farol starts it, or undefined when it is anything but a program with
+ * arguments and environment, or an address with headers. An entry with any other field (a helper command, a
+ * working directory, something a later CLI adds) is not started: Farol could neither show it nor confine it.
+ */
+export function mcpLaunchEntry(entry: unknown): McpLaunchEntry | undefined {
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return undefined
+  const record = entry as Record<string, unknown>
+  const stdio = record.type === undefined || record.type === 'stdio'
+  if (!Object.keys(record).every((key) => ENTRY_KEYS[stdio ? 'stdio' : 'remote'].includes(key))) return undefined
+  return stdio ? stdioEntry(record) : remoteEntry(record)
+}
+
+/** The longest summary a dialog shows whole; a server whose summary is longer is not started. */
+export const MCP_SUMMARY_LIMIT = 2000
+
+/**
+ * What the developer is shown of a server before Farol starts it: the program and its arguments, or the
+ * address, and only the names of what its environment and headers set, whose values can be keys. Each part
+ * is quoted, so two different argument lists never read the same, and nothing is cut.
+ */
+export function mcpServerSummary(entry: unknown): string {
+  const record = entry && typeof entry === 'object' && !Array.isArray(entry) ? (entry as Record<string, unknown>) : {}
+  const quoted = (parts: string[]): string => parts.map((part) => JSON.stringify(part)).join(' ')
+  const names = (value: unknown): string => (value && typeof value === 'object' ? quoted(Object.keys(value)) : '')
+  const args = Array.isArray(record.args) ? record.args.filter((arg) => typeof arg === 'string') : []
+  const lines = [
+    typeof record.command === 'string' ? `Runs: ${quoted([record.command, ...args])}` : '',
+    typeof record.url === 'string' ? `Connects to: ${quoted([record.url])}` : '',
+    names(record.env) ? `Sets: ${names(record.env)}` : '',
+    names(record.headers) ? `Sends headers: ${names(record.headers)}` : ''
+  ].filter(Boolean)
+  return (lines.length ? lines : ['Its configuration names no program or address.']).join('\n')
+}
+
+/**
+ * The part of a server's configuration that names a program or a file relative to the folder Chat runs in,
+ * whose content the checkout decides; undefined when there is none. A bare program name is looked up on
+ * PATH; a flag, an address and a package (`@scope/pkg`, `pkg@1`) are not files.
+ */
+export function mcpRelativePath(entry: unknown): string | undefined {
+  const record = entry && typeof entry === 'object' && !Array.isArray(entry) ? (entry as Record<string, unknown>) : {}
+  const absolute = (value: string): boolean => /^(\/|~|[A-Za-z]:[\\/]|\\\\)/.test(value)
+  const command = typeof record.command === 'string' ? record.command : ''
+  if (/[\\/]/.test(command) && !absolute(command)) return command
+  const args = Array.isArray(record.args) ? record.args.filter((arg): arg is string => typeof arg === 'string') : []
+  return args.find((arg) => !absolute(arg) && !/^[-@]|:\/\/|^[\w.-]+@/.test(arg) && /[\\/]|\.\w+$/.test(arg))
+}
+
+/** Whether a tool is an MCP server's other than Farol's own: its input is the developer's or a third party's, and may hold a secret. */
+export function isOutsideMcpTool(name: string): boolean {
+  return name.startsWith('mcp__') && ![MCP_SERVER_KEY, MANAGED_MCP_SERVER_KEY].some((own) => name.startsWith(developerToolPrefix(own)))
+}
+
+/** Which of `servers` the tool `name` belongs to, by Claude's name for it. */
+export function developerMcpServerOf(name: string, servers: readonly string[]): string | undefined {
+  return servers.find((server) => name.startsWith(developerToolPrefix(server)))
 }
 
 /**

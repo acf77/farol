@@ -9,9 +9,11 @@ import {
   claudeMcpConfig,
   DELEGATE_TOOLS,
   GIT_MCP_TOOLS,
+  developerMcpServerOf,
   MANAGED_MCP_SERVER_KEY,
   MANAGED_TOOL_TIMEOUT_SEC,
   PIPELINE_MCP_TOOLS,
+  type DeveloperMcp,
   type McpServerEntry
 } from './mcp-config'
 
@@ -473,14 +475,19 @@ function managedClaudeCommand(
   mcp?: McpServerEntry,
   askApproval?: boolean,
   effort?: AgentEffort,
-  appendSystemPrompt?: string
+  appendSystemPrompt?: string,
+  developerMcp?: DeveloperMcp
 ): AiCommand {
   const ask = !!(askApproval && mcp && !plan)
+  // A developer MCP tool is never allowed up front: its call goes to Farol's approval, as in Claude Code.
+  const prompts = ask || !!developerMcp
+  const free = DELEGATE_TOOLS.join(',')
   return {
     bins: ['claude'],
     // Restricted mode removes every tool `--tools` does not name, confines file access, and protects Git
     // metadata; Build names Bash, which runs sandboxed. Unknown flags fail before the model runs on older
-    // CLIs. User MCP servers and hooks stay off.
+    // CLIs. Hooks stay off, and the only MCP servers are Farol's and, in Build, the developer's own
+    // (`developerMcp`): restricted mode loads none by itself.
     args: withModel(
       [
         '-p',
@@ -498,16 +505,17 @@ function managedClaudeCommand(
         managedClaudeSettings(ask),
         '--mcp-config',
         mcp ? claudeMcpConfig(mcp) : JSON.stringify({ mcpServers: {} }),
+        ...(developerMcp ? [developerMcp.config] : []),
         '--disallowedTools',
         [...PIPELINE_MCP_TOOLS, ...GIT_MCP_TOOLS, ...PROTECTED_WRITE_DENY].join(','),
         '--allowedTools',
-        ask ? DELEGATE_TOOLS.join(',') : `${tools},${DELEGATE_TOOLS.join(',')}`,
-        ...(ask ? ['--permission-prompt-tool', APPROVE_TOOL] : []),
+        ask ? free : `${tools},${free}`,
+        ...(prompts ? ['--permission-prompt-tool', APPROVE_TOOL] : []),
         // `--tools` takes a list: a single-valued flag must follow it, or it would swallow the prompt.
         '--tools',
         tools,
         '--permission-mode',
-        plan ? 'plan' : ask ? 'default' : 'dontAsk',
+        plan ? 'plan' : prompts ? 'default' : 'dontAsk',
         ...resumeArgv('--resume', resume),
         prompt
       ],
@@ -658,10 +666,12 @@ export const PROTECTED_WRITE_DENY = ['Edit', 'Write', 'NotebookEdit'].flatMap((t
 
 /**
  * A permission answer cannot add a tool beyond the mode's ceiling (no shell in Plan, no interpreter or
- * custom tool ever) or permit direct Git metadata or Farol file writes. The shell is sandboxed.
+ * custom tool ever, but for the tools of `developerMcp`, the developer's MCP servers this run loaded) or
+ * permit direct Git metadata or Farol file writes. The shell is sandboxed.
  */
-export function managedToolRefusal(name: string, input: unknown, mode?: AgentMode): string | undefined {
+export function managedToolRefusal(name: string, input: unknown, mode?: AgentMode, developerMcp: readonly string[] = []): string | undefined {
   const edit = MANAGED_CLAUDE_TOOLS.edit.includes(name)
+  if (mode !== 'plan' && developerMcpServerOf(name, developerMcp)) return undefined
   if (!managedClaudeTools(modeCeiling(mode === 'plan')).includes(name)) {
     return 'This tool is disabled. Use Farol actions for Git and pipelines for checks.'
   }
@@ -681,8 +691,10 @@ export interface ManagedAiOptions {
   mode?: AgentMode
   tools?: string[]
   resume?: string
-  /** Farol's only MCP server for this run. */
+  /** Farol's own MCP server for this run. */
   mcp?: McpServerEntry
+  /** The developer's MCP servers, for the Claude chat agent in Build (FarolParity.dfy's UserMcp). */
+  developerMcp?: DeveloperMcp
   /** Ask the developer before tool calls instead of approving them all (Claude, Build, with `mcp`). */
   askApproval?: boolean
   /** Thinking level for the supported managed CLI. */
@@ -699,7 +711,9 @@ export function managedAiCommand(provider: AiProvider, prompt: string, model?: s
   const plan = mode === 'plan'
   const ceiling = managedClaudeTools(modeCeiling(plan))
   const tools = requested === undefined ? ceiling : ceiling.filter((tool) => requested.includes(tool))
-  return managedClaudeCommand(prompt, model, plan, tools.join(','), resumeId?.trim() || undefined, mcp, askApproval, effort, opts?.appendSystemPrompt)
+  // Their tool calls ask through Farol's server, so without it they are not loaded.
+  const developerMcp = plan || !mcp || !opts?.developerMcp?.servers.length ? undefined : opts.developerMcp
+  return managedClaudeCommand(prompt, model, plan, tools.join(','), resumeId?.trim() || undefined, mcp, askApproval, effort, opts?.appendSystemPrompt, developerMcp)
 }
 
 /**
@@ -852,7 +866,8 @@ export function subagentCommand(
   opts: ManagedAiOptions & { via?: OpenRouterAgent } = {}
 ): AiCommand {
   const cli = cliFor(provider, opts.via)
-  if (cli === 'claude') return managedAiCommand(provider, prompt, model, opts)
+  // A subagent never loads the developer's MCP servers (FarolParity.dfy).
+  if (cli === 'claude') return managedAiCommand(provider, prompt, model, { ...opts, developerMcp: undefined })
   const plan = opts.mode === 'plan'
   const passed = provider === 'openrouter' ? openCodeModel(model) : model
   switch (cli) {

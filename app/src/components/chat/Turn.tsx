@@ -6,7 +6,7 @@ import { lineAbove, toolGroupAt } from '../../tool-groups'
 import { gitGroupAt, isGitRead, todoLineHidden } from '../../git-lines'
 import { BoardLine, GitLine, GitReadGroup, TodoLine } from './farol-lines'
 import { Button } from '../controls'
-import { ApprovalCard, AssistantFooter, BabysitCard, DelegateCard, PipelineMsgCard, QuestionCard, ToolGroup, type UndoResult } from './cards'
+import { ApprovalCard, AssistantFooter, BabysitCard, DelegateCard, PipelineMsgCard, QuestionCard, ToolGroup, type ApprovalChoice, type UndoResult } from './cards'
 
 /**
  * An assistant message that says nothing once Farol's control lines are gone, such as a todo line sent
@@ -50,7 +50,7 @@ export function Turn({
   canExecutePlan: boolean
   onExecutePlan: (index: number) => void
   onUndoDelegate?: (delegateId: string, restore: boolean) => Promise<UndoResult>
-  onApprove?: (requestId: string, decision: 'once' | 'chat' | 'deny') => void
+  onApprove?: (requestId: string, decision: ApprovalChoice) => void
 }) {
   if (m.babysit) {
     // A woken turn's prompt carries logs, so it shows as its card. Open while that turn is the one running.

@@ -107,6 +107,8 @@ export interface AgentApprovalCard {
   /** Set when a subagent asks, rather than the chat's own agent. */
   delegateId?: string
   toolName: string
+  /** The developer's MCP server the tool belongs to, when it is one of theirs. */
+  server?: string
   detail?: string
   decision?: ApprovalDecision
 }

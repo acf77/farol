@@ -33,7 +33,9 @@ import {
   type AgentEffort
 } from '../shared/ai'
 import { applyOpencodeConfig } from '../shared/opencode-config'
-import { approvalAnswer, autoApproves } from '../shared/approval'
+import { approvalAnswer, autoApproves, mcpApprovalDetail } from '../shared/approval'
+import { mcpPrint } from './agent-models'
+import { developerMcpServerOf } from '../shared/mcp-config'
 import { applyStep, delegateRefusal, needsCopies } from '../shared/delegate-policy'
 import {
   isDelegateToolName,
@@ -41,6 +43,7 @@ import {
   managedToolsFor,
   MAX_PARALLEL_SUBAGENTS,
   SUBAGENT_DEADLINE_HOURS,
+  type DeveloperMcp,
   type ManagedTool,
   type McpServerEntry
 } from '../shared/mcp-config'
@@ -254,6 +257,8 @@ interface Subagent {
 
 interface Task {
   request: AgentTaskRequest
+  /** The developer's MCP servers this turn's chat agent loads on Claude (Build only); their tools always ask. */
+  developerMcp?: Record<string, unknown>
   /** User overrides wait until the active turn ends. */
   pendingRequest?: AgentTaskRequest
   turn?: TurnContext
@@ -292,6 +297,8 @@ interface Task {
   approvalSeq: number
   /** Tools the developer allowed for the rest of this chat. */
   allowedTools: Set<string>
+  /** The developer's MCP servers whose every tool was allowed for this chat, each with the `mcpPrint` it had then. */
+  allowedServers: Map<string, string>
   /** Whether the agent's run in flight approves tools without asking; fixed when the run starts. */
   runAutoApproves: boolean
   running: boolean
@@ -634,10 +641,44 @@ async function treeChanges(
 export interface ManagedTools {
   /** The managed MCP server offering only the tools of this run. */
   mcp(taskId: string, delegateId: string | undefined, tools: readonly ManagedTool[]): McpServerEntry
+  /** The developer's own MCP servers, read at each launch of the Claude chat agent. */
+  developerMcp?: {
+    /** Those the developer let Farol start for a chat in `cwd`; none once `signal` aborts. */
+    read(cwd: string, signal?: AbortSignal): Promise<Record<string, unknown> | undefined> | Record<string, unknown> | undefined
+    /** A config file holding exactly `servers` for one launch, removed by `release` when it ends. */
+    write(servers: Record<string, unknown>): { config: string; release(): void } | undefined
+  }
 }
+
+/** The request as Chat shows it. `subagent` is the asking subagent's provider; `server` the developer's MCP server of the tool. */
+function approvalEvent(
+  requestId: string,
+  request: AgentTaskRequest,
+  ask: { toolName: string; input: unknown; delegateId?: string },
+  subagent: AiProvider | undefined,
+  server: string | undefined
+): PendingApproval['event'] {
+  const detail = server ? mcpApprovalDetail(ask.input) : approvalDetail(ask.input)
+  return {
+    kind: 'approval',
+    taskId: request.id,
+    requestId,
+    provider: subagent ?? request.provider,
+    ...(subagent ? { delegateId: ask.delegateId } : {}),
+    toolName: ask.toolName,
+    ...(server ? { server } : {}),
+    ...(detail ? { detail } : {})
+  }
+}
+
+
+/** What a tool's grant for the chat is kept under: its name, and for a developer MCP tool its server's `mcpPrint`. */
+const grantKey = (toolName: string, print: string): string => (print ? `${toolName}\n${print}` : toolName)
 
 interface PendingApproval {
   event: Extract<AgentTaskEvent, { kind: 'approval' }>
+  /** What a grant of the tool is kept under: see `grantKey`. */
+  grant: string
   resolve: (answer: { allow: boolean; message?: string }) => void
 }
 
@@ -909,6 +950,7 @@ export class AgentController {
       approvals: new Map(),
       approvalSeq: 0,
       allowedTools: new Set(),
+      allowedServers: new Map(),
       runAutoApproves: true,
       running: true,
       cancelled: false,
@@ -1420,36 +1462,56 @@ export class AgentController {
     const refusal = native ? undefined : await this.claudeToolRefusal(task, ask, subagent?.cwd ?? task.request.cwd)
     if (refusal) return { allow: false, message: refusal }
     if (!task.running || task.cancelled || signal?.aborted) return { allow: false, message: 'This tool call is no longer active.' }
-    if (task.allowedTools.has(ask.toolName)) {
-      return { allow: true }
-    }
+    const standing = this.standingApproval(task, ask, native)
+    if (standing.answer) return standing.answer
     task.approvalSeq += 1
     const requestId = `${taskId}:a${task.approvalSeq}`
-    const detail = approvalDetail(ask.input)
-    const event: PendingApproval['event'] = {
-      kind: 'approval',
-      taskId,
-      requestId,
-      provider: subagent?.provider ?? task.request.provider,
-      ...(subagent ? { delegateId: ask.delegateId } : {}),
-      toolName: ask.toolName,
-      ...(detail ? { detail } : {})
-    }
+    const event = approvalEvent(requestId, task.request, ask, subagent?.provider, standing.server)
     return new Promise((resolve) => {
       const settle = (answer: { allow: boolean; message?: string }): void => {
         signal?.removeEventListener('abort', onAbort)
         resolve(answer)
       }
       const onAbort = (): void => this.settleApproval(task, requestId, 'expired')
-      task.approvals.set(requestId, { event, resolve: settle })
+      task.approvals.set(requestId, { event, grant: standing.print, resolve: settle })
       signal?.addEventListener('abort', onAbort)
       this.emit(event)
     })
   }
 
+  /**
+   * What is already settled for a call before anyone is asked: `answer` when the tool, or the developer's
+   * MCP server it belongs to (`server`), was allowed for the chat, or when this run asks about nothing else.
+   */
+  private standingApproval(
+    task: Task,
+    ask: { toolName: string; delegateId?: string },
+    native: boolean
+  ): { server?: string; print: string; answer?: { allow: boolean; message?: string } } {
+    // Only the chat agent's own launch loads the developer's MCP servers.
+    const loaded = native ? undefined : this.developerMcpOf(task, ask)
+    const server = loaded && developerMcpServerOf(ask.toolName, Object.keys(loaded))
+    // A grant holds for the server as it was configured then: the same name with another command asks again.
+    // Under its own name too: another name that Claude writes the same way is another server.
+    const print = server ? `${server}\n${mcpPrint(loaded?.[server])}` : ''
+    // Without Ask first only those servers' tools ask; anything else that would prompt is refused, as before,
+    // whatever was allowed for the chat while Ask first was on.
+    if (loaded && task.runAutoApproves && !server) {
+      return { print, answer: { allow: false, message: 'This tool call needs an approval this chat does not ask for.' } }
+    }
+    const granted = task.allowedTools.has(grantKey(ask.toolName, print)) || (!!server && task.allowedServers.get(server) === print)
+    if (granted) return { print, answer: { allow: true } }
+    return { server, print }
+  }
+
+  /** The developer's MCP servers the asking agent has: the chat's own agent only, never a subagent. */
+  private developerMcpOf(task: Task, ask: { delegateId?: string }): Record<string, unknown> | undefined {
+    return ask.delegateId ? undefined : task.developerMcp
+  }
+
   /** Why a Claude tool call may not run whatever the developer says: beyond the mode's tools, or a write outside `cwd`. */
-  private async claudeToolRefusal(task: Task, ask: { toolName: string; input: unknown }, cwd: string): Promise<string | undefined> {
-    const refusal = managedToolRefusal(ask.toolName, ask.input, task.request.mode)
+  private async claudeToolRefusal(task: Task, ask: { toolName: string; input: unknown; delegateId?: string }, cwd: string): Promise<string | undefined> {
+    const refusal = managedToolRefusal(ask.toolName, ask.input, task.request.mode, Object.keys(this.developerMcpOf(task, ask) ?? {}))
     if (refusal || !isWriteToolName(ask.toolName)) return refusal
     return this.writeApprovalRefusal(task, ask.input, cwd)
   }
@@ -1472,9 +1534,12 @@ export class AgentController {
   }
 
   /** The developer's answer to an approval request. */
-  respondApproval(taskId: string, requestId: string, decision: 'once' | 'chat' | 'deny'): { ok: boolean; message?: string } {
+  respondApproval(taskId: string, requestId: string, decision: Exclude<ApprovalDecision, 'expired'>): { ok: boolean; message?: string } {
     const task = this.tasks.get(taskId)
-    if (!task?.approvals.has(requestId)) return { ok: false, message: 'This request is no longer waiting.' }
+    const pending = task?.approvals.get(requestId)
+    if (!task || !pending) return { ok: false, message: 'This request is no longer waiting.' }
+    // Only a tool of a developer's MCP server can be answered for its server: the request stays waiting.
+    if (decision === 'server' && !pending.event.server) return { ok: false, message: 'This tool belongs to no MCP server.' }
     this.settleApproval(task, requestId, decision)
     return { ok: true }
   }
@@ -1483,7 +1548,9 @@ export class AgentController {
     const pending = task.approvals.get(requestId)
     if (!pending) return
     task.approvals.delete(requestId)
-    if (decision === 'chat') task.allowedTools.add(pending.event.toolName)
+    const { toolName, server } = pending.event
+    if (decision === 'chat') task.allowedTools.add(grantKey(toolName, pending.grant))
+    if (decision === 'server' && server) task.allowedServers.set(server, pending.grant)
     this.emit({ ...pending.event, decision })
     pending.resolve(approvalAnswer(decision))
   }
@@ -2756,6 +2823,9 @@ export class AgentController {
     }
     const policy = await this.resolveToolPolicy(task, opening.text, attempt)
     task.runAutoApproves = this.autoApproves(task, task.request.provider)
+    // Only the chat agent on Claude in Build loads them (agentCommand), so only then may their tools be approved.
+    const loads = task.request.provider === 'claude' && task.request.mode !== 'plan'
+    task.developerMcp = loads ? await this.managed?.developerMcp?.read(task.request.cwd, task.abort.signal) : undefined
     const clause = toolPolicyPrompt(policy)
     const instructions = clause ? `${supplement}\n\n${clause}` : supplement
     const separate = task.request.provider === 'claude'
@@ -3071,21 +3141,39 @@ export class AgentController {
     else if (prev?.pid) this.procs?.finish(`${task.request.id}:${prev.pid}`)
   }
 
+  /**
+   * The Claude chat agent's own file of the developer's MCP servers the turn recorded, removed when the
+   * launch ends (`held`). Their tools always ask, through `approve`.
+   */
+  private developerMcpFile(task: Task, held: (() => void)[]): DeveloperMcp | undefined {
+    const servers = task.developerMcp
+    const file = servers && this.managed?.developerMcp?.write(servers)
+    // Not written, so not loaded: none of their tools can be approved in this turn either.
+    if (!file) return void (task.developerMcp = undefined)
+    // Registered the moment the file exists, so nothing that fails later can leave it behind.
+    held.push(file.release)
+    return { config: file.config, servers: Object.keys(servers) }
+  }
+
   /** The CLI command and environment for a managed run: tools, Farol's server, approvals and mode. */
   private agentCommand(
     task: Task,
     prompt: string,
     opts: Parameters<AgentController['runAgent']>[3],
-    who: { provider: AiProvider; model: string | undefined }
+    who: { provider: AiProvider; model: string | undefined },
+    /** What the launch holds beyond its process; its owner lets each go when the run ends, however it ends. */
+    held: (() => void)[]
   ) {
     const { provider, model } = who
     const child = opts?.child
     const askApproval = !this.autoApproves(task, provider)
-    const tools = managedToolsFor({ subagent: !!child, claudeAsks: askApproval && provider === 'claude' })
+    const developerMcp = child || provider !== 'claude' ? undefined : this.developerMcpFile(task, held)
+    const tools = managedToolsFor({ subagent: !!child, claudeAsks: provider === 'claude' && (askApproval || !!developerMcp) })
     // A server with no tools shows up as broken, so a run with nothing to offer gets none.
     const mcp = this.managed && tools.length ? this.managed.mcp(task.request.id, child?.delegateId, tools) : undefined
     const options = {
       mode: task.request.mode,
+      developerMcp,
       ...(child ? {} : { effort: normalizeEffort(task.request.effort) }),
       tools: opts?.tools,
       resume: opts?.session?.resume,
@@ -3204,6 +3292,22 @@ export class AgentController {
       child?: { provider: AiProvider; model?: string; delegateId: string; cwd: string; sandbox?: string }
     }
   ): Promise<number> {
+    // What the launch holds beyond its process (its MCP config file), let go however the run ends.
+    const held: (() => void)[] = []
+    try {
+      return await this.launchAgentProcess(task, prompt, sink, opts, held)
+    } finally {
+      for (const release of held) release()
+    }
+  }
+
+  private async launchAgentProcess(
+    task: Task,
+    prompt: string,
+    sink: AgentSink,
+    opts: Parameters<AgentController['runAgent']>[3],
+    held: (() => void)[]
+  ): Promise<number> {
     if (task.cancelled) return 1
     const subagent = opts?.child
     const provider = subagent?.provider ?? task.request.provider
@@ -3219,7 +3323,7 @@ export class AgentController {
       return 1
     }
     if (task.cancelled) return 1
-    const { spec, env } = this.agentCommand(task, prompt, opts, { provider, model })
+    const { spec, env } = this.agentCommand(task, prompt, opts, { provider, model }, held)
     const bin = resolveBinFrom(spec.bins)
     if (!bin) {
       sink.text(`farol: ${spec.hint}\n`)

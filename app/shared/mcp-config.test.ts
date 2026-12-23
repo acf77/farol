@@ -3,11 +3,16 @@ import {
   claudeMcpConfig,
   isDelegateToolName,
   managedMcpEntry,
+  developerMcpServerOf,
+  developerMcpServers,
   managedToolsFor,
   servedTools,
   mergeMcpConfig,
   MCP_CONFIG_REL_PATHS,
-  servesPipelineTools
+  servesPipelineTools,
+  mcpLaunchEntry,
+  mcpRelativePath,
+  mcpServerSummary
 } from './mcp-config'
 import { socketPathFor, takeLines } from './bridge'
 import { resolvePipeline } from './graph'
@@ -174,6 +179,16 @@ describe('managed MCP server', () => {
     expect(isDelegateToolName('mcp__farol__run_pipeline')).toBe(false)
   })
 
+  it("names the developer's servers in a Claude config, less Farol's own", () => {
+    const paper = { command: 'paper', args: ['mcp'] }
+    expect(developerMcpServers({ mcpServers: { paper, farol: {}, 'farol-chat': {}, farol__x: {} }, other: 1 })).toEqual({ paper })
+    // Names Claude would give the same tool prefix, or one prefix inside another, are all left out.
+    expect(developerMcpServers({ mcpServers: { paper, 'my.server': {}, my_server: {}, notes: {}, notes__v2: {} } })).toEqual({ paper })
+    for (const none of [null, {}, { mcpServers: 'x' }]) expect(developerMcpServers(none)).toEqual({})
+    expect(developerMcpServerOf('mcp__my_server__draw', ['paper', 'my.server'])).toBe('my.server')
+    expect(developerMcpServerOf('mcp__farol-chat__delegate', ['paper'])).toBeUndefined()
+  })
+
   it('offers both delegate tools to the chat’s own agent and approve only where Claude asks', () => {
     expect(managedToolsFor({ subagent: false, claudeAsks: false })).toEqual(['delegate', 'delegate_many'])
     expect(managedToolsFor({ subagent: false, claudeAsks: true })).toEqual(['delegate', 'delegate_many', 'approve'])
@@ -192,5 +207,55 @@ describe('managed MCP server', () => {
   it('offers pipeline tools only outside managed Chat', () => {
     expect(servesPipelineTools({})).toBe(true)
     expect(servesPipelineTools({ FAROL_MANAGED: '1' })).toBe(false)
+  })
+})
+
+describe('mcpServerSummary', () => {
+  it('shows what a server runs or reaches, and only the names of what could be a key', () => {
+    const stdio = mcpServerSummary({ command: 'npx', args: ['-y', 'paper-mcp'], env: { PAPER_KEY: 'SECRET' } })
+    expect(stdio).toBe('Runs: "npx" "-y" "paper-mcp"\nSets: "PAPER_KEY"')
+    // Two argument lists that differ only in where one argument ends never read the same.
+    expect(mcpServerSummary({ command: 'x', args: ['a b'] })).not.toBe(mcpServerSummary({ command: 'x', args: ['a', 'b'] }))
+    const http = mcpServerSummary({ type: 'http', url: 'https://mcp.test', headers: { Authorization: 'Bearer SECRET' } })
+    expect(http).toBe('Connects to: "https://mcp.test"\nSends headers: "Authorization"')
+    expect(mcpServerSummary('nonsense')).toMatch(/no program or address/)
+  })
+})
+
+describe('mcpRelativePath', () => {
+  it('finds a program or file named relative to the checkout, and nothing in what PATH or an absolute path names', () => {
+    expect(mcpRelativePath({ command: './bin/server' })).toBe('./bin/server')
+    expect(mcpRelativePath({ command: 'tools/server' })).toBe('tools/server')
+    expect(mcpRelativePath({ command: 'node', args: ['--flag', '../mcp.js'] })).toBe('../mcp.js')
+    // A script the interpreter is given is a file of the checkout too, with or without a folder or a dot before it.
+    expect(mcpRelativePath({ command: 'node', args: ['server.js'] })).toBe('server.js')
+    expect(mcpRelativePath({ command: 'python', args: ['-m', 'x', 'tools/server'] })).toBe('tools/server')
+    expect(mcpRelativePath({ command: 'npx', args: ['-y', 'mcp-remote@1.2', 'https://mcp.test/sse', '--port=1.5'] })).toBeUndefined()
+    for (const entry of [{ command: 'npx', args: ['-y', '@scope/pkg'] }, { command: '/usr/bin/node', args: ['/opt/mcp.js'] }, { command: '~/bin/x' }, { url: 'https://mcp.test' }]) {
+      expect(mcpRelativePath(entry)).toBeUndefined()
+    }
+  })
+})
+
+describe('mcpLaunchEntry', () => {
+  it('passes on only a program with arguments and environment, or an address with headers', () => {
+    expect(mcpLaunchEntry({ type: 'stdio', command: 'npx', args: ['-y', 'paper'], env: { KEY: 'v' } })).toEqual({ command: 'npx', args: ['-y', 'paper'], env: { KEY: 'v' } })
+    expect(mcpLaunchEntry({ command: 'paper' })).toEqual({ command: 'paper', args: [] })
+    expect(mcpLaunchEntry({ type: 'sse', url: 'https://mcp.test', headers: { Authorization: 'x' } })).toEqual({ type: 'sse', url: 'https://mcp.test', headers: { Authorization: 'x' } })
+    const refused = [
+      null,
+      'paper',
+      {},
+      { command: '' },
+      { command: 'x', args: [1] },
+      { command: 'x', env: { A: 1 } },
+      { command: 'x', cwd: '/tmp' },
+      { command: 'x', url: 'https://mcp.test' },
+      { url: 'https://mcp.test' },
+      { type: 'http', url: 'file:///etc/passwd' },
+      { type: 'http', url: 'https://mcp.test', headersHelper: 'sh' },
+      { type: 'ws', url: 'https://mcp.test' }
+    ]
+    for (const entry of refused) expect(mcpLaunchEntry(entry)).toBeUndefined()
   })
 })

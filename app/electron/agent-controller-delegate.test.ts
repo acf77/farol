@@ -748,12 +748,89 @@ describe('AgentController.delegate', () => {
     const pending = (events: AgentTaskEvent[]) =>
       events.filter((e): e is Extract<AgentTaskEvent, { kind: 'approval' }> => e.kind === 'approval' && !e.decision)
 
+    it("always asks for a developer MCP tool, allows its whole server on request, and refuses any other prompt without Ask first", async () => {
+      const events: AgentTaskEvent[] = []
+      const answers: unknown[] = []
+      const servers: Record<string, unknown> = { paper: {}, notes: {} }
+      const ask = (toolName: string) => controller.requestApproval('task-1', { toolName, input: {} })
+      /** Requests still waiting: `events` keeps a request beside its answer. */
+      const open = () => pending(events).filter((e) => !events.some((d) => d.kind === 'approval' && d.requestId === e.requestId && d.decision))
+      const decide = async (decision: 'chat' | 'server' | 'deny'): Promise<void> => {
+        await vi.waitFor(() => expect(open()).toHaveLength(1))
+        controller.respondApproval('task-1', open()[0].requestId, decision)
+      }
+      const execute = vi.fn<AgentExecutor>(async (_req, _prompt, output) => {
+        const draw = ask('mcp__paper__draw')
+        await vi.waitFor(() => expect(open()[0]).toMatchObject({ toolName: 'mcp__paper__draw', server: 'paper' }))
+        await decide('server')
+        // The server's other tools no longer ask; another server's still do, and `chat` covers one tool.
+        answers.push(await draw, await ask('mcp__paper__export'))
+        // The same name set up with another command is another server: the grant does not carry over.
+        servers.paper = { command: 'other' }
+        const replaced = ask('mcp__paper__export')
+        await decide('deny')
+        answers.push((await replaced).allow)
+        servers.paper = {}
+        // Nor to a server of another name that Claude writes the same way, set up the same.
+        servers['my.server'] = {}
+        const dotted = ask('mcp__my_server__go')
+        await decide('chat')
+        delete servers['my.server']
+        servers.my_server = {}
+        const renamed = ask('mcp__my_server__go')
+        await decide('deny')
+        answers.push((await dotted).allow, (await renamed).allow)
+        delete servers.my_server
+        const other = ask('mcp__notes__read')
+        await decide('chat')
+        answers.push(await other, await ask('mcp__notes__read'))
+        const write = ask('mcp__notes__write')
+        await decide('deny')
+        // Auto-approve is on: a built-in that reaches the prompt is refused, never shown.
+        answers.push((await write).allow, (await ask('Edit')).allow, (await ask('mcp__unknown__x')).allow)
+        // A subagent's launch never loads them, so its call to one is refused outright.
+        answers.push((await controller.requestApproval('task-1', { toolName: 'mcp__paper__draw', input: {}, delegateId: 'd1' })).allow)
+        output('Done\nFAROL_PIPELINES: []\n')
+        return 0
+      })
+      const managed = { mcp: () => ({ command: '/app/Farol', args: [] }), developerMcp: { read: () => servers, write: () => undefined } }
+      const controller: AgentController = new AgentController({ run: vi.fn() }, (e) => events.push(e), execute, undefined, undefined, undefined, managed)
+      controller.start(request())
+      await vi.waitFor(() => expect(completed(events)).toBe(true))
+      expect(answers).toEqual([{ allow: true }, { allow: true }, false, true, false, { allow: true }, { allow: true }, false, false, false, false])
+      expect(events.filter((e) => e.kind === 'approval' && !e.decision)).toHaveLength(6)
+    })
+
+    it('refuses a built-in without Ask first even when it was allowed for the chat while Ask first was on', async () => {
+      const events: AgentTaskEvent[] = []
+      const answers: boolean[] = []
+      const execute = vi.fn<AgentExecutor>(async (_req, _prompt, output) => {
+        const edit = controller.requestApproval('task-1', { toolName: 'Edit', input: { file_path: 'a.txt' } })
+        if (execute.mock.calls.length === 1) {
+          await vi.waitFor(() => expect(pending(events)).toHaveLength(1))
+          controller.respondApproval('task-1', pending(events)[0].requestId, 'chat')
+        }
+        answers.push((await edit).allow)
+        output('Done\nFAROL_PIPELINES: []\n')
+        return 0
+      })
+      const managed = { mcp: () => ({ command: '/app/Farol', args: [] }), developerMcp: { read: () => ({ paper: {} }), write: () => undefined } }
+      const controller: AgentController = new AgentController({ run: vi.fn() }, (e) => events.push(e), execute, undefined, undefined, undefined, managed)
+      controller.start({ ...request(), autoApprove: false })
+      await vi.waitFor(() => expect(answers).toEqual([true]))
+      await vi.waitFor(() => expect(controller.start({ ...request(), prompt: 'Again', autoApprove: true })).toMatchObject({ ok: true }))
+      await vi.waitFor(() => expect(answers).toEqual([true, false]))
+    })
+
     it('asks in Chat and runs the tool once allowed; "for this chat" stops asking for that tool', async () => {
       const { controller, events, answers } = asking(async (c) => {
         const first = c.requestApproval('task-1', { toolName: 'Edit', input: { file_path: 'a.txt' } })
         await vi.waitFor(() => expect(pending(events)).toHaveLength(1))
         const ask = pending(events)[0]
         expect(ask).toMatchObject({ provider: 'claude', toolName: 'Edit', detail: 'a.txt' })
+        // A built-in belongs to no MCP server: that answer is refused, and the request keeps waiting.
+        expect(c.respondApproval('task-1', ask.requestId, 'server')).toMatchObject({ ok: false })
+        expect(events.some((e) => e.kind === 'approval' && !!e.decision)).toBe(false)
         expect(c.respondApproval('task-1', ask.requestId, 'chat')).toEqual({ ok: true })
         const again = await c.requestApproval('task-1', { toolName: 'Edit', input: { file_path: 'a.txt' } })
         return [await first, again]

@@ -86,6 +86,27 @@ describe('AgentStreamParser', () => {
     ])
   })
 
+  it('shows only the argument names of a tool from an MCP server that is not Farol\'s', () => {
+    const use = (name: string) =>
+      `${JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: name, name, input: { url: 'https://x.test/?sig=SECRET', query: 'SECRET' } }] } })}\n`
+    const events = parse(new AgentStreamParser(), use('mcp__paper__get_basic_info'), use('mcp__farol-chat__delegate'))
+    expect(events[0]).toMatchObject({ kind: 'tool', name: 'mcp__paper__get_basic_info', detail: 'arguments: url, query' })
+    expect(JSON.stringify(events[0])).not.toContain('SECRET')
+    // Nor what it answered, whether it ended well or not.
+    const result = (id: string, failed: boolean) =>
+      `${JSON.stringify({ type: 'user', message: { content: [{ tool_use_id: id, type: 'tool_result', content: 'token=SECRET', is_error: failed }] } })}\n`
+    const parser = new AgentStreamParser()
+    parse(parser, use('mcp__paper__a'), use('mcp__paper__b'), use('mcp__farol-chat__delegate'))
+    const [ok, failed, own] = parse(parser, result('mcp__paper__a', false), result('mcp__paper__b', true), result('mcp__farol-chat__delegate', false))
+    expect(ok).toEqual({ kind: 'tool', toolId: 'mcp__paper__a', name: 'mcp__paper__a', state: 'done' })
+    expect(failed).toEqual({ kind: 'tool', toolId: 'mcp__paper__b', name: 'mcp__paper__b', state: 'error' })
+    expect(own).toMatchObject({ output: 'token=SECRET' })
+    // A result whose call was never seen may be an outside tool's: nothing of it is shown either.
+    expect(parse(new AgentStreamParser(), result('unseen', false))).toEqual([{ kind: 'tool', toolId: 'unseen', name: 'tool', state: 'done' }])
+    // Farol's own tools keep their detail.
+    expect(events[1]).toMatchObject({ kind: 'tool', detail: expect.stringContaining('SECRET') })
+  })
+
   it('keeps only the last lines of what a tool printed, without terminal colours', () => {
     const lines = Array.from({ length: 30 }, (_, n) => `line ${n + 1}`)
     const tail = toolOutputTail([{ type: 'text', text: `\u001b[31m${lines.join('\r\n')}\u001b[0m\n\n` }])
@@ -248,6 +269,16 @@ describe('AgentStreamParser', () => {
         state: 'error'
       }
     ])
+  })
+
+  it('drops the rest of an oversized record, so no part of it is read as text', () => {
+    const parser = new AgentStreamParser()
+    const head = `{"type":"user","message":{"content":[{"tool_use_id":"t","type":"tool_result","content":"${'x'.repeat(8_000_001)}`
+    const first = parse(parser, head)
+    const rest = parse(parser, 'token=SECRET more', ' SECRET"}]}}\n', `${claudeText}\n`)
+    expect(JSON.stringify([...first, ...rest])).not.toContain('SECRET')
+    // The record after it is read as usual.
+    expect(rest).toEqual([{ kind: 'text', text: 'Contains just: "hello".' }])
   })
 
   it('recovers a Codex shell card when an oversized line hits the buffer cap', () => {

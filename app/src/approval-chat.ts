@@ -6,6 +6,7 @@ import { upsertMessage } from './pipeline-chat'
 const DECIDED: Record<NonNullable<AgentApprovalCard['decision']>, string> = {
   once: 'Allowed once',
   chat: 'Allowed for this chat',
+  server: 'Allowed with every tool of its server for this chat',
   deny: 'Declined',
   expired: 'No longer waiting'
 }
@@ -26,6 +27,7 @@ export function applyApprovalEvent(
     provider: event.provider,
     ...(event.delegateId ? { delegateId: event.delegateId } : {}),
     toolName: event.toolName,
+    ...(event.server ? { server: event.server } : {}),
     ...(event.detail ? { detail: event.detail } : {}),
     ...(event.decision ? { decision: event.decision } : {})
   }

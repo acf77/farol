@@ -7,7 +7,7 @@ import { C, PANE } from '../theme'
 import { MessageErrorBoundary } from '../ErrorBoundary'
 import { Button } from './controls'
 import { Spinner } from './icons'
-import { ChatBanner, type UndoResult } from './chat/cards'
+import { ChatBanner, type ApprovalChoice, type UndoResult } from './chat/cards'
 import { ComposerBox, showComposerFreshStartLink } from './chat/Composer'
 import { BabysitPill, type BabysitPillProps } from './chat/BabysitPill'
 import { pillVisible } from '../babysit'
@@ -44,7 +44,7 @@ interface Props {
   autoApprove: boolean
   onAutoApproveChange: (on: boolean) => void
   /** Answer a tool approval request. */
-  onApprove: (requestId: string, decision: 'once' | 'chat' | 'deny') => void
+  onApprove: (requestId: string, decision: ApprovalChoice) => void
   /** Undo a subagent run's changes, or with `restore` put the checkout back to before it. */
   onUndoDelegate?: (delegateId: string, restore: boolean) => Promise<UndoResult>
   /** Undo the file changes of one turn, from a pipeline card that names it. */
