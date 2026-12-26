@@ -4,7 +4,7 @@ Models of Farol's core rules, with proofs that Dafny checks by machine. Each is 
 
 | Model | What it covers | Tied to the code by |
 |---|---|---|
-| `FarolPipeline.dfy` | How a pipeline runs (`electron/runner.ts`, `shared/graph.ts`) | Compiled to `farol-pipeline.gen.js`: the runner keeps its step state in a `VerifiedRun` (`pipeline-core.ts`) |
+| `FarolPipeline.dfy` | How a pipeline runs (`electron/runner.ts`, `shared/graph.ts`) | Compiled to `build/farol-pipeline.gen.js`: the runner keeps its step state in a `VerifiedRun` (`pipeline-core.ts`) |
 | `FarolMandatory.dfy` | The mandatory validation gate (`shared/mandatory.ts`, `mandatoryOutstanding` in `electron/agent-controller.ts`) | Not compiled. `mandatory-properties.test.ts` checks `mergeWithMandatory` and `mandatoryOptOutError` against theorems 1, 2 and 5. The flag's transitions in `agent-controller.ts` are tied by review only |
 | `FarolControl.dfy` | Control lines (`shared/control-line.ts`, `blockedReason`, `isFinishedPlan`) | Not compiled. `control-properties.test.ts` checks every theorem on raw text, including random chunk splits |
 | `FarolTodos.dfy` | The todo list (`mergeTodos`, `needsClosingTurn` in `shared/todos.ts`) | Not compiled. `todos-properties.test.ts` checks every theorem. `checkTodos`' once-per-message flag is tied by review only |
@@ -172,8 +172,8 @@ The rules are a ceiling. The tool policy picks a focus for each chat-agent turn:
 
 - `FarolPipeline.dfy`: the runner model, its transitions and the proofs.
 - `FarolMandatory.dfy`: the mandatory gate model and its proofs.
-- `farol-pipeline.gen.js`: compiled from the model (ES module, `bignumber.js` inlined). Committed so tests run without Dafny. Do not edit.
-- `farol-pipeline.gen.d.ts`: types for the compiled module.
+- `build/farol-pipeline.gen.js`: compiled from the model (ES module, `bignumber.js` inlined). Committed so tests run without Dafny. Do not edit.
+- `build/farol-pipeline.gen.d.ts`: types for the compiled module.
 - `pipeline-core.ts`: `verifiedOrder()` and `VerifiedRun`, which take Farol's `PipelineNode`s.
 - `pipeline-core.test.ts`: scenarios shaped like the Full Check pipeline.
 - `graph-oracle.test.ts`: property tests that drive `graph.ts` through a set bookkeeping (the one `runner.ts` used before `VerifiedRun`) and compare every step with the verified model. They check `graph.ts`, not the runner.
@@ -187,13 +187,13 @@ The rules are a ceiling. The tool policy picks a focus for each chat-agent turn:
 bun run test                                 # includes every test file here; no Dafny needed
 FAROL_ORACLE_RUNS=10 bunx vitest run shared/verified  # ten times as many random cases
 bun run verify:pipeline                      # check the runner proofs (about 8 s)
-bun run verify:all                           # check every model, and that farol-pipeline.gen.js is current
-bun run build:verified                       # check FarolPipeline.dfy and regenerate farol-pipeline.gen.js
+bun run verify:all                           # check every model, and that build/farol-pipeline.gen.js is current
+bun run build:verified                       # check FarolPipeline.dfy and regenerate build/farol-pipeline.gen.js
 ```
 
 Each proof may take up to 120 s (`--verification-time-limit 120`). Dafny's default of 30 s is wall-clock time, and proofs run in parallel, so a busy machine can push a proof that normally takes a few seconds past it. If a proof times out even at 120 s, the proof needs restructuring: `Deadlock` is `opaque` for this reason, because its body makes the solver loop.
 
-The last two need Dafny 4.11: get it from the [Dafny releases](https://github.com/dafny-lang/dafny/releases), or `brew install dafny` (that formula is deprecated and can lag behind). Point `DAFNY=/path/to/dafny` at it if it is not on `PATH`. `dafny translate` writes no code when a proof fails, so a generated file is always a proved model. `verify:all` then runs `build-verified.mjs --check`, which compiles the model again and fails when the committed `farol-pipeline.gen.js` differs, so a model change without a regenerated file cannot pass. A change to lemmas or other ghost code compiles to the same file.
+The last two need Dafny 4.11: get it from the [Dafny releases](https://github.com/dafny-lang/dafny/releases), or `brew install dafny` (that formula is deprecated and can lag behind). Point `DAFNY=/path/to/dafny` at it if it is not on `PATH`. `dafny translate` writes no code when a proof fails, so a generated file is always a proved model. `verify:all` then runs `build-verified.mjs --check`, which compiles the model again and fails when the committed `build/farol-pipeline.gen.js` differs, so a model change without a regenerated file cannot pass. A change to lemmas or other ghost code compiles to the same file.
 
 ## Why the wrapper checks every transition
 

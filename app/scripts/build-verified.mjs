@@ -1,4 +1,4 @@
-// Verify the Dafny models that the app runs and compile each to its shared/verified/*.gen.js.
+// Verify the Dafny models that the app runs and compile each to its shared/verified/build/*.gen.js.
 // Models only checked against the code by property tests (FarolMandatory.dfy) are not
 // compiled; `bun run verify:all` checks every model.
 //
@@ -24,6 +24,8 @@ const MODELS = [{ module: 'FarolPipeline', out: 'farol-pipeline.gen.js' }]
 const check = process.argv.includes('--check')
 const app = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const dir = join(app, 'shared/verified')
+// Compiled output sits in its own build folder, which source checks skip.
+const outDir = join(dir, 'build')
 // Inside node_modules so the bundler resolves bignumber.js from the app's dependencies.
 const tmp = join(app, 'node_modules/.cache/farol-verified')
 const dafny = process.env.DAFNY ?? 'dafny'
@@ -46,14 +48,14 @@ for (const { module, out } of MODELS) {
   }
   const header = `// GENERATED from ${module}.dfy by scripts/build-verified.mjs. Do not edit; run \`bun run build:verified\`.\n`
   const code = header + (await built.outputs[0].text())
-  const target = Bun.file(join(dir, out))
+  const target = Bun.file(join(outDir, out))
   if (!check) {
     await Bun.write(target, code)
-    console.log(`wrote shared/verified/${out}`)
+    console.log(`wrote shared/verified/build/${out}`)
   } else if ((await target.exists()) && (await target.text()) === code) {
-    console.log(`shared/verified/${out} matches ${module}.dfy`)
+    console.log(`shared/verified/build/${out} matches ${module}.dfy`)
   } else {
-    console.error(`shared/verified/${out} does not match ${module}.dfy: run \`bun run build:verified\` and commit it`)
+    console.error(`shared/verified/build/${out} does not match ${module}.dfy: run \`bun run build:verified\` and commit it`)
     stale = true
   }
 }

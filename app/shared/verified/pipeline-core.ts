@@ -8,7 +8,7 @@
  * cancelled). With those checks, every state a VerifiedRun reaches satisfies the
  * proved invariant. See README.md for the theorems.
  */
-import core, { type DafnyGraph, type DafnyInt, type DafnyRun, type DafnyStatus } from './farol-pipeline.gen.js'
+import core, { type DafnyGraph, type DafnyInt, type DafnyRun, type DafnyStatus } from './build/farol-pipeline.gen.js'
 import { nodeGate } from '../graph'
 import type { PipelineNode } from '../types'
 

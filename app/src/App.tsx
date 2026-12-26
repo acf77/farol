@@ -7,7 +7,6 @@ import {
   type Dispatch,
   type SetStateAction
 } from 'react'
-import { createPortal } from 'react-dom'
 import {
   AGENT_LIVE,
   type AgentEffort,
@@ -15,6 +14,7 @@ import {
   type AgentTaskEvent,
   type AiProvider,
   type AppSettings,
+  type GitHubInfo,
   type GitInfo,
   type Pipeline,
   type PipelineNode,
@@ -87,25 +87,27 @@ import { useRemoteBilling } from './remote-billing'
 import NewTabDialog from './components/NewTabDialog'
 import ChatPane from './components/ChatPane'
 import CodePane from './components/CodePane'
-import TerminalPane from './components/TerminalPane'
 import WorkspaceGrid from './components/WorkspaceGrid'
 import BrowserPane from './components/BrowserPane'
 import ProjectRail, { remoteRowStatus } from './components/ProjectRail'
 import Sidebar from './components/Sidebar'
 import { useIssueSync } from './hooks/useIssueSync'
-import BoardPane from './components/BoardPane'
-import TicketPanel from './components/TicketPanel'
-import ImportIssuesPanel from './components/ImportIssuesPanel'
+import {
+  BoardSurface,
+  ChangesSurface,
+  PipelineEditorOverlay,
+  RightColumn,
+  TerminalSurface,
+  babysitPill,
+  ticketWorktreeIn
+} from './components/workspace-surfaces'
+import { useTicketColumn } from './hooks/useTicketColumn'
 import { useBoard, useLiveChats } from './hooks/useBoard'
 import { useBoardFilter } from './hooks/useBoardFilter'
-import { ticketPlace } from './board-view'
 import { ticketTask, type Ticket } from '@shared/board'
-import type { IssueFilter } from '@shared/board-issues'
-import GitPane from './components/GitPane'
 import type { SidebarTab } from './components/SidebarTabs'
 import { gitRailState, withGitState, type GitRailState } from './git-rail'
 import { useGitPanel } from './hooks/useGitPanel'
-import PipelineCanvas from './components/PipelineCanvas'
 import CommandPalette, { type PaletteItem } from './components/CommandPalette'
 import SettingsPage from './components/SettingsPage'
 import { useCodeWorkspace } from './hooks/useCodeWorkspace'
@@ -400,11 +402,7 @@ function disposeShells(tabList: Tab[]): void {
 }
 
 function cancelAgents(tabList: Tab[]): void {
-  for (const tab of tabList) {
-    for (const pane of Object.values(tab.panes)) {
-      if (pane.kind === 'agent') void api.agent.dispose(pane.taskId)
-    }
-  }
+  for (const pane of agentPanes(tabList)) void api.agent.dispose(pane.taskId)
 }
 
 const normPath = trimSlashes
@@ -917,6 +915,48 @@ function togglePathFlag(
   })
 }
 
+/** The chat already watching this checkout's open pull request. */
+function watchOfPr(watched: AgentPane[], github: GitHubInfo | null): AgentPane | undefined {
+  const url = github?.available ? github.prs[0]?.url : undefined
+  if (!url) return undefined
+  return watched.find((pane) => pane.babysit?.url === url && pane.babysit.state.status === 'watching')
+}
+
+/** Why Changes cannot start babysitting here: the chat in view works in another worktree. */
+function babysitBlocked(pane: AgentPane | null, owner: Tab | undefined, projectPath: string, git: GitInfo): string | undefined {
+  if (pane?.babysit?.repo || !owner || trimSlashes(checkoutOfOwner(owner, projectPath, git)) === trimSlashes(projectPath)) return undefined
+  return 'The chat in view works in another worktree. Run /babysit in its chat.'
+}
+
+/** Where a message to `owner`'s chat runs, the checkout that holds it, and its branch. */
+function placeOfTurn(pane: AgentPane, owner: Tab, project: Project, git: GitInfo, cwdOverride?: string) {
+  const focused = owner.panes[owner.focus]
+  const ownerCwd = focused && (focused.kind === 'shell' || focused.kind === 'run') ? focused.cwd : undefined
+  const cwd = cwdOverride || ownerCwd || pane.cwd || project.path
+  const checkout = pane.babysit?.repo ? cwd : (owningWorktree(cwd, git.worktrees ?? [])?.path ?? project.path)
+  return { cwd, checkout, branch: branchForTab(owner, project.path, git) }
+}
+
+/** The chat whose turn checkpoints the sidebar lists. */
+function turnsOf(pane: AgentPane | null) {
+  return pane && { taskId: pane.taskId, cwd: pane.cwd, busy: AGENT_LIVE.has(pane.status) }
+}
+
+/** What a chat carries into a new agent session: its effort and approval choice, and its earlier turns. */
+function sessionOfPane(pane: AgentPane, settings: AppSettings) {
+  // Only used when the main process lost the task (a restart): rebuild the
+  // chat from the transcript and what the pane saved.
+  const restored = restoredAgentContext(
+    pane.messages.flatMap((message) => (message.role === 'user' ? [message.text] : [])),
+    pane.context
+  )
+  return {
+    ...(pane.effort ? { effort: pane.effort } : {}),
+    autoApprove: pane.autoApprove ?? settings.autoApprove,
+    ...(restored ? { context: restored } : {})
+  }
+}
+
 type WorkspaceActionKind = 'branch' | 'chat' | 'changes'
 
 interface ProjectWorkspaceProps {
@@ -1013,25 +1053,14 @@ export function ProjectWorkspace({
   const [pipesCollapsed, setPipesCollapsed] = useState(false)
   /** The right column's tab: the Pipelines list, or the checkout's Changes. */
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>('pipelines')
-  /** The repository's board, and the ticket open in the right column while the board is on screen. */
+  /** The repository's board, and what it has open in the right column while it is on screen. */
   const board = useBoard(project.path)
-  const [ticketId, setTicketId] = useState<string | null>(null)
-  /** The import panel, in the right column in place of a ticket. */
-  const [importOpen, setImportOpen] = useState(false)
   const boardOnScreen = surfaces.includes('board')
-  useEffect(() => {
-    if (!boardOnScreen) {
-      setTicketId(null)
-      setImportOpen(false)
-    }
-  }, [boardOnScreen])
-  const openTicket = ticketId ? (board.board.tickets.find((t) => t.id === ticketId) ?? null) : null
-  const selectTicket = useCallback((id: string | null) => {
-    setTicketId(id)
-    if (id) setImportOpen(false)
-  }, [])
+  /** Whether `surface` is on screen in the project in front. */
+  const showing = (surface: Surface): boolean => visible && surfaces.includes(surface)
+  const { openTicket, openIssueTicketId, importing, selectTicket, closeTicket, closeImport, toggleImport } = useTicketColumn(board.board, boardOnScreen)
   const [boardFilter, setBoardFilter] = useBoardFilter(project.path)
-  const issueStatus = useIssueSync(project.path, board.board, visible && boardOnScreen, openTicket?.issue ? openTicket.id : null)
+  const issueStatus = useIssueSync(project.path, board.board, showing('board'), openIssueTicketId)
   /** Set once the session, git state and pipelines are in, so a handed-over message can start a chat. */
   const [projectLoaded, setProjectLoaded] = useState(false)
   const [paletteOpen, setPaletteOpen] = useState(false)
@@ -1044,12 +1073,15 @@ export function ProjectWorkspace({
   const pipelinesRef = useRef<Pipeline[]>([])
   const settingsRef = useRef<AppSettings>(settings)
   const askAiRef = useRef<((prompt: string) => void) | undefined>(undefined)
+  /** The right column's tab on screen; null while the column is folded. */
+  const openSidebarTab = pipesCollapsed ? null : sidebarTab
+  const sourceControlOpen = openSidebarTab === 'changes'
   const gitPanel = useGitPanel(project.path, () => {
     const { agent, models } = settingsRef.current
     return { agent, model: models[agent] }
   }, {
     enabled: visible && git.isRepo,
-    open: visible && !pipesCollapsed && sidebarTab === 'changes',
+    open: visible && sourceControlOpen,
     onHeadChange: setGit,
     onAskAi: (prompt) => askAiRef.current?.(prompt)
   })
@@ -1061,7 +1093,6 @@ export function ProjectWorkspace({
   }, [project.path, git.isRepo, gitRail, onGitStateChange])
   useEffect(() => () => onGitStateChange(project.path, null), [project.path, onGitStateChange])
 
-  const sourceControlOpen = !pipesCollapsed && sidebarTab === 'changes'
   /** ⌘⇧G and the title bar button: open the Changes tab, or step back to Pipelines. */
   const toggleSourceControl = useCallback(() => {
     if (!git.isRepo) return
@@ -1180,7 +1211,7 @@ export function ProjectWorkspace({
 
   const worktreeBusyFlag = agentBusy || pipelineBusy || terminalBusy
   const wasWorktreeBusy = useRef(false)
-  const chatOpen = visible && surfaces.includes('chat')
+  const chatOpen = showing('chat')
 
   useEffect(() => {
     onAgentBusyChange?.(project.path, worktreeBusyFlag)
@@ -1788,32 +1819,19 @@ export function ProjectWorkspace({
         return
       }
 
-      const ownerPane = owner.panes[owner.focus]
-      const ownerCwd =
-        ownerPane && (ownerPane.kind === 'shell' || ownerPane.kind === 'run') ? ownerPane.cwd : undefined
-      const cwd = cwdOverride || ownerCwd || pane.cwd || project.path
-      const checkout = pane.babysit?.repo ? cwd : owningWorktree(cwd, git.worktrees ?? [])?.path ?? project.path
-      const branch = branchForTab(owner, project.path, git)
-      // Only used when the main process lost the task (a restart): rebuild the
-      // chat from the transcript and what the pane saved.
-      const restored = restoredAgentContext(
-        pane.messages.flatMap((message) => (message.role === 'user' ? [message.text] : [])),
-        pane.context
-      )
+      const { cwd, checkout, branch } = placeOfTurn(pane, owner, project, git, cwdOverride)
       const startRequest = {
         id: pane.taskId,
         prompt: clean,
         provider,
         ...(model ? { model } : {}),
-        ...(pane.effort ? { effort: pane.effort } : {}),
         mode,
-        autoApprove: pane.autoApprove ?? settingsRef.current.autoApprove,
+        ...sessionOfPane(pane, settingsRef.current),
         ...(fallbacks.length ? { fallbacks } : {}),
         pipelines: availablePipelines,
         cwd,
         checkout,
-        branch,
-        ...(restored ? { context: restored } : {})
+        branch
       }
       const runAgent = async (operation: 'message' | 'start'): Promise<void> => {
         const message = () =>
@@ -1917,10 +1935,7 @@ export function ProjectWorkspace({
   const { pollSoon: pollBabysitSoon, begin: beginBabysit, claimWatch } = babysit
 
   const watchedPanes = agentPanes(tabs).filter((pane) => pane.babysit)
-  const currentPr = gitPanel.github?.available ? gitPanel.github.prs[0] : undefined
-  const changesPane =
-    watchedPanes.find(p => p.babysit?.url && p.babysit.url === currentPr?.url && p.babysit.state.status === 'watching') ??
-    agentPaneFor(chatTabFor(tabs, branchOwner?.id))
+  const changesPane = watchOfPr(watchedPanes, gitPanel.github) ?? agentPaneFor(chatTabFor(tabs, branchOwner?.id))
 
   const startRepositoryWatch = useCallback(
     async (pr: RepositoryPr, opts: BabysitStart & { merge: boolean }) => {
@@ -2516,12 +2531,11 @@ export function ProjectWorkspace({
   const selected = pipelines.find((p) => p.id === selId) ?? null
   const runBranch = resolveRunBranch(project, active, git)
 
-  const { data: loadedCodeFiles } = useQuery({
+  const { data: codeFiles = NO_CODE_FILES } = useQuery({
     queryKey: ['project-files', project.path],
     queryFn: () => api.project.listFiles(project.path),
     staleTime: 30_000
   })
-  const codeFiles = loadedCodeFiles ?? NO_CODE_FILES
 
   const openRunLogs = useCallback(() => {
     if (!selId) return
@@ -2685,10 +2699,8 @@ export function ProjectWorkspace({
   const liveFromEvents = useLiveChats()
   const liveChats = useMemo(() => {
     const live = new Set(liveFromEvents)
-    for (const tab of tabs) {
-      for (const pane of Object.values(tab.panes)) {
-        if (pane.kind === 'agent' && AGENT_LIVE.has(pane.status)) live.add(pane.taskId)
-      }
+    for (const pane of agentPanes(tabs)) {
+      if (AGENT_LIVE.has(pane.status)) live.add(pane.taskId)
     }
     return live
   }, [liveFromEvents, tabs])
@@ -2696,7 +2708,7 @@ export function ProjectWorkspace({
   /** Hand a ticket to this checkout's chat, and put Chat beside the board to watch it move. */
   const workOnTicket = (ticket: Ticket): void => {
     sendAgentMessage(ticketTask(ticket))
-    setTicketId(null)
+    closeTicket()
     reveal('chat')
   }
 
@@ -2717,7 +2729,7 @@ export function ProjectWorkspace({
       await board.apply([{ op: 'update', id: ticket.id, branch }])
       void loadGit(project.path)
       const task = ticketTask(ticket)
-      setTicketId(null)
+      closeTicket()
       if (normPath(res.path) === normPath(project.path)) {
         sendAgentMessage(task)
         reveal('chat')
@@ -2748,17 +2760,7 @@ export function ProjectWorkspace({
     onChatHandoffDone(chatHandoff.nonce)
   }, [visible, projectLoaded, chatHandoff, sendAgentMessage, reveal, onChatHandoffDone])
 
-  const loadIssues = useCallback((filter: IssueFilter) => api.board.issues(project.path, filter), [project.path])
-
-  const ticketWorktree =
-    openTicket && git.isRepo
-      ? {
-          place: ticketPlace(openTicket, git.detached ? null : git.branch || null, git.worktrees ?? []),
-          base: git.branch,
-          onStart: startTicketWorktree,
-          onOpen: openTicketWorktree
-        }
-      : undefined
+  const ticketWorktree = ticketWorktreeIn(git, openTicket, startTicketWorktree, openTicketWorktree)
 
   return (
     <div
@@ -2821,21 +2823,14 @@ export function ProjectWorkspace({
                       if (command) runBabysitCommand(command)
                       else sendAgentMessage(text, provider, undefined, undefined, model ?? null, mode)
                     }}
-                    babysit={
-                      chatPane?.babysit
-                        ? {
-                            watch: chatPane.babysit,
-                            read: babysit.reads[chatPane.taskId],
-                            error: babysit.errors[chatPane.taskId],
-                            onStop: () => stopBabysitIn(chatPane),
-                            onKeepGoing: () => keepBabysitting(chatPane),
-                            onOpenChanges: () => {
-                              setSidebarTab(chatPane.babysit?.repo ? 'prs' : 'changes')
-                              setPipesCollapsed(false)
-                            }
-                          }
-                        : undefined
-                    }
+                    babysit={babysitPill(chatPane, babysit, {
+                      stop: stopBabysitIn,
+                      keepGoing: keepBabysitting,
+                      openChanges: (pane) => {
+                        setSidebarTab(pane.babysit?.repo ? 'prs' : 'changes')
+                        setPipesCollapsed(false)
+                      }
+                    })}
                     onAnswer={(requestId, answers) => {
                       if (chatPane) void api.agent.answer(chatPane.taskId, requestId, answers)
                     }}
@@ -2904,46 +2899,36 @@ export function ProjectWorkspace({
                   <BrowserPane
                     checkout={project.path}
                     branch={runBranch}
-                    active={visible && surfaces.includes('browser')}
+                    active={showing('browser')}
                     onAddToChat={addToChat}
                   />
                 </ErrorBoundary>
               ),
               board: (
                 <ErrorBoundary compact>
-                  <BoardPane
+                  <BoardSurface
+                    git={git}
+                    state={board}
                     repoName={worktreeRepoName}
-                    board={board.board}
-                    loaded={board.loaded}
-                    error={board.error}
-                    checkouts={git.worktrees?.length ?? 1}
-                    selectedId={openTicket?.id ?? null}
+                    openTicket={openTicket}
                     liveChats={liveChats}
                     onSelect={selectTicket}
-                    onApply={board.apply}
                     onWorkInChat={workOnTicket}
-                    onImportIssues={
-                      git.isRepo
-                        ? () => {
-                            setTicketId(null)
-                            setImportOpen((open) => !open)
-                          }
-                        : undefined
-                    }
-                    importing={importOpen}
+                    onToggleImport={toggleImport}
+                    importing={importing}
                     issueStatus={issueStatus}
-                    branch={git.isRepo && !git.detached && !git.bare ? git.branch || null : null}
                     filter={boardFilter}
                     onFilter={setBoardFilter}
                   />
                 </ErrorBoundary>
               ),
               terminal: (
-                <TerminalPane
+                <TerminalSurface
                   key={project.path}
                   tabs={termTabs}
-                  activeId={active?.id ?? ''}
-                  workspaceVisible={visible && surfaces.includes('terminal')}
+                  active={active}
+                  activeShells={activeShells}
+                  workspaceVisible={showing('terminal')}
                   branch={runBranch}
                   cwd={cwdLabel}
                   onSelect={setActiveTab}
@@ -2961,36 +2946,23 @@ export function ProjectWorkspace({
                   }
                   onSplitRight={() => splitPane('row')}
                   onSplitDown={() => splitPane('col')}
-                  canSplit={!!active && active.kind === 'shell' && active.panes[active.focus]?.kind === 'shell'}
-                  busy={active?.status === 'running' || !!active && Object.keys(active.panes).some((id) => activeShells.has(id))}
                 />
               )
             }}
           />
         </div>
 
-        {!openTicket && importOpen && boardOnScreen && (
-          <ImportIssuesPanel
-            board={board.board}
-            load={loadIssues}
-            onImport={(numbers) => api.board.importIssues(project.path, numbers)}
-            onSignIn={() => remoteAccount.signIn()}
-            onClose={() => setImportOpen(false)}
-          />
-        )}
-        {openTicket && (
-          <TicketPanel
-            key={openTicket.id}
-            ticket={openTicket}
-            onIssue={git.isRepo ? (action) => api.board.issueAction(project.path, openTicket.id, action) : undefined}
-            onApply={board.apply}
-            onClose={() => setTicketId(null)}
-            onWorkInChat={workOnTicket}
-            worktree={ticketWorktree}
-          />
-        )}
-        {/* Kept mounted under an open ticket, so its rows stay as they were left. */}
-        <div style={{ display: openTicket || (importOpen && boardOnScreen) ? 'none' : 'contents' }}>
+        <RightColumn
+          projectPath={project.path}
+          isRepo={git.isRepo}
+          board={board}
+          ticket={openTicket}
+          worktree={ticketWorktree}
+          onWorkInChat={workOnTicket}
+          onCloseTicket={closeTicket}
+          importing={importing}
+          onCloseImport={closeImport}
+        >
         <Sidebar
           pipelines={pipelines}
           runs={branchRuns}
@@ -3024,12 +2996,12 @@ export function ProjectWorkspace({
           onOpenTerminal={openRunLogs}
           collapsed={pipesCollapsed}
           onSetCollapsed={setPipesCollapsed}
-          turns={chatPane ? { taskId: chatPane.taskId, cwd: chatPane.cwd, busy: AGENT_LIVE.has(chatPane.status) } : null}
+          turns={turnsOf(chatPane)}
           tab={sidebarTab}
           onTab={setSidebarTab}
           git={gitRail}
           attention={watchedPanes.filter(p=>babysit.errors[p.taskId] || p.babysit?.held || p.babysit?.state.reason==='exhausted' || p.status==='asking').length}
-          prs={<PrSidebar cwd={project.path} visible={visible && !pipesCollapsed && sidebarTab==='prs'} panes={watchedPanes}
+          prs={<PrSidebar cwd={project.path} visible={visible && openSidebarTab === 'prs'} panes={watchedPanes}
             reads={babysit.reads} errors={babysit.errors} budget={settings.babysitBudget} gitActions={settings.gitActions}
             merge={settings.babysitMerge} start={startRepositoryWatch} stop={stopBabysitIn} extend={keepBabysitting}
             chat={pane=>{
@@ -3046,52 +3018,26 @@ export function ProjectWorkspace({
             }} />}
           changes={
             git.isRepo ? (
-              <GitPane
-                branch={git.branch}
-                branches={git.branches}
-                remotes={git.remotes ?? []}
+              <ChangesSurface
+                git={git}
                 provider={settings.commitMessage.agent}
                 model={settings.commitMessage.model}
                 {...gitPanel}
-                babysit={{
-                  budget: settings.babysitBudget,
-                  watch: changesPane?.babysit,
-                  read: changesPane ? babysit.reads[changesPane.taskId] : undefined,
-                  turnRunning: !!changesPane && AGENT_LIVE.has(changesPane.status),
-                  blocked:
-                    !changesPane?.babysit?.repo && branchOwner && trimSlashes(checkoutOfOwner(branchOwner, project.path, git)) !== trimSlashes(project.path)
-                      ? 'The chat in view works in another worktree. Run /babysit in its chat.'
-                      : undefined,
-                  onStart: (opts) => startBabysit(opts,branchOwner),
-                  onStop: () => {
-                    if (changesPane) stopBabysitIn(changesPane)
-                  },
-                  onKeepGoing: () => {
-                    if (changesPane) keepBabysitting(changesPane)
-                  }
-                }}
+                pane={changesPane}
+                reads={babysit.reads}
+                budget={settings.babysitBudget}
+                blocked={babysitBlocked(changesPane, branchOwner, project.path, git)}
+                onStart={(opts) => startBabysit(opts, branchOwner)}
+                onStop={stopBabysitIn}
+                onKeepGoing={keepBabysitting}
               />
             ) : undefined
           }
         />
-        </div>
+        </RightColumn>
       </div>
 
       <CommandPalette open={paletteOpen} items={paletteItems} onClose={() => setPaletteOpen(false)} />
-      {settingsOpen && visible && (
-        <SettingsPage
-          settings={settings}
-          onSettings={(next) => {
-            setSettings(next)
-            void api.settings.save(next)
-          }}
-          onAdoptSettings={setSettings}
-          onClose={() => setSettingsOpen(false)}
-          projectPath={project.path}
-          projectName={project.name}
-        />
-      )}
-
       {newTabOpen && (
         <NewTabDialog
           git={git}
@@ -3105,30 +3051,33 @@ export function ProjectWorkspace({
         />
       )}
 
-      {editor && visible && createPortal(
-        <div
-          className="bf-page-overlay"
-          style={{
-            position: 'fixed',
-            inset: `${CHROME_ROW}px 0 0`,
-            zIndex: 80,
-            display: 'flex',
-            flexDirection: 'column',
-            background: C.app
-          }}
-        >
-          <PipelineCanvas
-            editor={editor}
-            settings={settings}
-            keyboardEnabled={!settingsOpen}
-            onChange={setEditor}
-            onCancel={() => setEditor(null)}
-            onSave={saveEditor}
-          />
-        </div>,
-        document.body
+      {visible && (
+        <>
+          {settingsOpen && (
+            <SettingsPage
+              settings={settings}
+              onSettings={(next) => {
+                setSettings(next)
+                void api.settings.save(next)
+              }}
+              onAdoptSettings={setSettings}
+              onClose={() => setSettingsOpen(false)}
+              projectPath={project.path}
+              projectName={project.name}
+            />
+          )}
+          {editor && (
+            <PipelineEditorOverlay
+              editor={editor}
+              settings={settings}
+              keyboardEnabled={!settingsOpen}
+              onChange={setEditor}
+              onCancel={() => setEditor(null)}
+              onSave={saveEditor}
+            />
+          )}
+        </>
       )}
-
     </div>
   )
 }

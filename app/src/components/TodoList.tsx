@@ -135,6 +135,110 @@ function headerLabel(todos: Todo[] | null, error: string | null): string {
   return error ? 'Unavailable' : 'Loading…'
 }
 
+function TodoGlyph({ status }: { status: Todo['status'] }) {
+  if (status === 'in_progress') return <Spinner size={16} color={C.accent} />
+  if (status === 'completed') return <StatusGlyph status="pass" />
+  return <StatusGlyph status={status === 'cancelled' ? 'cancelled' : 'idle'} />
+}
+
+/** One todo: what it says, who added it, and its actions. */
+function TodoRow({
+  todo,
+  index,
+  next,
+  saving,
+  canRun,
+  chatId,
+  onRun,
+  onEdit,
+  onCancel,
+  onDelete
+}: {
+  todo: Todo
+  index: number
+  /** The next open item, whose Run link always shows. */
+  next: boolean
+  saving: boolean
+  canRun: boolean
+  chatId: string | undefined
+  onRun: (content: string) => void
+  onEdit: (index: number) => void
+  onCancel: () => void
+  onDelete: () => void
+}) {
+  const done = todo.status === 'completed' || todo.status === 'cancelled'
+  const runOff = saving || !canRun
+  const cancelOff = saving || done
+  const runLink = (
+    <button
+      type="button"
+      className="bf-focus bf-chat-text-btn"
+      disabled={runOff}
+      aria-label={`Run todo ${index + 1}`}
+      title={canRun ? 'Send this todo to the agent' : 'Available when the agent can take a message'}
+      onClick={() => onRun(todo.content)}
+      style={{ ...textAction, cursor: runOff ? 'default' : 'pointer', opacity: runOff ? 0.5 : 1 }}
+    >
+      Run
+    </button>
+  )
+  const note = sourceNote(todo, chatId)
+  return (
+    <li className="bf-todo-row" data-status={todo.status}>
+      <span aria-hidden="true" className="bf-todo-status">
+        <TodoGlyph status={todo.status} />
+      </span>
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <div
+          className={done ? 'bf-todo-text is-done' : 'bf-todo-text'}
+          style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', lineHeight: 1.5 }}
+        >
+          {todo.content}
+        </div>
+        <span className="bf-sr-only">{STATUS_LABELS[todo.status]}</span>
+        {note && (
+          <div style={{ marginTop: 2, fontSize: 11, color: C.textMuted, overflowWrap: 'anywhere' }}>{note}</div>
+        )}
+      </div>
+      {next && runLink}
+      <div className="bf-todo-actions">
+        {!done && !next && runLink}
+        <button
+          type="button"
+          className="bf-focus bf-chat-text-btn"
+          disabled={saving}
+          aria-label={`Edit todo ${index + 1}`}
+          title="Edit todo"
+          onClick={() => onEdit(index)}
+          style={{ ...textAction, color: C.faint }}
+        >
+          Edit
+        </button>
+        {!saving && (
+          <ConfirmButton
+            label={<span role="img" aria-label={`Delete todo ${index + 1}`}>Delete</span>}
+            confirmLabel="Delete todo?"
+            title="Delete todo from every chat in this checkout"
+            style={{ padding: '0 4px', fontSize: 13, color: C.faint }}
+            onConfirm={onDelete}
+          />
+        )}
+        <button
+          type="button"
+          className="bf-focus bf-chat-text-btn"
+          disabled={cancelOff}
+          aria-label={`Cancel todo ${index + 1}`}
+          title="Mark todo as cancelled"
+          onClick={onCancel}
+          style={{ ...textAction, color: C.faint, opacity: cancelOff ? 0.5 : 1, cursor: cancelOff ? 'default' : 'pointer' }}
+        >
+          Cancel
+        </button>
+      </div>
+    </li>
+  )
+}
+
 /** Presentational OpenCode-style dock; data loading lives in `TodoList`. */
 export function TodoDockView({
   todos,
@@ -228,78 +332,21 @@ export function TodoDockView({
           <>
             {!todos.length && <p style={{ color: C.textMuted }}>No todos yet. Add one or ask the agent to plan the work.</p>}
             <ol className="bf-todo-dock-list" style={{ margin: 0, padding: 0, listStyle: 'none' }}>
-              {todos.map((todo, index) => {
-                const done = todo.status === 'completed' || todo.status === 'cancelled'
-                const next = index === nextIndex
-                const runLink = (
-                  <button
-                    type="button"
-                    className="bf-focus bf-chat-text-btn"
-                    disabled={saving || !canRun}
-                    aria-label={`Run todo ${index + 1}`}
-                    title={canRun ? 'Send this todo to the agent' : 'Available when the agent can take a message'}
-                    onClick={() => onRun(todo.content)}
-                    style={{ ...textAction, cursor: saving || !canRun ? 'default' : 'pointer', opacity: saving || !canRun ? 0.5 : 1 }}
-                  >
-                    Run
-                  </button>
-                )
-                const note = sourceNote(todo, chatId)
-                return (
-                  <li key={index} className="bf-todo-row" data-status={todo.status}>
-                    <span aria-hidden="true" className="bf-todo-status">
-                      {todo.status === 'in_progress' ? <Spinner size={16} color={C.accent} /> : <StatusGlyph status={todo.status === 'completed' ? 'pass' : todo.status === 'cancelled' ? 'cancelled' : 'idle'} />}
-                    </span>
-                    <div style={{ flex: 1, minWidth: 0 }}>
-                      <div
-                        className={done ? 'bf-todo-text is-done' : 'bf-todo-text'}
-                        style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', lineHeight: 1.5 }}
-                      >
-                        {todo.content}
-                      </div>
-                      <span className="bf-sr-only">{STATUS_LABELS[todo.status]}</span>
-                      {note && (
-                        <div style={{ marginTop: 2, fontSize: 11, color: C.textMuted, overflowWrap: 'anywhere' }}>{note}</div>
-                      )}
-                    </div>
-                    {next && runLink}
-                    <div className="bf-todo-actions">
-                      {!done && !next && runLink}
-                      <button
-                        type="button"
-                        className="bf-focus bf-chat-text-btn"
-                        disabled={saving}
-                        aria-label={`Edit todo ${index + 1}`}
-                        title="Edit todo"
-                        onClick={() => onEdit(index)}
-                        style={{ ...textAction, color: C.faint }}
-                      >
-                        Edit
-                      </button>
-                      {!saving && (
-                        <ConfirmButton
-                          label={<span role="img" aria-label={`Delete todo ${index + 1}`}>Delete</span>}
-                          confirmLabel="Delete todo?"
-                          title="Delete todo from every chat in this checkout"
-                          style={{ padding: '0 4px', fontSize: 13, color: C.faint }}
-                          onConfirm={() => void onSave(todos.filter((_, i) => i !== index), todos)}
-                        />
-                      )}
-                      <button
-                        type="button"
-                        className="bf-focus bf-chat-text-btn"
-                        disabled={saving || done}
-                        aria-label={`Cancel todo ${index + 1}`}
-                        title="Mark todo as cancelled"
-                        onClick={() => void onSave(todos.map((item, i) => i === index ? { ...item, status: 'cancelled' } : item), todos)}
-                        style={{ ...textAction, color: C.faint, opacity: saving || done ? 0.5 : 1, cursor: saving || done ? 'default' : 'pointer' }}
-                      >
-                        Cancel
-                      </button>
-                    </div>
-                  </li>
-                )
-              })}
+              {todos.map((todo, index) => (
+                <TodoRow
+                  key={index}
+                  todo={todo}
+                  index={index}
+                  next={index === nextIndex}
+                  saving={saving}
+                  canRun={canRun}
+                  chatId={chatId}
+                  onRun={onRun}
+                  onEdit={onEdit}
+                  onCancel={() => void onSave(todos.map((item, i) => i === index ? { ...item, status: 'cancelled' } : item), todos)}
+                  onDelete={() => void onSave(todos.filter((_, i) => i !== index), todos)}
+                />
+              ))}
             </ol>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 12 }}>
               <Button type="button" disabled={saving} onClick={() => onEdit(todos.length)}>Add todo</Button>

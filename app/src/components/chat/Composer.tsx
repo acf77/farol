@@ -227,6 +227,16 @@ function AttachmentError({ message }: { message: string }) {
   )
 }
 
+interface ComposerPickerMenuProps {
+  label: string
+  menuPos: { left: number; bottom: number; width: number }
+  empty: string
+  items: { key: string; label: string }[]
+  index: number
+  onHover: (i: number) => void
+  onPick: (i: number) => void
+}
+
 function ComposerPickerMenu({
   label,
   menuPos,
@@ -235,15 +245,7 @@ function ComposerPickerMenu({
   index,
   onHover,
   onPick
-}: {
-  label: string
-  menuPos: { left: number; bottom: number; width: number }
-  empty: string
-  items: { key: string; label: string }[]
-  index: number
-  onHover: (i: number) => void
-  onPick: (i: number) => void
-}) {
+}: ComposerPickerMenuProps) {
   return (
     <div
       role="listbox"
@@ -304,8 +306,20 @@ function ComposerPickerMenu({
   )
 }
 
-function composerPlaceholder(availableCount: number, hasAttachments: boolean, mode: AgentMode): string {
-  if (!availableCount && mode === 'build') return 'Create a validation pipeline to start'
+function composerPlaceholder({
+  dragOver,
+  override,
+  usable,
+  hasAttachments
+}: {
+  dragOver: boolean
+  override: string | undefined
+  usable: boolean
+  hasAttachments: boolean
+}): string {
+  if (dragOver) return 'Drop to attach'
+  if (override !== undefined) return override
+  if (!usable) return 'Create a validation pipeline to start'
   if (hasAttachments) return 'Add a message or send the attached files…'
   return 'Message the agent… (drop files here)'
 }
@@ -536,6 +550,11 @@ const COMPOSER_TEXTAREA_STYLE: React.CSSProperties = {
   userSelect: 'text',
   WebkitUserSelect: 'text',
   caretColor: C.text
+}
+
+/** The draft's style; `below` when attachments, notices or queued messages sit over it in the box. */
+function composerTextareaStyle(below: boolean): React.CSSProperties {
+  return below ? { ...COMPOSER_TEXTAREA_STYLE, paddingTop: 20, minHeight: 44 } : COMPOSER_TEXTAREA_STYLE
 }
 
 export function ChatModeSwitch({
@@ -895,6 +914,222 @@ function SendButton({
   )
 }
 
+/** The composer's `@file` and skill pickers: what the caret opened, their choices, and what picking inserts. */
+function useComposerPickers({
+  projectPath,
+  provider,
+  text,
+  setText,
+  textareaRef,
+  boxRef
+}: {
+  projectPath: string
+  provider: AiProvider
+  text: string
+  setText: (text: string) => void
+  textareaRef: React.RefObject<HTMLTextAreaElement>
+  /** The composer's box, which the menu sits above. */
+  boxRef: React.RefObject<HTMLDivElement>
+}) {
+  const [mention, setMention] = useState<{ query: string; start: number } | null>(null)
+  const [mentionFiles, setMentionFiles] = useState<string[]>([])
+  const [mentionIndex, setMentionIndex] = useState(0)
+  const [skills, setSkills] = useState<AgentSkill[]>([])
+  const [skillQuery, setSkillQuery] = useState<string | null>(null)
+  const [skillIndex, setSkillIndex] = useState(0)
+  const [skillWarning, setSkillWarning] = useState<string[]>([])
+  const [menuPos, setMenuPos] = useState<{ left: number; bottom: number; width: number } | null>(null)
+  const skillsRef = useRef<AgentSkill[]>([])
+  const providerRef = useRef(provider)
+  const skillHits = skillQuery !== null ? filterSkills(skills, skillQuery) : []
+
+  useEffect(() => {
+    if (!mention) {
+      setMentionFiles([])
+      return
+    }
+    let cancelled = false
+    void window.farol.project.listFiles(projectPath, mention.query).then((files) => {
+      if (!cancelled) {
+        setMentionFiles(files.slice(0, 40))
+        setMentionIndex(0)
+      }
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [mention, projectPath])
+
+  useEffect(() => {
+    let cancelled = false
+    void window.farol.project.listSkills(projectPath, provider).then((next) => {
+      if (cancelled) return
+      const from = providerRef.current
+      if (from !== provider) {
+        const prevNames = new Set(skillsRef.current.map((skill) => skill.name))
+        const nextNames = new Set(next.map((skill) => skill.name))
+        const result = convertSkillDraft(
+          textareaRef.current?.value ?? '',
+          provider,
+          nextNames,
+          prevNames
+        )
+        setText(result.text)
+        setSkillWarning(result.unavailable)
+        setSkillQuery(null)
+        providerRef.current = provider
+      }
+      skillsRef.current = next
+      setSkills(next)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [projectPath, provider])
+
+  useEffect(() => {
+    setSkillIndex(0)
+  }, [skillQuery, skills])
+
+  const pickerOpen = mention !== null || skillQuery !== null
+  useEffect(() => {
+    if (!pickerOpen) {
+      setMenuPos(null)
+      return
+    }
+    const place = (): void => {
+      const box = boxRef.current
+      if (!box) return
+      const r = box.getBoundingClientRect()
+      setMenuPos({ left: r.left, bottom: window.innerHeight - r.top + 8, width: r.width })
+    }
+    place()
+    window.addEventListener('resize', place)
+    window.addEventListener('scroll', place, true)
+    return () => {
+      window.removeEventListener('resize', place)
+      window.removeEventListener('scroll', place, true)
+    }
+  }, [pickerOpen])
+
+  const insertSkill = (skill: AgentSkill): void => {
+    const next = insertSkillText(text, skill.token)
+    setText(next.text)
+    setSkillQuery(null)
+    setSkillWarning((names) => retainSkillWarning(next.text, names))
+    focusCaret(textareaRef.current, next.caret)
+  }
+
+  const insertMention = (file: string): void => {
+    const node = textareaRef.current
+    const next = applyMentionInsert(text, mention, node?.selectionStart, file)
+    setText(next.text)
+    setMention(null)
+    if (next.caret !== null) focusCaret(node, next.caret)
+  }
+
+  /** Open or close the pickers for where the caret is. */
+  const sync = (value: string, caret: number): void => {
+    const next = composerPickerState(value, caret)
+    setSkillQuery(next.skillQuery)
+    setMention(next.mention)
+  }
+
+  const typed = (value: string, caret: number): void => {
+    setSkillWarning((names) => retainSkillWarning(value, names))
+    sync(value, caret)
+  }
+
+  const reset = (): void => {
+    setMention(null)
+    setSkillQuery(null)
+    setSkillWarning([])
+  }
+
+  /** What the open picker takes from the keyboard, and what its menu shows once it has a place. */
+  const open = (): { handle: ComposerPicker; menu: Omit<ComposerPickerMenuProps, 'menuPos'> } | null => {
+    if (skillQuery !== null) {
+      return {
+        handle: pickerHandle(skillHits, skillIndex, setSkillIndex, () => setSkillQuery(null), insertSkill),
+        menu: {
+          label: 'Skills',
+          empty: skillQuery ? 'No matching skills' : 'No skills found',
+          items: skillHits.map((item) => ({ key: item.name, label: item.name })),
+          index: skillIndex,
+          onHover: setSkillIndex,
+          onPick: (i) => {
+            const item = skillHits[i]
+            if (item) insertSkill(item)
+          }
+        }
+      }
+    }
+    if (!mention) return null
+    return {
+      handle: pickerHandle(mentionFiles, mentionIndex, setMentionIndex, () => setMention(null), insertMention),
+      menu: {
+        label: 'Files',
+        empty: mention.query ? 'No matching files' : 'Type to filter project files…',
+        items: mentionFiles.map((file) => ({ key: file, label: `@${file}` })),
+        index: mentionIndex,
+        onHover: setMentionIndex,
+        onPick: (i) => {
+          const file = mentionFiles[i]
+          if (file) insertMention(file)
+        }
+      }
+    }
+  }
+  const picker = open()
+
+  return {
+    skillWarning: skillWarningLine(skillWarning, provider),
+    handle: picker?.handle ?? null,
+    menu: picker && menuPos ? { ...picker.menu, menuPos } : null,
+    sync,
+    typed,
+    reset
+  }
+}
+
+/** Over the draft: attachments, and what went wrong or is still saving. */
+function ComposerNotices({
+  attachments,
+  onRemoveAttachment,
+  attachmentError,
+  skillWarning,
+  saving
+}: {
+  attachments: PendingAttachment[]
+  onRemoveAttachment: (path: string) => void
+  attachmentError: string | null
+  skillWarning: string | null
+  saving: boolean
+}) {
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: '18px 20px 0' }}>
+      {attachments.length > 0 && <AttachmentStrip attachments={attachments} onRemove={onRemoveAttachment} />}
+      {attachmentError && <AttachmentError message={attachmentError} />}
+      {skillWarning && <div style={{ fontSize: 13, lineHeight: '20px', color: C.red }}>{skillWarning}</div>}
+      {saving && (
+        <div role="status" style={{ fontSize: 13, lineHeight: '20px', color: C.textMuted }}>
+          Saving attachment…
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** Under the box: starter pills, or the reminder that required pipelines run. */
+function ComposerFooter({ hasRequired, starters }: { hasRequired: boolean | undefined; starters: React.ReactNode }) {
+  if (starters || !hasRequired) return <>{starters}</>
+  return (
+    <div style={{ display: 'flex', justifyContent: 'center', gap: 14, fontSize: 11, color: C.fainter }}>
+      <span>Required pipelines run after every change</span>
+    </div>
+  )
+}
+
 export function ComposerBox({
   projectPath,
   chatId,
@@ -985,28 +1220,19 @@ export function ComposerBox({
   const [dragOver, setDragOver] = useState(false)
   const [modelOpen, setModelOpen] = useState(false)
   const [agentMenuPos, setAgentMenuPos] = useState<{ left: number; bottom: number; maxHeight: number } | null>(null)
-  const [mention, setMention] = useState<{ query: string; start: number } | null>(null)
-  const [mentionFiles, setMentionFiles] = useState<string[]>([])
-  const [mentionIndex, setMentionIndex] = useState(0)
-  const [skills, setSkills] = useState<AgentSkill[]>([])
-  const [skillQuery, setSkillQuery] = useState<string | null>(null)
-  const [skillIndex, setSkillIndex] = useState(0)
-  const [skillWarning, setSkillWarning] = useState<string[]>([])
-  const [menuPos, setMenuPos] = useState<{ left: number; bottom: number; width: number } | null>(null)
   const composerBoxRef = useRef<HTMLDivElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const agentBtnRef = useRef<HTMLButtonElement>(null)
   const historyRef = useRef<string[]>([])
   const historyIndexRef = useRef<number | null>(null)
   const draftRef = useRef('')
-  const skillsRef = useRef<AgentSkill[]>([])
-  const providerRef = useRef(provider)
-  const skillHits = skillQuery !== null ? filterSkills(skills, skillQuery) : []
-  const skillWarnText = skillWarningLine(skillWarning, provider)
+  const pickers = useComposerPickers({ projectPath, provider, text, setText, textareaRef, boxRef: composerBoxRef })
 
+  /** Chat can take a message: plan mode always, build mode once there is a pipeline to run. */
+  const usable = availableCount > 0 || mode === 'plan'
   const canSend =
     (!!text.trim() || attachments.length > 0) &&
-    (availableCount > 0 || mode === 'plan') &&
+    usable &&
     savingAttachments === 0
 
   useEffect(() => {
@@ -1015,75 +1241,6 @@ export function ComposerBox({
     node.style.height = 'auto'
     node.style.height = `${Math.min(node.scrollHeight, 200)}px`
   }, [text, textareaRef])
-
-  useEffect(() => {
-    if (!mention) {
-      setMentionFiles([])
-      return
-    }
-    let cancelled = false
-    void window.farol.project.listFiles(projectPath, mention.query).then((files) => {
-      if (!cancelled) {
-        setMentionFiles(files.slice(0, 40))
-        setMentionIndex(0)
-      }
-    })
-    return () => {
-      cancelled = true
-    }
-  }, [mention, projectPath])
-
-  useEffect(() => {
-    let cancelled = false
-    void window.farol.project.listSkills(projectPath, provider).then((next) => {
-      if (cancelled) return
-      const from = providerRef.current
-      if (from !== provider) {
-        const prevNames = new Set(skillsRef.current.map((skill) => skill.name))
-        const nextNames = new Set(next.map((skill) => skill.name))
-        const result = convertSkillDraft(
-          textareaRef.current?.value ?? '',
-          provider,
-          nextNames,
-          prevNames
-        )
-        setText(result.text)
-        setSkillWarning(result.unavailable)
-        setSkillQuery(null)
-        providerRef.current = provider
-      }
-      skillsRef.current = next
-      setSkills(next)
-    })
-    return () => {
-      cancelled = true
-    }
-  }, [projectPath, provider])
-
-  useEffect(() => {
-    setSkillIndex(0)
-  }, [skillQuery, skills])
-
-  const pickerOpen = mention !== null || skillQuery !== null
-  useEffect(() => {
-    if (!pickerOpen) {
-      setMenuPos(null)
-      return
-    }
-    const place = (): void => {
-      const box = composerBoxRef.current
-      if (!box) return
-      const r = box.getBoundingClientRect()
-      setMenuPos({ left: r.left, bottom: window.innerHeight - r.top + 8, width: r.width })
-    }
-    place()
-    window.addEventListener('resize', place)
-    window.addEventListener('scroll', place, true)
-    return () => {
-      window.removeEventListener('resize', place)
-      window.removeEventListener('scroll', place, true)
-    }
-  }, [pickerOpen])
 
   const openAgentMenu = (): void => {
     // Allow switching while busy so a usage/session limit can be escaped without
@@ -1097,28 +1254,6 @@ export function ComposerBox({
       })
     }
     setModelOpen((v) => !v)
-  }
-
-  const insertSkill = (skill: AgentSkill): void => {
-    const next = insertSkillText(text, skill.token)
-    setText(next.text)
-    setSkillQuery(null)
-    setSkillWarning((names) => retainSkillWarning(next.text, names))
-    focusCaret(textareaRef.current, next.caret)
-  }
-
-  const insertMention = (file: string): void => {
-    const node = textareaRef.current
-    const next = applyMentionInsert(text, mention, node?.selectionStart, file)
-    setText(next.text)
-    setMention(null)
-    if (next.caret !== null) focusCaret(node, next.caret)
-  }
-
-  const syncComposerPickers = (value: string, caret: number): void => {
-    const next = composerPickerState(value, caret)
-    setSkillQuery(next.skillQuery)
-    setMention(next.mention)
   }
 
   const sendText = (clean: string): void => {
@@ -1159,7 +1294,7 @@ export function ComposerBox({
     setAttachments((prev) => prev.filter((attachment) => attachment.path !== path))
   }
 
-  const hasTopBlock = attachments.length > 0 || !!attachmentError || !!skillWarnText || savingAttachments > 0
+  const hasTopBlock = attachments.length > 0 || !!attachmentError || !!pickers.skillWarning || savingAttachments > 0
 
   const send = (): void => {
     if (!canSend) return
@@ -1168,18 +1303,9 @@ export function ComposerBox({
     if (!clean) return
     sendText(clean)
     setText('')
-    setMention(null)
-    setSkillQuery(null)
-    setSkillWarning([])
+    pickers.reset()
     setAttachments([])
   }
-
-  const picker =
-    skillQuery !== null
-      ? pickerHandle(skillHits, skillIndex, setSkillIndex, () => setSkillQuery(null), insertSkill)
-      : mention
-        ? pickerHandle(mentionFiles, mentionIndex, setMentionIndex, () => setMention(null), insertMention)
-        : null
 
   return (
     <div style={{ flex: 'none', position: 'relative', zIndex: 2, background: C.app }}>
@@ -1237,22 +1363,19 @@ export function ComposerBox({
           projectPath={projectPath}
           chatId={chatId}
           onRun={sendText}
-          canRun={!isBusy && (availableCount > 0 || mode === 'plan')}
+          canRun={!isBusy && usable}
         />
         {pending && (
           <PendingMessages pending={pending} onSendNow={onSendPendingNow} onRemove={onRemovePending} />
         )}
         {hasTopBlock && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: '18px 20px 0' }}>
-            {attachments.length > 0 && <AttachmentStrip attachments={attachments} onRemove={removeAttachment} />}
-            {attachmentError && <AttachmentError message={attachmentError} />}
-            {skillWarnText && <div style={{ fontSize: 13, lineHeight: '20px', color: C.red }}>{skillWarnText}</div>}
-            {savingAttachments > 0 && (
-              <div role="status" style={{ fontSize: 13, lineHeight: '20px', color: C.textMuted }}>
-                Saving attachment…
-              </div>
-            )}
-          </div>
+          <ComposerNotices
+            attachments={attachments}
+            onRemoveAttachment={removeAttachment}
+            attachmentError={attachmentError}
+            skillWarning={pickers.skillWarning}
+            saving={savingAttachments > 0}
+          />
         )}
         <textarea
           ref={textareaRef}
@@ -1269,13 +1392,12 @@ export function ComposerBox({
             const value = e.target.value
             setText(value)
             dictation.cancelAutoSend()
-            setSkillWarning((names) => retainSkillWarning(value, names))
-            syncComposerPickers(value, e.target.selectionStart)
+            pickers.typed(value, e.target.selectionStart)
           }}
-          onSelect={(e) => syncComposerPickers(e.currentTarget.value, e.currentTarget.selectionStart)}
+          onSelect={(e) => pickers.sync(e.currentTarget.value, e.currentTarget.selectionStart)}
           onKeyDown={(e) =>
             handleComposerKeyDown(e, {
-              picker,
+              picker: pickers.handle,
               send,
               navigateHistory: (direction, textarea) =>
                 navigateComposerHistory(
@@ -1289,10 +1411,10 @@ export function ComposerBox({
                 )
             })
           }
-          placeholder={dragOver ? 'Drop to attach' : (placeholder ?? composerPlaceholder(availableCount, attachments.length > 0, mode))}
-          disabled={!availableCount && mode === 'build'}
+          placeholder={composerPlaceholder({ dragOver, override: placeholder, usable, hasAttachments: attachments.length > 0 })}
+          disabled={!usable}
           rows={1}
-          style={hasTopBlock || pending?.length ? { ...COMPOSER_TEXTAREA_STYLE, paddingTop: 20, minHeight: 44 } : COMPOSER_TEXTAREA_STYLE}
+          style={composerTextareaStyle(hasTopBlock || !!pending?.length)}
         />
         {canDictate && <DictationLine dictation={dictation} />}
         <ComposerToolbar
@@ -1304,7 +1426,7 @@ export function ComposerBox({
           isBusy={isBusy}
           modeLocked={modeLocked}
           canSend={canSend}
-          buildOff={!availableCount && mode === 'build'}
+          buildOff={!usable}
           autoApprove={autoApprove}
           onAutoApproveChange={onAutoApproveChange}
           openRouterVia={normalizeOpenRouterAgent(settings?.openrouter?.agent)}
@@ -1320,41 +1442,9 @@ export function ComposerBox({
         />
       </div>
 
-      {hasRequired && !starters && (
-        <div style={{ display: 'flex', justifyContent: 'center', gap: 14, fontSize: 11, color: C.fainter }}>
-          <span>Required pipelines run after every change</span>
-        </div>
-      )}
-      {starters}
+      <ComposerFooter hasRequired={hasRequired} starters={starters} />
 
-      {skillQuery !== null && menuPos && (
-        <ComposerPickerMenu
-          label="Skills"
-          menuPos={menuPos}
-          empty={skillQuery ? 'No matching skills' : 'No skills found'}
-          items={skillHits.map((item) => ({ key: item.name, label: item.name }))}
-          index={skillIndex}
-          onHover={setSkillIndex}
-          onPick={(i) => {
-            const item = skillHits[i]
-            if (item) insertSkill(item)
-          }}
-        />
-      )}
-      {mention && menuPos && (
-        <ComposerPickerMenu
-          label="Files"
-          menuPos={menuPos}
-          empty={mention.query ? 'No matching files' : 'Type to filter project files…'}
-          items={mentionFiles.map((file) => ({ key: file, label: `@${file}` }))}
-          index={mentionIndex}
-          onHover={setMentionIndex}
-          onPick={(i) => {
-            const file = mentionFiles[i]
-            if (file) insertMention(file)
-          }}
-        />
-      )}
+      {pickers.menu && <ComposerPickerMenu {...pickers.menu} />}
       {modelOpen && agentMenuPos && (
         <CliModelMenu
           flat

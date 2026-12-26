@@ -107,11 +107,205 @@ function finishedWords(line: BabysitLine, reason: string | undefined): string {
   return line.words
 }
 
+/** The chat that watches each pull request; one still watching wins over a stopped one. */
+function watchesByPr(panes: AgentPane[]): Map<string, AgentPane> {
+  const watches = new Map<string, AgentPane>()
+  for (const pane of panes) {
+    const watch = pane.babysit
+    if (!watch) continue
+    const key = watchIdentity(watch)
+    if (!watches.has(key) || watch.state.status === 'watching') watches.set(key, pane)
+  }
+  return watches
+}
+
+/** The filters, or the search field in their place, and Refresh. */
+function SidebarHeader({
+  query,
+  setQuery,
+  filter,
+  setFilter,
+  onRefresh
+}: {
+  query: string
+  setQuery: (query: string) => void
+  filter: Filter
+  setFilter: (filter: Filter) => void
+  onRefresh: () => void
+}) {
+  const [searching, setSearching] = useState(false)
+  return (
+    <div style={{ display: 'flex', alignItems: 'center', gap: 16, height: 44, padding: '0 16px', flex: 'none' }}>
+      {searching ? (
+        <input
+          type="search"
+          autoFocus
+          aria-label="Search pull requests"
+          placeholder="Search PRs, branches, authors"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') {
+              setQuery('')
+              setSearching(false)
+            }
+          }}
+          onBlur={() => !query && setSearching(false)}
+          style={{
+            flex: 1,
+            minWidth: 0,
+            height: 28,
+            padding: '0 10px',
+            borderRadius: 6,
+            border: 0,
+            outline: 'none',
+            background: C.sidebar,
+            color: C.text,
+            font: 'inherit',
+            fontSize: 13
+          }}
+        />
+      ) : (
+        <>
+          {FILTERS.map((f) => (
+            <button
+              key={f}
+              className="bf-focus bf-chat-text-btn"
+              aria-pressed={filter === f}
+              style={action(f === filter ? C.text : C.faint)}
+              onClick={() => setFilter(f)}
+            >
+              {f}
+            </button>
+          ))}
+          <span style={{ flex: 1 }} />
+          <button
+            className="bf-focus"
+            aria-label="Search pull requests"
+            title="Search"
+            style={{ ...BARE_BUTTON, cursor: 'pointer', display: 'grid' }}
+            onClick={() => setSearching(true)}
+          >
+            <SearchIcon size={16} color={query ? C.accent : C.faint} aria-hidden />
+          </button>
+        </>
+      )}
+      <button
+        className="bf-focus"
+        aria-label="Refresh"
+        title="Refresh"
+        style={{ ...BARE_BUTTON, cursor: 'pointer', display: 'grid', flex: 'none' }}
+        onClick={onRefresh}
+      >
+        <RefreshIcon size={16} color={C.faint} aria-hidden />
+      </button>
+    </div>
+  )
+}
+
+function LoadingRows() {
+  return (
+    <div role="status" aria-label="Reading GitHub">
+      {[190, 150].map((w) => (
+        <div key={w} style={{ display: 'flex', gap: 10, padding: '12px 0' }}>
+          <span style={{ width: 14, height: 14, borderRadius: 4, background: C.sidebar, flex: 'none', marginTop: 3 }} />
+          <span style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <span style={{ width: w, height: 10, borderRadius: 5, background: C.sidebar }} />
+            <span style={{ width: w - 70, height: 8, borderRadius: 4, background: C.sidebar }} />
+          </span>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+function NoPrs({ filtered }: { filtered: boolean }) {
+  return (
+    <div style={{ padding: '24px 0', display: 'flex', flexDirection: 'column', gap: 4 }}>
+      <span style={text(13, C.text)}>{filtered ? 'No matching pull requests' : 'No open pull requests'}</span>
+      <span style={text(12, C.textMuted)}>{filtered ? 'Try another search or filter.' : 'Open one from Changes and it shows up here.'}</span>
+    </div>
+  )
+}
+
+/** Starting watches on the selected pull requests: the fix budget and what each watch may do. */
+function StartPanel({
+  chosen,
+  busy,
+  preferred,
+  budget,
+  setBudget,
+  permissions,
+  onClear,
+  onStart
+}: {
+  chosen: RepositoryPr[]
+  busy: boolean
+  /** The budget Settings gives a new watch. */
+  preferred: number
+  budget: number
+  setBudget: (budget: number) => void
+  permissions: ReactNode
+  onClear: () => void
+  onStart: () => void
+}) {
+  return (
+    <div
+      style={{
+        flex: 'none',
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 14,
+        padding: '14px 16px 16px',
+        background: C.sidebar,
+        borderTop: '1px solid ' + C.hair
+      }}
+    >
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+        <span style={text(13, C.text, { fontWeight: 500 })}>
+          Babysit {chosen.length} pull {chosen.length === 1 ? 'request' : 'requests'}
+        </span>
+        <button className="bf-focus bf-chat-text-btn" style={action()} onClick={onClear}>
+          Clear
+        </button>
+      </div>
+      <div role="radiogroup" aria-label="Fix budget" style={{ display: 'flex', alignItems: 'center', gap: 14, height: 20 }}>
+        <span style={text(12, C.textMuted, { flex: 1 })}>Fixes before it asks you</span>
+        <FixBudget preferred={preferred} budget={budget} setBudget={setBudget} label="Fix budget" />
+      </div>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>{permissions}</div>
+      {chosen.some((pr) => pr.headRepo !== pr.repo) && (
+        <div style={text(12, C.text, { lineHeight: '18px' })}>
+          <span style={{ color: C.yellow }}>A fork is selected.</span>{' '}
+          <span style={{ color: C.textMuted }}>Fixes run its code on this machine. Start it only if you trust the branch.</span>
+        </div>
+      )}
+      <button
+        className="bf-focus bf-btn-primary"
+        disabled={busy}
+        onClick={onStart}
+        style={{
+          ...BARE_BUTTON,
+          height: 32,
+          borderRadius: 16,
+          background: C.accent,
+          color: C.accentInk,
+          fontSize: 13,
+          fontWeight: 500,
+          cursor: busy ? 'default' : 'pointer',
+          opacity: busy ? 0.6 : 1
+        }}
+      >
+        {busy ? 'Starting…' : 'Start babysitting'}
+      </button>
+    </div>
+  )
+}
+
 export default function PrSidebar(props: Props) {
   const { cwd, visible, panes, reads } = props
   const [prs, setPrs] = useState<RepositoryPr[]>([])
   const [query, setQuery] = useState('')
-  const [searching, setSearching] = useState(false)
   const [filter, setFilter] = useState<Filter>('All open')
   const [revision, refresh] = useState(0)
   const [loading, setLoading] = useState(true)
@@ -153,13 +347,7 @@ export default function PrSidebar(props: Props) {
     }
   }, [cwd, visible, revision])
 
-  const watches = new Map<string, AgentPane>()
-  for (const pane of panes) {
-    const watch = pane.babysit
-    if (!watch) continue
-    const key = watchIdentity(watch)
-    if (!watches.has(key) || watch.state.status === 'watching') watches.set(key, pane)
-  }
+  const watches = watchesByPr(panes)
   const active = panes.filter((p) => p.babysit?.state.status === 'watching')
   const paused = active.length > 0 && active.every((p) => p.babysit?.paused)
   const watching = (pr: RepositoryPr) => watches.get(watchKey(pr))?.babysit?.state.status === 'watching'
@@ -239,74 +427,16 @@ export default function PrSidebar(props: Props) {
 
   return (
     <section aria-label="Pull requests" style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', fontSize: 12, color: C.textMuted }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 16, height: 44, padding: '0 16px', flex: 'none' }}>
-        {searching ? (
-          <input
-            type="search"
-            autoFocus
-            aria-label="Search pull requests"
-            placeholder="Search PRs, branches, authors"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Escape') {
-                setQuery('')
-                setSearching(false)
-              }
-            }}
-            onBlur={() => !query && setSearching(false)}
-            style={{
-              flex: 1,
-              minWidth: 0,
-              height: 28,
-              padding: '0 10px',
-              borderRadius: 6,
-              border: 0,
-              outline: 'none',
-              background: C.sidebar,
-              color: C.text,
-              font: 'inherit',
-              fontSize: 13
-            }}
-          />
-        ) : (
-          <>
-            {FILTERS.map((f) => (
-              <button
-                key={f}
-                className="bf-focus bf-chat-text-btn"
-                aria-pressed={filter === f}
-                style={action(f === filter ? C.text : C.faint)}
-                onClick={() => setFilter(f)}
-              >
-                {f}
-              </button>
-            ))}
-            <span style={{ flex: 1 }} />
-            <button
-              className="bf-focus"
-              aria-label="Search pull requests"
-              title="Search"
-              style={{ ...BARE_BUTTON, cursor: 'pointer', display: 'grid' }}
-              onClick={() => setSearching(true)}
-            >
-              <SearchIcon size={16} color={query ? C.accent : C.faint} aria-hidden />
-            </button>
-          </>
-        )}
-        <button
-          className="bf-focus"
-          aria-label="Refresh"
-          title="Refresh"
-          style={{ ...BARE_BUTTON, cursor: 'pointer', display: 'grid', flex: 'none' }}
-          onClick={() => {
-            setLoading(true)
-            refresh((n) => n + 1)
-          }}
-        >
-          <RefreshIcon size={16} color={C.faint} aria-hidden />
-        </button>
-      </div>
+      <SidebarHeader
+        query={query}
+        setQuery={setQuery}
+        filter={filter}
+        setFilter={setFilter}
+        onRefresh={() => {
+          setLoading(true)
+          refresh((n) => n + 1)
+        }}
+      />
 
       <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: '0 16px 16px' }}>
         {error && (
@@ -317,25 +447,8 @@ export default function PrSidebar(props: Props) {
             <span style={text(12, C.yellow)}>{error}</span>
           </div>
         )}
-        {loading && !prs.length && (
-          <div role="status" aria-label="Reading GitHub">
-            {[190, 150].map((w) => (
-              <div key={w} style={{ display: 'flex', gap: 10, padding: '12px 0' }}>
-                <span style={{ width: 14, height: 14, borderRadius: 4, background: C.sidebar, flex: 'none', marginTop: 3 }} />
-                <span style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                  <span style={{ width: w, height: 10, borderRadius: 5, background: C.sidebar }} />
-                  <span style={{ width: w - 70, height: 8, borderRadius: 4, background: C.sidebar }} />
-                </span>
-              </div>
-            ))}
-          </div>
-        )}
-        {!loading && !error && !list.length && !finished.length && (
-          <div style={{ padding: '24px 0', display: 'flex', flexDirection: 'column', gap: 4 }}>
-            <span style={text(13, C.text)}>{prs.length ? 'No matching pull requests' : 'No open pull requests'}</span>
-            <span style={text(12, C.textMuted)}>{prs.length ? 'Try another search or filter.' : 'Open one from Changes and it shows up here.'}</span>
-          </div>
-        )}
+        {!prs.length && loading && <LoadingRows />}
+        {!loading && !error && !list.length && !finished.length && <NoPrs filtered={!!prs.length} />}
         {!!asking.length && <GroupLabel>Needs you · {asking.length}</GroupLabel>}
         {asking.map(row)}
         {!!watched.length && (
@@ -377,61 +490,40 @@ export default function PrSidebar(props: Props) {
       </div>
 
       {!!chosen.length && (
-        <div
-          style={{
-            flex: 'none',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 14,
-            padding: '14px 16px 16px',
-            background: C.sidebar,
-            borderTop: '1px solid ' + C.hair
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-            <span style={text(13, C.text, { fontWeight: 500 })}>
-              Babysit {chosen.length} pull {chosen.length === 1 ? 'request' : 'requests'}
-            </span>
-            <button className="bf-focus bf-chat-text-btn" style={action()} onClick={() => select([])}>
-              Clear
-            </button>
-          </div>
-          <div role="radiogroup" aria-label="Fix budget" style={{ display: 'flex', alignItems: 'center', gap: 14, height: 20 }}>
-            <span style={text(12, C.textMuted, { flex: 1 })}>Fixes before it asks you</span>
-            <FixBudget preferred={props.budget} budget={budget} setBudget={setBudget} label="Fix budget" />
-          </div>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>{permissions}</div>
-          {chosen.some((pr) => pr.headRepo !== pr.repo) && (
-            <div style={text(12, C.text, { lineHeight: '18px' })}>
-              <span style={{ color: C.yellow }}>A fork is selected.</span>{' '}
-              <span style={{ color: C.textMuted }}>Fixes run its code on this machine. Start it only if you trust the branch.</span>
-            </div>
-          )}
-          <button
-            className="bf-focus bf-btn-primary"
-            disabled={busy}
-            onClick={() => void start()}
-            style={{
-              ...BARE_BUTTON,
-              height: 32,
-              borderRadius: 16,
-              background: C.accent,
-              color: C.accentInk,
-              fontSize: 13,
-              fontWeight: 500,
-              cursor: busy ? 'default' : 'pointer',
-              opacity: busy ? 0.6 : 1
-            }}
-          >
-            {busy ? 'Starting…' : 'Start babysitting'}
-          </button>
-        </div>
+        <StartPanel
+          chosen={chosen}
+          busy={busy}
+          preferred={props.budget}
+          budget={budget}
+          setBudget={setBudget}
+          permissions={permissions}
+          onClear={() => select([])}
+          onStart={() => void start()}
+        />
       )}
     </section>
   )
 }
 
 const lineOf = (pane: AgentPane, reads: Props['reads']): BabysitLine => babysitLine(pane.babysit!, reads[pane.taskId], AGENT_LIVE.has(pane.status))
+
+/** Links to the watch's chat, louder once the row is open. */
+function OpenChat({ full, onClick }: { full: boolean; onClick: () => void }) {
+  return (
+    <button
+      className="bf-focus bf-chat-text-btn"
+      style={full ? action(C.accent, { fontWeight: 500 }) : action()}
+      onClick={onClick}
+    >
+      Open chat
+    </button>
+  )
+}
+
+/** Why the watch waits: a failed read, a held push, or a refused merge. */
+const watchNote = (pane: AgentPane, errors: Props['errors']): string | undefined =>
+  errors[pane.taskId] || pane.babysit?.held || pane.babysit?.mergeRefused
+
 /** Keep going, Open chat, Pause, Worktree, Clean up and Stop: all of them once a row is open, the asks otherwise. */
 function WatchActions({ pane, full, props, setError }: { pane: AgentPane; full: boolean; props: Props; setError: (message: string) => void }) {
   const { cwd, errors } = props
@@ -439,8 +531,10 @@ function WatchActions({ pane, full, props, setError }: { pane: AgentPane; full: 
   const watch = pane.babysit
   if (!watch) return null
   const on = watch.state.status === 'watching'
-  const note = errors[pane.taskId] || watch.held || watch.mergeRefused
+  const note = watchNote(pane, errors)
   const dir = watch.worktree
+  const live = full && on
+  const removable = !on && !!dir
   const cleanup = async () => {
     if (!dir) return
     const result = await window.farol.git.cleanupWatch(cwd, watch.pr, pane.taskId)
@@ -460,17 +554,8 @@ function WatchActions({ pane, full, props, setError }: { pane: AgentPane; full: 
         Keep going
       </button>
     ),
-    (full || exhausted || watch.held) && (
-      <button
-        key="chat"
-        className="bf-focus bf-chat-text-btn"
-        style={action(full ? C.accent : C.textMuted, full ? { fontWeight: 500 } : {})}
-        onClick={() => props.chat(pane)}
-      >
-        Open chat
-      </button>
-    ),
-    full && on && (
+    (full || exhausted || watch.held) && <OpenChat key="chat" full={full} onClick={() => props.chat(pane)} />,
+    live && (
       <button key="pause" className="bf-focus bf-chat-text-btn" style={action()} onClick={() => props.pause(pane, !watch.paused)}>
         {watch.paused ? 'Resume' : 'Pause'}
       </button>
@@ -480,12 +565,12 @@ function WatchActions({ pane, full, props, setError }: { pane: AgentPane; full: 
         Worktree
       </button>
     ),
-    !on && dir && !removing && (
+    removable && !removing && (
       <button key="cleanup" className="bf-focus bf-chat-text-btn" style={action()} onClick={() => setRemoving(true)}>
         Clean up
       </button>
     ),
-    full && on && (
+    live && (
       <button key="stop" className="bf-focus" style={action(C.red, { marginLeft: 'auto' })} onClick={() => props.stop(pane)}>
         Stop
       </button>
@@ -495,7 +580,7 @@ function WatchActions({ pane, full, props, setError }: { pane: AgentPane; full: 
     <>
       {note && <div style={text(12, C.yellow, { marginTop: 6 })}>{note}</div>}
       {!!items.length && <div style={{ display: 'flex', alignItems: 'center', gap: 14, marginTop: 8 }}>{items}</div>}
-      {!on && dir && removing && (
+      {removable && removing && (
         <div style={{ marginTop: 8, padding: '10px 12px', borderRadius: 8, background: C.sidebar, display: 'flex', flexDirection: 'column', gap: 8 }}>
           <span style={text(12, C.text)}>
             Remove its clean worktree? <span style={{ color: C.textMuted }}>The local branch stays.</span>
