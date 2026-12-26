@@ -5,6 +5,7 @@ import type {
   AgentTaskStatus,
   AiProvider,
   ApprovalDecision,
+  McpStartRequest,
   GitHookEvent,
   PipelineNode,
   PipelineTarget,
@@ -109,6 +110,8 @@ export interface AgentApprovalCard {
   toolName: string
   /** The developer's MCP server the tool belongs to, when it is one of theirs. */
   server?: string
+  /** Set when the request is to start the MCP server `toolName`. */
+  mcpStart?: McpStartRequest
   detail?: string
   decision?: ApprovalDecision
 }

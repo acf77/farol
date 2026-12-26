@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest'
 import fc from 'fast-check'
 import { allowedTarget, validWatchTarget, type RepositoryPr } from '../pr-target'
-import { prTargetRefusal, type GitAction } from '../git-action'
+import { parseGitAction, prTargetRefusal, type GitAction } from '../git-action'
 import {
   babysitStep,
   extendBabysit,
@@ -24,6 +24,9 @@ const requests: fc.Arbitrary<GitAction> = fc.oneof(
   fc.constantFrom<GitAction>(
     { action: 'create_pr' },
     { action: 'pr_view' },
+    { action: 'pr_list' },
+    { action: 'issue_list' },
+    { action: 'issue_view', number: 3 },
     { action: 'pr_comments' },
     { action: 'edit_pr', title: 't' },
     { action: 'comment_pr', body: 'b' },
@@ -55,6 +58,15 @@ describe('pull request target policy against FarolPr.dfy', () => {
         if (request.action === 'ci_log' && !refusal) expect(pr?.jobs).toContain(request.job)
         // ViewAlwaysAnswers, OtherGitUntouched
         if (!['create_pr', ...NEEDS_OPEN].includes(request.action)) expect(refusal).toBeUndefined()
+      })
+    )
+  })
+
+  it('lets only reads name a pull request (WritesStayOnOwnPr)', () => {
+    fc.assert(
+      fc.property(requests, fc.integer({ min: 1 }), (request, number) => {
+        const named = parseGitAction({ ...request, number })
+        expect('number' in named).toBe(['pr_view', 'pr_comments', 'ci_log', 'issue_view'].includes(request.action))
       })
     )
   })

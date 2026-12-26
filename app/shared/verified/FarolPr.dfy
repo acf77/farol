@@ -5,11 +5,13 @@
 //
 // What Farol does (and what this file models):
 //   * Repository watches use Permitted and Owns below to pin the selected revision and checkout.
-//   * Ordinary chat actions only touch the pull request whose head is the checked-out branch:
-//     none takes a pull request number. create_pr is refused while one is open; pr_comments,
-//     ci_log, edit_pr and comment_pr are refused while none is; ci_log reads only the log of a
-//     GitHub Actions job of that pull request's latest commit. pr_view always answers (it says
-//     when none is open). Other Git actions are not affected.
+//   * Ordinary chat writes only touch the pull request whose head is the checked-out branch:
+//     none takes a pull request number. The reads pr_view, pr_comments and ci_log take that one
+//     too, or another pull request of the repository when they name its number (TargetOf).
+//     create_pr is refused while one is open; pr_comments, ci_log, edit_pr and comment_pr are
+//     refused without a target; ci_log reads only the log of a GitHub Actions job of its target's
+//     latest commit. pr_view always answers (it says when none is open). Other Git actions,
+//     pr_list, issue_list and issue_view among them, are not affected.
 //   * Babysitting: Farol polls the pull request and feeds each snapshot to Step. The first watch is
 //     seeded with the comments already on the pull request, so only new ones wake it. It stops once
 //     the pull request is merged, closed or gone, the developer stops it, or a woken turn's push is
@@ -64,8 +66,10 @@
 //  22. NoMergeWhenStopped: a stopped, held or developer-stopped babysitter never merges.
 //  23. UnseenCommentBlocksMerge: a trusted comment Farol did not post and has not delivered keeps
 //      it from merging.
+//  24. WritesStayOnOwnPr: whatever number a request names, a write's target is the branch's own
+//      pull request.
 //
-// Theorems 1 to 5 are about prTargetRefusal, 6 to 19 about babysitStep, seedBabysit, stopBabysit
+// Theorems 1 to 5 are about prTargetRefusal, 24 about parseGitAction, which drops a write's number, 6 to 19 about babysitStep, seedBabysit, stopBabysit
 // and extendBabysit, and 20 to 23 about mergeReady, which pr-properties.test.ts checks (BoundedWakes and RunWakes over
 // random snapshot sequences). Hold is the state useBabysit sets when a push fails; the test checks
 // that Step leaves a held state alone; src/hooks/useBabysit.test.ts checks that the hook sets
@@ -75,7 +79,7 @@
 //
 // Assumed, not proved:
 //   * The pull request Farol passes as the target is the open one whose head is the checked-out
-//     branch, and `jobs` are the GitHub Actions job ids among its latest commit's checks.
+//     branch, or for a read that names a number that one, and `jobs` are the GitHub Actions job ids among its latest commit's checks.
 //   * `trusted` is GitHub's authorAssociation OWNER, MEMBER or COLLABORATOR. `own` means the
 //     comment's id is one Farol posted through comment_pr: Farol comments as the signed-in user,
 //     so authorship cannot tell its comments from the developer's, and Farol must record the ids.
@@ -116,6 +120,14 @@ module FarolPr {
   datatype TargetRefusal = AlreadyOpen | NoneOpen | NotItsJob
 
   predicate NeedsOpen(k: PrKind) { k == PrComments || k.CiLog? || k == EditPr || k == CommentPr }
+
+  // The reads that may name a pull request by number; parseGitAction drops a number from any other.
+  predicate MayName(k: PrKind) { k == PrView || k == PrComments || k.CiLog? }
+
+  // The pull request an action is about: the one it names, when it may, else the branch's open one.
+  function TargetOf(k: PrKind, named: Option<Target>, own: Option<Target>): Option<Target> {
+    if MayName(k) && named.Some? then named else own
+  }
 
   // prTargetRefusal(request, pr)
   function TargetRefused(k: PrKind, t: Option<Target>): Option<TargetRefusal> {
@@ -246,6 +258,13 @@ module FarolPr {
 
   lemma OtherGitUntouched(t: Option<Target>)
     ensures TargetRefused(OtherGit, t).None?
+  {
+  }
+
+  // 24. A write never leaves the branch's own pull request, whatever number the request names.
+  lemma WritesStayOnOwnPr(k: PrKind, named: Option<Target>, own: Option<Target>)
+    requires k == CreatePr || k == EditPr || k == CommentPr
+    ensures TargetOf(k, named, own) == own
   {
   }
 

@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import fc from 'fast-check'
-import { approvalAnswer, autoApproves, isApprovalChoice, mcpApprovalDetail } from '../approval'
+import { approvalAnswer, approvalChoiceRefusal, autoApproves, isApprovalChoice, mcpApprovalDetail } from '../approval'
 import { gitActionRefusal, isGitReadAction, type GitAction } from '../git-action'
 
 const actions: GitAction[] = [
@@ -16,6 +16,9 @@ const actions: GitAction[] = [
   { action: 'push' },
   { action: 'create_pr' },
   { action: 'pr_view' },
+  { action: 'pr_list' },
+  { action: 'issue_list' },
+  { action: 'issue_view', number: 3 },
   { action: 'pr_comments' },
   { action: 'ci_log', job: 1 },
   { action: 'edit_pr', title: 't' },
@@ -29,6 +32,16 @@ describe('approvals and Git policy against FarolApproval.dfy', () => {
       expect(isApprovalChoice(decision)).toBe(decision !== 'expired')
     }
     expect(isApprovalChoice('always')).toBe(false)
+  })
+
+  it('takes `start` only to start an MCP server, and never as leave to run a tool', () => {
+    expect(isApprovalChoice('start')).toBe(true)
+    expect(approvalAnswer('start').allow).toBe(false)
+    const decisions = ['once', 'chat', 'server', 'start', 'deny'] as const
+    const accepted = (request: Parameters<typeof approvalChoiceRefusal>[0]) => decisions.filter((d) => !approvalChoiceRefusal(request, d))
+    expect(accepted({})).toEqual(['once', 'chat', 'deny'])
+    expect(accepted({ server: 'paper' })).toEqual(['once', 'chat', 'server', 'deny'])
+    expect(accepted({ mcpStart: {} })).toEqual(['start', 'deny'])
   })
 
   it("shows only the argument names of a developer MCP tool's input, never a value", () => {

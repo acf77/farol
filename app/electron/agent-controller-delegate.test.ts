@@ -748,6 +748,78 @@ describe('AgentController.delegate', () => {
     const pending = (events: AgentTaskEvent[]) =>
       events.filter((e): e is Extract<AgentTaskEvent, { kind: 'approval' }> => e.kind === 'approval' && !e.decision)
 
+    it('asks in the chat before it starts an MCP server, and takes only that answer', async () => {
+      const start = (c: AgentController, name: string, more = {}) =>
+        c.confirmMcpStart({ name, entry: { command: 'paper', args: ['--key=s3cret'] }, cwd: '/work', taskId: 'task-1', ...more }, native)
+      const native = vi.fn(async (): Promise<boolean | undefined> => true)
+      const stop = new AbortController()
+      const { controller, events, answers } = asking(async (c) => {
+        const asked: unknown[] = []
+        const answer = async (decision: 'start' | 'deny' | 'once') => c.respondApproval('task-1', pending(events).at(-1)!.requestId, decision)
+        const yes = start(c, 'paper')
+        expect(pending(events).at(-1)).toMatchObject({ toolName: 'paper', mcpStart: { folder: '/work' }, detail: 'Runs: paper with 1 argument' })
+        // An answer for a tool does not start a server, and the request goes on waiting.
+        expect(await answer('once')).toMatchObject({ ok: false })
+        expect(native).not.toHaveBeenCalled()
+        expect(await answer('start')).toEqual({ ok: true })
+        asked.push(await yes)
+        const no = start(c, 'notes')
+        await answer('deny')
+        asked.push(await no)
+        // Chat alone starts nothing: a no in the native dialog, or none, is what counts.
+        expect(native).toHaveBeenCalledTimes(1)
+        for (const said of [false, undefined]) {
+          native.mockResolvedValueOnce(said)
+          const over = start(c, 'over')
+          await answer('start')
+          asked.push(await over)
+        }
+        // A dialog that fails still closes the request.
+        native.mockRejectedValueOnce(new Error('no window'))
+        const broken = start(c, 'broken')
+        await answer('start')
+        asked.push(await broken)
+        const tool = c.requestApproval('task-1', { toolName: 'Bash', input: { command: 'ls' } })
+        await vi.waitFor(() => expect(pending(events).at(-1)!.toolName).toBe('Bash'))
+        expect(await answer('start')).toMatchObject({ ok: false })
+        await answer('deny')
+        await tool
+        asked.push(await start(c, 'local', { refused: 'Use an absolute path.' }))
+        const taken = start(c, 'slow', { signal: stop.signal })
+        stop.abort()
+        asked.push(await taken, await start(c, 'none', { taskId: 'gone' }))
+        return asked
+      })
+      controller.start({ ...request(), autoApprove: false })
+      await vi.waitFor(() => expect(completed(events)).toBe(true))
+      expect(answers).toEqual([[true, false, false, undefined, undefined, false, undefined, undefined]])
+      expect(JSON.stringify(events)).not.toContain('s3cret')
+      const closed = events.filter((e) => e.kind === 'approval' && e.decision).map((e) => e.kind === 'approval' && [e.toolName, e.decision])
+      expect(closed).toEqual([['paper', 'start'], ['notes', 'deny'], ['over', 'deny'], ['over', 'expired'], ['broken', 'expired'], ['Bash', 'deny'], ['local', 'deny'], ['slow', 'expired']])
+    })
+
+    it('closes a server start once, before the chat is cancelled, when it is stopped with the system dialog open', async () => {
+      let say!: (yes: boolean) => void
+      const native = vi.fn(() => new Promise<boolean>((resolve) => (say = resolve)))
+      const { controller, events, answers } = asking(async (c) => {
+        const started = c.confirmMcpStart({ name: 'paper', entry: { command: 'paper' }, cwd: '/work', taskId: 'task-1' }, native)
+        const { requestId } = pending(events)[0]
+        expect(c.respondApproval('task-1', requestId, 'start')).toEqual({ ok: true })
+        // Until the dialog is answered nothing is settled, and Chat can answer nothing more.
+        for (const again of ['start', 'deny'] as const) expect(c.respondApproval('task-1', requestId, again)).toMatchObject({ ok: false })
+        expect(native).toHaveBeenCalledTimes(1)
+        expect(events.some((e) => e.kind === 'approval' && e.decision)).toBe(false)
+        c.cancel('task-1')
+        say(true)
+        return started
+      })
+      controller.start(request())
+      await vi.waitFor(() => expect(answers).toEqual([undefined]))
+      const ends = events.flatMap((e) => (e.kind === 'approval' && e.decision) || (e.kind === 'status' && e.status === 'cancelled' && e.status) || [])
+      expect(ends.slice(0, 2)).toEqual(['expired', 'cancelled'])
+      expect(ends.filter((end) => end !== 'cancelled')).toHaveLength(1)
+    })
+
     it("always asks for a developer MCP tool, allows its whole server on request, and refuses any other prompt without Ask first", async () => {
       const events: AgentTaskEvent[] = []
       const answers: unknown[] = []

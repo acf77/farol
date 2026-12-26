@@ -53,6 +53,9 @@
 //     server a tool name belongs to, None for a built-in or Farol's own.
 //   * The refusals checked before a request waits (managedToolRefusal, writeApprovalRefusal) are
 //     outside this model.
+//   * A request to start one of the developer's MCP servers (confirmMcpStart) waits in the same map and
+//     expires with it, but takes only `start` or `deny` (approvalChoiceRefusal) and grants no tool or
+//     server, so Settle does not describe it: `start` only opens the main process's own dialog, whose answer decides. A tool request never takes `start`.
 
 module FarolApproval {
 

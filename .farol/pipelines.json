@@ -91,7 +91,7 @@
           "n3",
           "n5"
         ],
-        "gate": false,
+        "gate": true,
         "x": 229,
         "y": 471
       }

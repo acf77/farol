@@ -1,6 +1,7 @@
 /**
  * Git actions an agent asks Farol to perform instead of running git or gh itself: status,
- * commit, push, and the branch's pull request (open, read, edit, comment, read its CI logs).
+ * commit, push, the branch's pull request (open, read, edit, comment, read its CI logs), and
+ * reading the repository's other pull requests and its issues.
  * Farol does them inside the app, so a Git hook pipeline can gate them and the Git panel
  * shows them. Managed Chat asks with a `FAROL_GIT:` line; any other agent uses the matching
  * MCP tool.
@@ -19,19 +20,28 @@ export type GitAction =
   | { action: 'commit'; message: string; files?: string[] }
   | { action: 'push' }
   | { action: 'create_pr'; base?: string; title?: string; body?: string }
-  /** The branch's open pull request: title, description, state, review decision, and its checks with their job ids. */
-  | { action: 'pr_view' }
-  /** The open pull request's conversation, reviews and unresolved review threads. */
-  | { action: 'pr_comments' }
+  /** The repository's open pull requests. */
+  | { action: 'pr_list' }
+  /**
+   * A pull request's title, description, state, review decision, and its checks with their job ids. The three
+   * pull request reads take the branch's open pull request, or any other of the repository by its `number`.
+   */
+  | { action: 'pr_view'; number?: number }
+  /** The pull request's conversation, reviews and unresolved review threads. */
+  | { action: 'pr_comments'; number?: number }
   /** The log of one GitHub Actions job of the pull request's latest commit, named by the job id `pr_view` lists. */
-  | { action: 'ci_log'; job: number }
+  | { action: 'ci_log'; job: number; number?: number }
+  /** The repository's open issues. */
+  | { action: 'issue_list' }
+  /** One issue with its comments. */
+  | { action: 'issue_view'; number: number }
   /** Change the open pull request's title, description or base. */
   | { action: 'edit_pr'; title?: string; body?: string; base?: string }
   /** Comment on the open pull request, or reply in the review thread of comment `replyTo`. */
   | { action: 'comment_pr'; body: string; replyTo?: number }
 
-const READ_ACTIONS: readonly GitAction['action'][] = ['status', 'diff', 'log', 'show', 'pr_view', 'pr_comments', 'ci_log']
-const GITHUB_ACTIONS: readonly GitAction['action'][] = ['create_pr', 'pr_view', 'pr_comments', 'ci_log', 'edit_pr', 'comment_pr']
+const READ_ACTIONS: readonly GitAction['action'][] = ['status', 'diff', 'log', 'show', 'pr_list', 'pr_view', 'pr_comments', 'ci_log', 'issue_list', 'issue_view']
+const GITHUB_ACTIONS: readonly GitAction['action'][] = ['create_pr', 'pr_list', 'pr_view', 'pr_comments', 'ci_log', 'edit_pr', 'comment_pr', 'issue_list', 'issue_view']
 /** These act on the branch's open pull request and have nothing to act on without one. */
 const NEEDS_OPEN_PR: readonly GitAction['action'][] = ['pr_comments', 'ci_log', 'edit_pr', 'comment_pr']
 
@@ -45,7 +55,7 @@ export function isGitHubAction(request: GitAction): boolean {
   return GITHUB_ACTIONS.includes(request.action)
 }
 
-/** The checked-out branch's open pull request, as a pull request action needs it. */
+/** The pull request an action is about: the checked-out branch's open one, or the one a read names by number. */
 export interface PrTarget {
   number: number
   /** Ids of the GitHub Actions jobs among its latest commit's checks: the logs `ci_log` may read. */
@@ -53,10 +63,10 @@ export interface PrTarget {
 }
 
 /**
- * Why a pull request action is refused once Farol knows the branch's open pull request (`pr`,
- * undefined when none is open), or undefined when it may run. An action only ever touches the
- * pull request whose head is the checked-out branch: none takes a pull request number, a second
- * one is never opened, and a CI log is read only for a job of that pull request's latest commit.
+ * Why a pull request action is refused once Farol knows its pull request (`pr`, undefined when the
+ * branch has none open), or undefined when it may run. A write only ever touches the pull request
+ * whose head is the checked-out branch: none takes a number, and a second one is never opened. A read
+ * may name another by number, and a CI log is read only for a job of its pull request's latest commit.
  */
 export function prTargetRefusal(request: GitAction, pr: PrTarget | undefined): GitActionResult | undefined {
   if (request.action === 'create_pr' && pr) {
@@ -165,11 +175,14 @@ function parsePullRequestAction(raw: Record<string, unknown>): GitAction | { err
   switch (raw.action) {
     case 'create_pr':
       return { action: 'create_pr', ...pr }
+    case 'pr_list':
+    case 'issue_list':
+      return { action: raw.action }
     case 'pr_view':
     case 'pr_comments':
-      return { action: raw.action }
     case 'ci_log':
-      return id(raw.job) ? { action: 'ci_log', job: raw.job as number } : { error: 'ci_log needs "job": a job id that pr_view lists.' }
+    case 'issue_view':
+      return parseNumberedRead(raw.action, raw)
     case 'edit_pr':
       if (!Object.keys(pr).length) return { error: 'edit_pr needs a "title", "body" or "base" to change.' }
       if (pr.base && !isSafeBranchName(pr.base)) return { error: `"${pr.base}" is not a valid base branch name.` }
@@ -182,9 +195,22 @@ function parsePullRequestAction(raw: Record<string, unknown>): GitAction | { err
     }
     default:
       return {
-        error: `Unknown Git action ${JSON.stringify(raw.action)}; use status, diff, log, show, commit, push, create_pr, pr_view, pr_comments, ci_log, edit_pr or comment_pr.`
+        error: `Unknown Git action ${JSON.stringify(raw.action)}; use status, diff, log, show, commit, push, create_pr, pr_list, pr_view, pr_comments, ci_log, edit_pr, comment_pr, issue_list or issue_view.`
       }
   }
+}
+
+/** A read of one pull request or issue. Only an issue must be named: a pull request without a number is the branch's. */
+function parseNumberedRead(
+  action: 'pr_view' | 'pr_comments' | 'ci_log' | 'issue_view',
+  raw: Record<string, unknown>
+): GitAction | { error: string } {
+  if (raw.number !== undefined && !id(raw.number)) return { error: `"number" in ${action} is a pull request or issue number.` }
+  const number = raw.number as number | undefined
+  if (action === 'issue_view') return number === undefined ? { error: 'issue_view needs "number": an issue number that issue_list lists.' } : { action, number }
+  const named = number === undefined ? {} : { number }
+  if (action !== 'ci_log') return { action, ...named }
+  return id(raw.job) ? { action, job: raw.job as number, ...named } : { error: 'ci_log needs "job": a job id that pr_view lists.' }
 }
 
 /**
@@ -242,11 +268,14 @@ export const GIT_ACTION_NAMES: Record<GitActionEvent['action'], string> = {
   commit: 'commit',
   push: 'push',
   create_pr: 'pull request',
+  pr_list: 'pull request list',
   pr_view: 'pull request view',
   pr_comments: 'pull request comments',
   ci_log: 'CI log',
   edit_pr: 'pull request edit',
-  comment_pr: 'pull request comment'
+  comment_pr: 'pull request comment',
+  issue_list: 'issue list',
+  issue_view: 'issue view'
 }
 
 /** The Git log's name for an action. */

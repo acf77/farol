@@ -175,7 +175,10 @@ export interface TodoSnapshot {
 
 export interface GitActionEvent {
   projectPath: string
-  action: 'status' | 'diff' | 'log' | 'show' | 'commit' | 'push' | 'create_pr' | 'pr_view' | 'pr_comments' | 'ci_log' | 'edit_pr' | 'comment_pr'
+  action:
+    | 'status' | 'diff' | 'log' | 'show' | 'commit' | 'push'
+    | 'create_pr' | 'pr_list' | 'pr_view' | 'pr_comments' | 'ci_log' | 'edit_pr' | 'comment_pr'
+    | 'issue_list' | 'issue_view'
   ok: boolean
   message: string
   /** The id of the comment a comment_pr made, when GitHub said it. */
@@ -371,8 +374,19 @@ export type AgentTaskStatus =
 /** Statuses that mean the agent is still in flight. */
 export const AGENT_LIVE: ReadonlySet<string> = new Set(['working', 'validating', 'repairing'])
 
-/** How the developer answered an approval request; `expired` when nobody can answer any more. */
-export type ApprovalDecision = 'once' | 'chat' | 'server' | 'deny' | 'expired'
+/**
+ * How the developer answered an approval request; `expired` when nobody can answer any more. `start` answers
+ * only a request to start an MCP server (`mcpStart`), which takes nothing else but `deny`.
+ */
+export type ApprovalDecision = 'once' | 'chat' | 'server' | 'start' | 'deny' | 'expired'
+
+/** Farol asks to start one of the developer's MCP servers for a chat, or says why it does not. */
+export interface McpStartRequest {
+  /** The checkout the server would start for. */
+  folder: string
+  /** Why it is never started; the request then comes already declined. */
+  refused?: string
+}
 
 /** One piece of work for a subagent, as the agent's `delegate` or `delegate_many` call states it. */
 export interface DelegateTask {
@@ -510,6 +524,8 @@ export type AgentTaskEvent =
       toolName: string
       /** The developer's MCP server the tool belongs to: `server` then allows all its tools for the chat. */
       server?: string
+      /** Set when the request is to start the MCP server `toolName`, not to run a tool. */
+      mcpStart?: McpStartRequest
       detail?: string
       decision?: ApprovalDecision
     }

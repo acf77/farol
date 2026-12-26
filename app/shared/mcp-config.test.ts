@@ -12,6 +12,7 @@ import {
   servesPipelineTools,
   mcpLaunchEntry,
   mcpRelativePath,
+  mcpServerOutline,
   mcpServerSummary
 } from './mcp-config'
 import { socketPathFor, takeLines } from './bridge'
@@ -219,6 +220,21 @@ describe('mcpServerSummary', () => {
     const http = mcpServerSummary({ type: 'http', url: 'https://mcp.test', headers: { Authorization: 'Bearer SECRET' } })
     expect(http).toBe('Connects to: "https://mcp.test"\nSends headers: "Authorization"')
     expect(mcpServerSummary('nonsense')).toMatch(/no program or address/)
+  })
+
+  it("gives the app's window no argument, and no part of an address but its host", () => {
+    expect(mcpServerOutline({ command: '/opt/bin/npx', args: ['-y', '--key=SECRET'], env: { PAPER_KEY: 'SECRET' } })).toBe(
+      'Runs: npx with 2 arguments\nSets: "PAPER_KEY"'
+    )
+    expect(mcpServerOutline({ command: 'paper' })).toBe('Runs: paper')
+    const http = mcpServerOutline({ type: 'http', url: 'https://user:SECRET@mcp.test/SECRET?key=SECRET', headers: { Authorization: 'Bearer SECRET' } })
+    expect(http).toBe('Connects to: mcp.test\nSends headers: "Authorization"')
+    expect(mcpServerOutline({ type: 'http', url: 'SECRET' })).toBe('Connects to: an address')
+    // A key put where a program or a name belongs is not shown either.
+    for (const command of ['paper --token=SECRET', '/opt/paper --token=SECRET', 'TOKEN=SECRET paper', '/opt/', '/opt/paper --url=https://example.test/SECRET', '/opt/paper?key=/SECRET', 'https://example.test/SECRET']) {
+      expect(mcpServerOutline({ command })).toBe('Runs: a program')
+    }
+    expect(mcpServerOutline({ command: 'paper', env: { 'TOKEN=SECRET': '', HOME: '/x' } })).toBe('Runs: paper\nSets: "another name" "HOME"')
   })
 })
 

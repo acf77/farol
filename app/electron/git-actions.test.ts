@@ -7,6 +7,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const github = vi.hoisted(() => ({
   createPullRequest: vi.fn(),
   openPullRequest: vi.fn(),
+  pullRequestByNumber: vi.fn(),
+  openPullRequests: vi.fn(),
+  openIssues: vi.fn(),
+  issueDetail: vi.fn(),
   pullRequestComments: vi.fn(),
   jobLog: vi.fn(),
   editPullRequest: vi.fn(),
@@ -361,6 +365,78 @@ describe('performGitAction', () => {
     expect(view.message).toContain('job 77')
   })
 
+  it('reads another pull request by its number, and only the logs of its own jobs', async () => {
+    const repo = cleanRepo()
+    const root = fs.realpathSync(repo)
+    github.pullRequestByNumber.mockResolvedValue({ ok: true, value: { ...OPEN_PR, repo: 'acme/repo', number: 40, author: 'guest', association: 'NONE' } })
+    github.pullRequestComments.mockResolvedValue({ ok: true, value: { comments: [], reviews: [], threads: [], omitted: { comments: 0, reviews: 0, threads: 0 } } })
+    github.jobLog.mockResolvedValue({ ok: true, value: 'boom\n' })
+    const view = await performGitAction(repo, { action: 'pr_view', number: 40 }, repo)
+    expect(view).toMatchObject({ ok: true, message: expect.stringContaining('#40 Add things') })
+    // Someone without write access wrote it, so its description is marked as data.
+    expect(view.message).toContain('Untrusted')
+    expect((await performGitAction(repo, { action: 'pr_comments', number: 40 }, repo)).ok).toBe(true)
+    expect(github.pullRequestComments).toHaveBeenCalledWith(root, 40, 'acme/repo', undefined)
+    expect((await performGitAction(repo, { action: 'ci_log', job: 77, number: 40 }, repo)).ok).toBe(true)
+    // The repository the pull request was found in, not whichever one gh defaults to.
+    expect(github.jobLog).toHaveBeenCalledWith(root, 77, 'acme/repo', undefined)
+    await expect(performGitAction(repo, { action: 'ci_log', job: 78, number: 40 }, repo)).resolves.toMatchObject({ ok: false, refused: true })
+    expect(openPullRequest).not.toHaveBeenCalled()
+  })
+
+  it('lists open pull requests and issues, and reads one issue', async () => {
+    const repo = cleanRepo()
+    const row = { number: 5, title: 'Crash on start', author: 'guest', updatedAt: '2026-01-02T00:00:00Z' }
+    github.openPullRequests.mockResolvedValue({ ok: true, value: { items: [], omitted: 0 } })
+    github.openIssues.mockResolvedValue({ ok: true, value: { items: [row], omitted: 2 } })
+    github.issueDetail.mockResolvedValueOnce({ ok: false, message: 'Issue #6 was not found.' })
+    await expect(performGitAction(repo, { action: 'pr_list' }, repo)).resolves.toEqual({ ok: true, message: 'No open pull requests.' })
+    const issues = await performGitAction(repo, { action: 'issue_list' }, repo)
+    expect(issues.message).toContain('3 open issues')
+    expect(issues.message).toContain('#5 Crash on start')
+    await expect(performGitAction(repo, { action: 'issue_view', number: 6 }, repo)).resolves.toMatchObject({ ok: false, message: 'Issue #6 was not found.' })
+    expect(github.issueDetail).toHaveBeenCalledWith(fs.realpathSync(repo), 6, undefined)
+  })
+
+  it('ends a GitHub read with the turn: drops what a stopped one found, and asks nothing after', async () => {
+    const repo = cleanRepo()
+    const stop = new AbortController()
+    const scope = { branch: 'main', tree: undefined, signal: stop.signal }
+    github.openIssues.mockClear()
+    github.openIssues.mockImplementationOnce(async () => {
+      stop.abort()
+      return { ok: true, value: { items: [], omitted: 0 } }
+    })
+    await expect(performGitAction(repo, { action: 'issue_list' }, repo, scope)).resolves.toMatchObject({ ok: false, refused: true })
+    expect(github.openIssues).toHaveBeenCalledWith(fs.realpathSync(repo), stop.signal)
+    github.pullRequestByNumber.mockClear()
+    for (const action of [{ action: 'issue_list' }, { action: 'pr_view', number: 40 }] as const) {
+      await expect(performGitAction(repo, action, repo, scope)).resolves.toMatchObject({ ok: false, refused: true })
+    }
+    expect(github.openIssues).toHaveBeenCalledTimes(1)
+    expect(github.pullRequestByNumber).not.toHaveBeenCalled()
+  })
+
+  it("stops the lookup of the branch's pull request with the turn, and changes nothing after it", async () => {
+    const repo = cleanRepo()
+    for (const action of [
+      { action: 'pr_view' },
+      { action: 'ci_log', job: 77 },
+      { action: 'comment_pr', body: 'hi' },
+      { action: 'edit_pr', title: 'T' },
+      { action: 'create_pr' }
+    ] as const) {
+      const stop = new AbortController()
+      openPullRequest.mockImplementationOnce(async () => {
+        stop.abort()
+        return { ok: true, value: action.action === 'create_pr' ? undefined : OPEN_PR }
+      })
+      await expect(performGitAction(repo, action, repo, { branch: 'main', tree: undefined, signal: stop.signal })).resolves.toMatchObject({ ok: false, refused: true })
+      expect(openPullRequest).toHaveBeenLastCalledWith(fs.realpathSync(repo), stop.signal)
+    }
+    for (const change of [createPullRequest, github.commentOnPullRequest, github.editPullRequest, github.jobLog]) expect(change).not.toHaveBeenCalled()
+  })
+
   it('refuses to comment on or edit a pull request when none is open', async () => {
     const repo = cleanRepo()
     for (const action of [
@@ -385,7 +461,7 @@ describe('performGitAction', () => {
     const read = await performGitAction(repo, { action: 'ci_log', job: 77 }, repo)
     expect(read.ok).toBe(true)
     expect(read.message).toContain('##[error]boom')
-    expect(github.jobLog).toHaveBeenCalledWith(fs.realpathSync(repo), 77)
+    expect(github.jobLog).toHaveBeenCalledWith(fs.realpathSync(repo), 77, undefined, undefined)
   })
 
   it('edits and comments on the open pull request, and names the new comment', async () => {
@@ -400,7 +476,7 @@ describe('performGitAction', () => {
     expect(github.editPullRequest).toHaveBeenCalledWith(fs.realpathSync(repo), 12, { body: 'New' })
     const res = await performGitAction(repo, { action: 'comment_pr', body: 'Fixed.', replyTo: 400 }, repo)
     expect(res).toEqual({ ok: true, commentId: 501, message: `Replied to review comment 400 on pull request #12: comment 501, ${OPEN_PR.url}#discussion_r501` })
-    expect(github.commentOnPullRequest).toHaveBeenCalledWith(fs.realpathSync(repo), 12, 'Fixed.', 400)
+    expect(github.commentOnPullRequest).toHaveBeenCalledWith(fs.realpathSync(repo), 12, 'Fixed.', 400, undefined)
   })
 
   it('does not edit or comment once the checkout has left the branch the turn began on', async () => {

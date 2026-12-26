@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { ApprovalCard, ToolGroup } from './cards'
 import { AutoApproveChip } from './Composer'
-import { applyApprovalEvent } from '../../approval-chat'
+import { applyApprovalEvent, awaitsApproval } from '../../approval-chat'
 
 afterEach(cleanup)
 
@@ -32,6 +32,44 @@ describe('ApprovalCard', () => {
   it('names a subagent that asks', () => {
     render(<ApprovalCard card={{ ...ask, provider: 'claude', delegateId: 't:d1' }} onDecide={vi.fn()} />)
     expect(screen.getByText('Claude subagent asks to run Bash')).toBeTruthy()
+  })
+})
+
+describe('a request to start an MCP server', () => {
+  const start = {
+    requestId: 'r2',
+    provider: 'claude' as const,
+    toolName: 'paper',
+    detail: 'Runs: npx with 3 arguments\nSets: "TOKEN"',
+    mcpStart: { folder: '/work/app' }
+  }
+
+  it('shows what runs and where, and takes only start or not', () => {
+    const onDecide = vi.fn()
+    render(<ApprovalCard card={start} onDecide={onDecide} />)
+    expect(screen.getByRole('alert')).toBeTruthy()
+    expect(screen.getByText('Start your MCP server paper in this folder?')).toBeTruthy()
+    for (const text of ['Runs', 'npx with 3 arguments', 'Sets', '"TOKEN"', 'Folder', '/work/app']) expect(screen.getByText(text)).toBeTruthy()
+    for (const button of screen.getAllByRole('button')) fireEvent.click(button)
+    expect(onDecide.mock.calls).toEqual([['start'], ['deny']])
+  })
+
+  it('keeps only the name in the saved text and the answered line', () => {
+    const event = { kind: 'approval' as const, taskId: 't', ...start }
+    const asked = applyApprovalEvent([], event)
+    expect(asked[0].text).toBe('Farol asks to start: MCP server paper')
+    expect(awaitsApproval(asked)).toBe(true)
+    const answered = applyApprovalEvent(asked, { ...event, decision: 'start' })
+    expect(answered[0].text).toBe('Allowed to start in this folder: MCP server paper')
+    expect(awaitsApproval(answered)).toBe(false)
+    const { container } = render(<ApprovalCard card={answered[0].approval!} />)
+    expect(container.textContent).toBe('Allowed to start in this folderpaper')
+  })
+
+  it('says why Farol never starts one', () => {
+    render(<ApprovalCard card={{ ...start, detail: undefined, decision: 'deny', mcpStart: { folder: '/w', refused: 'Use an absolute path.' } }} />)
+    expect(screen.getByText('Farol does not start')).toBeTruthy()
+    expect(screen.getByText('Use an absolute path.')).toBeTruthy()
   })
 })
 

@@ -1,7 +1,8 @@
 import { useState } from 'react'
 import type { AiProvider, ApprovalDecision } from '@shared/types'
 import { AI_LABELS, aiModelLabel, aiSelectionLabel } from '@shared/ai'
-import type { AgentMessage, AgentPipelineStep, AgentToolCard } from '../../types'
+import type { AgentApprovalCard, AgentMessage, AgentPipelineStep, AgentToolCard } from '../../types'
+import { decidedText } from '../../approval-chat'
 import { formatElapsed, toolElapsed, toolKind, toolLabel, toolPreview, toolTitle, type ToolKind } from '../../tool-groups'
 import { C, MONO, ELLIPSIS, BARE_BUTTON } from '../../theme'
 import { stripControlMarkers } from '../../markdown'
@@ -316,67 +317,103 @@ export function BabysitCard({ card, defaultOpen = false }: { card: NonNullable<A
   )
 }
 
-const DECIDED = {
-  once: 'Allowed once',
-  chat: 'Allowed for this chat',
-  server: 'Allowed with every tool of its server for this chat',
-  deny: 'Declined',
-  expired: 'No longer waiting'
-} as const
-
 export type ApprovalChoice = Exclude<ApprovalDecision, 'expired'>
 
-/**
- * The agent wants to run a tool that asks first (auto-approve is off, or it is one of the developer's MCP tools). Claude is paused on
- * this until the developer answers; once answered it shrinks to one line.
- */
-export function ApprovalCard({
-  card,
-  onDecide
-}: {
-  card: NonNullable<AgentMessage['approval']>
-  onDecide?: (decision: ApprovalChoice) => void
-}) {
-  const who = `${AI_LABELS[card.provider]}${card.delegateId ? ' subagent' : ''}`
-  if (card.decision) {
-    return (
-      <div style={{ display: 'flex', alignItems: 'center', gap: 9, minWidth: 0, fontSize: 12, color: C.faint }}>
-        <span style={{ flex: 'none', color: card.decision === 'deny' ? C.red : undefined }}>{DECIDED[card.decision]}</span>
-        <span style={{ flex: 'none', fontFamily: MONO, fontSize: 11.5, color: C.textRow }}>{card.toolName}</span>
-        {card.detail && (
-          <span title={card.detail} style={{ minWidth: 0, fontFamily: MONO, fontSize: 11, ...ELLIPSIS }}>
-            {card.detail}
-          </span>
-        )}
-      </div>
-    )
-  }
+const approvalNote: React.CSSProperties = { fontSize: 13, lineHeight: '20px', fontWeight: 300, color: C.textMuted }
+const approvalCode: React.CSSProperties = {
+  flex: 1, minWidth: 0, fontFamily: MONO, fontSize: 12, lineHeight: '20px', color: C.text, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', userSelect: 'text'
+}
+const pill: React.CSSProperties = { height: 28, padding: '0 14px', borderRadius: 14 }
+
+/** A request once it is settled: one line, with the reason under it when Farol itself refused. */
+function DecidedApproval({ card, decision }: { card: AgentApprovalCard; decision: ApprovalDecision }) {
+  const mark = decision === 'deny' ? 'fail' : decision === 'expired' ? 'cancelled' : 'pass'
+  const detail = card.mcpStart ? undefined : card.detail
   return (
-    <ChatCard title={`${who} asks to run ${card.toolName}`}>
-      <div role="alert" style={{ padding: '10px 14px', display: 'flex', flexDirection: 'column', gap: 10, minWidth: 0 }}>
-        {card.detail && (
-          <pre style={{ margin: 0, fontFamily: MONO, fontSize: 11.5, color: C.textRow, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', userSelect: 'text' }}>
-            {card.detail}
-          </pre>
+    <div style={{ display: 'flex', alignItems: 'flex-start', gap: 14, minWidth: 0, fontSize: 14, lineHeight: '20px' }}>
+      <span aria-hidden style={{ flex: 'none', paddingTop: 2 }}><StatusGlyph status={mark} /></span>
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <div style={{ display: 'flex', gap: 8, minWidth: 0, fontWeight: 300, color: C.textMuted }}>
+          <span style={{ flex: 'none', fontWeight: 400, color: C.text }}>{decidedText({ ...card, decision })}</span>
+          <span style={{ flex: detail ? 'none' : '0 1 auto', ...ELLIPSIS }}>{card.toolName}</span>
+          {detail && <span title={detail} style={{ minWidth: 0, fontFamily: MONO, fontSize: 12, color: C.faint, ...ELLIPSIS }}>{detail}</span>}
+        </div>
+        {card.mcpStart?.refused && <div style={approvalNote}>{card.mcpStart.refused}</div>}
+      </div>
+    </div>
+  )
+}
+
+/** What starting a server runs, without its arguments, and where: each line of its summary is `Name: value`. */
+function ServerFacts({ summary, folder }: { summary: string; folder: string }) {
+  const facts = summary.split('\n').map((line) => /^([A-Z][a-z ]+): (.*)$/.exec(line)?.slice(1) ?? ['', line])
+  return (
+    <>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+        {[...facts, ['Folder', folder]].map(([name, value], i) => (
+          <div key={i} style={{ display: 'flex', gap: 12 }}>
+            <span style={{ ...approvalNote, width: 88, flex: 'none' }}>{name}</span>
+            <span style={approvalCode}>{value}</span>
+          </div>
+        ))}
+      </div>
+      <span style={approvalNote}>
+        It starts with every Build turn here, outside Farol’s sandbox. Each of its tools still asks before it runs.
+        A system dialog shows the full command before the first start.
+      </span>
+    </>
+  )
+}
+
+/** The answers a request takes, the one to press first in front. */
+function approvalChoices(card: AgentApprovalCard): { decision: ApprovalChoice; label: string }[] {
+  if (card.mcpStart) return [{ decision: 'start', label: 'Start server…' }, { decision: 'deny', label: "Don't start" }]
+  return [
+    { decision: 'once', label: 'Allow once' },
+    { decision: 'chat', label: `Allow ${card.toolName} for this chat` },
+    ...(card.server ? [{ decision: 'server' as const, label: `Allow all ${card.server} tools for this chat` }] : []),
+    { decision: 'deny', label: 'Deny' }
+  ]
+}
+
+/**
+ * The turn is paused until the developer answers (Paper: "Chat · Approvals inline"): the agent wants to run
+ * a tool that asks first, or Farol is about to start one of the developer's MCP servers. Once answered it
+ * shrinks to one line.
+ */
+export function ApprovalCard({ card, onDecide }: { card: AgentApprovalCard; onDecide?: (decision: ApprovalChoice) => void }) {
+  if (card.decision) return <DecidedApproval card={card} decision={card.decision} />
+  const question = card.mcpStart
+    ? `Start your MCP server ${card.toolName} in this folder?`
+    : `${AI_LABELS[card.provider]}${card.delegateId ? ' subagent' : ''} asks to run ${card.toolName}`
+  return (
+    <div role="alert" style={{ display: 'flex', gap: 14, minWidth: 0, padding: '18px 20px 20px', borderRadius: 14, background: C.sidebar }}>
+      <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden style={{ flex: 'none', marginTop: 2 }}>
+        <circle cx="8" cy="8" r="6" fill="none" stroke={C.accent} strokeWidth="1.25" />
+        <path d="M6.5 6v4M9.5 6v4" fill="none" stroke={C.accent} strokeWidth="1.25" strokeLinecap="round" />
+      </svg>
+      <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 16 }}>
+        <span style={{ fontSize: 14, lineHeight: '20px', fontWeight: 500, color: C.text, overflowWrap: 'anywhere' }}>{question}</span>
+        {card.mcpStart ? (
+          <ServerFacts summary={card.detail ?? ''} folder={card.mcpStart.folder} />
+        ) : (
+          card.detail && <span style={approvalCode}>{card.detail}</span>
         )}
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-          <Button variant="primary" disabled={!onDecide} onClick={() => onDecide?.('once')}>
-            Allow once
-          </Button>
-          <Button disabled={!onDecide} onClick={() => onDecide?.('chat')}>
-            Allow {card.toolName} for this chat
-          </Button>
-          {card.server && (
-            <Button disabled={!onDecide} onClick={() => onDecide?.('server')}>
-              Allow all {card.server} tools for this chat
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, paddingTop: 4 }}>
+          {approvalChoices(card).map(({ decision, label }, i) => (
+            <Button
+              key={decision}
+              variant={i === 0 ? 'primary' : decision === 'deny' ? 'ghost' : 'secondary'}
+              disabled={!onDecide}
+              onClick={() => onDecide?.(decision)}
+              style={pill}
+            >
+              {label}
             </Button>
-          )}
-          <Button variant="ghost" disabled={!onDecide} onClick={() => onDecide?.('deny')}>
-            Deny
-          </Button>
+          ))}
         </div>
       </div>
-    </ChatCard>
+    </div>
   )
 }
 

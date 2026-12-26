@@ -66,6 +66,9 @@ describe('R4: Git is the chat agent’s (GitRefused, GitOnlyForChatAgent)', () =
     { action: 'log' },
     { action: 'show', ref: 'HEAD' },
     { action: 'pr_view' },
+    { action: 'pr_list' },
+    { action: 'issue_list' },
+    { action: 'issue_view', number: 3 },
     { action: 'pr_comments' },
     { action: 'ci_log', job: 1 }
   ]

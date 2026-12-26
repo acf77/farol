@@ -7,7 +7,7 @@
 
 import type { GitHubIssue, IssueFilter, IssueRepo } from '../shared/board-issues'
 import { isSafeBranchName } from '../shared/git-status'
-import type { PrComment, PrConversation, PrReview, PrThread } from '../shared/pull-request'
+import type { IssueDetail, PrComment, PrConversation, PrReview, PrThread, RepoItem, RepoList } from '../shared/pull-request'
 import { GitHubSignInRequired } from '../shared/remote'
 import type { MergeStrategy, RepositoryAccess } from '../shared/types'
 import { execCli } from './exec-cli'
@@ -53,6 +53,8 @@ export interface PullRequestView {
   url?: string
   isDraft?: boolean
   statusCheckRollup?: CheckRollup[] | null
+  author?: { login?: string } | null
+  authorAssociation?: string
 }
 
 /** The repository a branch belongs to, and where its pull requests live. */
@@ -77,10 +79,10 @@ export function parseGitHubRemote(url: string): { owner: string; repo: string } 
 }
 
 /** The checked-out branch and the GitHub repository its pull requests belong to. */
-export async function repoRef(cwd: string): Promise<RepoRef> {
+export async function repoRef(cwd: string, signal?: AbortSignal): Promise<RepoRef> {
   const [head, remotes] = await Promise.all([
-    execCli('git', cwd, ['rev-parse', '--abbrev-ref', 'HEAD'], GIT_TIMEOUT),
-    execCli('git', cwd, ['remote', '-v'], GIT_TIMEOUT)
+    execCli('git', cwd, ['rev-parse', '--abbrev-ref', 'HEAD'], GIT_TIMEOUT, undefined, signal),
+    execCli('git', cwd, ['remote', '-v'], GIT_TIMEOUT, undefined, signal)
   ])
   const urls = new Map<string, string>()
   for (const line of remotes.out.split('\n')) {
@@ -92,7 +94,7 @@ export async function repoRef(cwd: string): Promise<RepoRef> {
   const target = upstream === undefined ? origin : parseGitHubRemote(upstream)
   if (!origin || !target) throw new GitHubUnavailable('This repository has no github.com remote.')
   const local = head.code === 0 && head.out.trim() !== 'HEAD' ? head.out.trim() : ''
-  const published = await trackedBranch(cwd, local, urls)
+  const published = await trackedBranch(cwd, local, urls, signal)
   return {
     owner: target.owner,
     repo: target.repo,
@@ -105,11 +107,12 @@ export async function repoRef(cwd: string): Promise<RepoRef> {
 async function trackedBranch(
   cwd: string,
   local: string,
-  urls: Map<string, string>
+  urls: Map<string, string>,
+  signal?: AbortSignal
 ): Promise<{ owner: string; branch: string } | null> {
   if (!local) return null
   const read = async (key: string): Promise<string> =>
-    (await execCli('git', cwd, ['config', '--get', `branch.${local}.${key}`], GIT_TIMEOUT)).out.trim()
+    (await execCli('git', cwd, ['config', '--get', `branch.${local}.${key}`], GIT_TIMEOUT, undefined, signal)).out.trim()
   const [remote, ref] = await Promise.all([read('remote'), read('merge')])
   const owner = ref.startsWith('refs/heads/') ? parseGitHubRemote(urls.get(remote) ?? '')?.owner : undefined
   return owner ? { owner, branch: ref.slice('refs/heads/'.length) } : null
@@ -120,10 +123,14 @@ interface ApiBody {
   errors?: { message?: string }[]
 }
 
+const REQUEST_TIMEOUT = 30_000
+
 /** GitHub's response. A network failure means GitHub could not be asked. */
 async function send(path: string, init?: RequestInit): Promise<Response> {
   try {
-    return await githubFetch(path, init)
+    // A caller's own signal stops the request sooner; the time limit holds beside it.
+    const signal = init?.signal && AbortSignal.any([init.signal, AbortSignal.timeout(REQUEST_TIMEOUT)])
+    return await githubFetch(path, signal ? { ...init, signal } : init)
   } catch (err) {
     if (err instanceof GitHubSignInRequired) throw err
     throw new GitHubUnavailable('Could not reach GitHub.')
@@ -165,11 +172,12 @@ const isObj = (value: unknown): value is Obj => typeof value === 'object' && val
 const badReply = (): GitHubReply => new GitHubReply('GitHub sent a reply Farol could not read.')
 
 /** The `data` of a GraphQL reply, as an object whose fields the caller checks one by one. */
-export async function graphql(query: string, variables: Record<string, unknown>): Promise<Obj> {
+export async function graphql(query: string, variables: Record<string, unknown>, signal?: AbortSignal): Promise<Obj> {
   const body = await call('/graphql', {
     method: 'POST',
     headers: JSON_HEADERS,
-    body: JSON.stringify({ query, variables })
+    body: JSON.stringify({ query, variables }),
+    ...(signal ? { signal } : {})
   })
   const errors: unknown[] = isObj(body) && Array.isArray(body.errors) ? body.errors : []
   const text = (error: unknown): string | undefined => (isObj(error) && typeof error.message === 'string' ? error.message : undefined)
@@ -180,14 +188,17 @@ export async function graphql(query: string, variables: Record<string, unknown>)
   throw new GitHubReply(text(errors[0]) ?? 'GitHub returned no data.')
 }
 
+/** How a query reaches GitHub: `graphql` with Farol's sign-in, or the gh CLI with its own. */
+export type AskGitHub = (query: string, variables: Record<string, unknown>) => Promise<Obj>
+
 const noRepository = (ref: RepoRef): GitHubReply =>
   new GitHubAccessDenied(`GitHub could not find ${ref.owner}/${ref.repo}, or this sign-in has no access to it.`)
 
 const FIND_PULL_REQUEST = `query($owner:String!,$repo:String!,$head:String!){repository(owner:$owner,name:$repo){pullRequests(headRefName:$head,states:OPEN,first:10,orderBy:{field:CREATED_AT,direction:DESC}){nodes{number headRepositoryOwner{login}}}}}`
 
 /** The open pull request whose head is this branch, on the branch owner's remote. */
-export async function findPullRequestNumber(ref: RepoRef): Promise<number | undefined> {
-  const { repository } = await graphql(FIND_PULL_REQUEST, { owner: ref.owner, repo: ref.repo, head: ref.branch })
+export async function findPullRequestNumber(ref: RepoRef, ask: AskGitHub = graphql): Promise<number | undefined> {
+  const { repository } = await ask(FIND_PULL_REQUEST, { owner: ref.owner, repo: ref.repo, head: ref.branch })
   if (repository === null) throw noRepository(ref)
   const nodes = isObj(repository) && isObj(repository.pullRequests) ? repository.pullRequests.nodes : undefined
   if (!Array.isArray(nodes)) throw badReply()
@@ -208,7 +219,7 @@ export function checkRollupFields(required = false) {
   }}}}}}`
 }
 
-const VIEW_PULL_REQUEST = `query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$number){number title body state mergeable baseRefName headRefName headRefOid reviewDecision url isDraft ${checkRollupFields(true)}}}}`
+const VIEW_PULL_REQUEST = `query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$number){number title body state mergeable baseRefName headRefName headRefOid reviewDecision url isDraft author{login} authorAssociation ${checkRollupFields(true)}}}}`
 
 type CheckNode = CheckRollup & { isRequired?: boolean }
 
@@ -224,11 +235,17 @@ export function latestChecks(commits: unknown): CheckNode[] {
   return contexts as CheckNode[]
 }
 
-/** The `pullRequest` a query on pull request `number` returns. */
-async function pullRequestNode(query: string, ref: RepoRef, number: number): Promise<Obj> {
-  const { repository } = await graphql(query, { owner: ref.owner, repo: ref.repo, number })
+/** The `repository` a query on `ref` returns. */
+async function repositoryNode(query: string, ref: RepoRef, ask: AskGitHub, variables: Record<string, unknown> = {}): Promise<Obj> {
+  const { repository } = await ask(query, { owner: ref.owner, repo: ref.repo, ...variables })
   if (repository === null) throw noRepository(ref)
-  const node = isObj(repository) ? repository.pullRequest : undefined
+  if (!isObj(repository)) throw badReply()
+  return repository
+}
+
+/** The `pullRequest` a query on pull request `number` returns. */
+async function pullRequestNode(query: string, ref: RepoRef, number: number, ask: AskGitHub = graphql): Promise<Obj> {
+  const { pullRequest: node } = await repositoryNode(query, ref, ask, { number })
   if (node === null) throw new GitHubReply(`Pull request #${number} was not found.`)
   if (!isObj(node)) throw badReply()
   return node
@@ -258,9 +275,10 @@ export async function pullRequestStateApi(
 /** One pull request with the checks of its latest commit, and the names of the checks branch protection requires. */
 export async function pullRequestView(
   ref: RepoRef,
-  number: number
+  number: number,
+  ask: AskGitHub = graphql
 ): Promise<{ pr: PullRequestView; required: Set<string> }> {
-  const node = await pullRequestNode(VIEW_PULL_REQUEST, ref, number)
+  const node = await pullRequestNode(VIEW_PULL_REQUEST, ref, number, ask)
   if (typeof node.number !== 'number') throw badReply()
   const { commits, ...pr } = node as Obj & Omit<PullRequestView, 'statusCheckRollup'>
   const contexts = latestChecks(commits)
@@ -369,8 +387,8 @@ function unresolvedThread(node: Obj): PrThread[] {
 }
 
 /** A pull request's latest conversation comments and reviews, and its unresolved review threads. */
-export async function pullRequestCommentsApi(ref: RepoRef, number: number): Promise<PrConversation> {
-  const node = await pullRequestNode(PR_COMMENTS, ref, number)
+export async function pullRequestCommentsApi(ref: RepoRef, number: number, ask?: AskGitHub): Promise<PrConversation> {
+  const node = await pullRequestNode(PR_COMMENTS, ref, number, ask)
   const comments = connection(node.comments)
   const reviews = connection(node.reviews)
   const threads = connection(node.reviewThreads)
@@ -382,13 +400,60 @@ export async function pullRequestCommentsApi(ref: RepoRef, number: number): Prom
   }
 }
 
+/** Most open pull requests or issues one list returns: the latest active ones. */
+const REPO_LIST_BOUND = 50
+const repoListQuery = (field: 'pullRequests' | 'issues', fields: string): string =>
+  `query($owner:String!,$repo:String!){repository(owner:$owner,name:$repo){${field}(states:OPEN,first:${REPO_LIST_BOUND},orderBy:{field:UPDATED_AT,direction:DESC}){totalCount nodes{number title updatedAt author{login} ${fields}}}}}`
+const LABELS = 'labels(first:20){totalCount nodes{name}}'
+const OPEN_PULL_REQUESTS = repoListQuery('pullRequests', 'isDraft baseRefName headRefName')
+const OPEN_ISSUES = repoListQuery('issues', LABELS)
+const VIEW_ISSUE = `query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){issue(number:$number){number title state url ${AUTHORED} ${LABELS} comments(last:${PR_COMMENT_BOUND}){totalCount nodes{${AUTHORED}}}}}}`
+
+const labelNames = (value: unknown): string[] => connection(value).nodes.map((label) => str(label.name))
+
+function repoItem(node: Obj): RepoItem {
+  if (typeof node.number !== 'number') throw badReply()
+  return { number: node.number, title: str(node.title), author: authored(node).author, updatedAt: str(node.updatedAt) }
+}
+
+/** The repository's open pull requests, latest activity first. */
+export async function openPullRequestsApi(ref: RepoRef, ask: AskGitHub): Promise<RepoList> {
+  const { nodes, omitted } = connection((await repositoryNode(OPEN_PULL_REQUESTS, ref, ask)).pullRequests)
+  const items = nodes.map((node) => ({ ...repoItem(node), isDraft: node.isDraft === true, branches: `${str(node.baseRefName)} <- ${str(node.headRefName)}` }))
+  return { items, omitted }
+}
+
+/** The repository's open issues, latest activity first. */
+export async function openIssuesApi(ref: RepoRef, ask: AskGitHub): Promise<RepoList> {
+  const { nodes, omitted } = connection((await repositoryNode(OPEN_ISSUES, ref, ask)).issues)
+  return { items: nodes.map((node) => ({ ...repoItem(node), labels: labelNames(node.labels) })), omitted }
+}
+
+/** Issue `number` and its latest comments. */
+export async function issueDetailApi(ref: RepoRef, number: number, ask: AskGitHub): Promise<IssueDetail> {
+  const { issue } = await repositoryNode(VIEW_ISSUE, ref, ask, { number })
+  if (issue === null) throw new GitHubReply(`Issue #${number} was not found. A pull request is read with pr_view.`)
+  if (!isObj(issue) || typeof issue.number !== 'number') throw badReply()
+  const comments = connection(issue.comments)
+  return {
+    ...authored(issue),
+    number: issue.number,
+    title: str(issue.title),
+    state: str(issue.state),
+    url: str(issue.url),
+    labels: labelNames(issue.labels),
+    comments: comments.nodes.map(authored),
+    omitted: comments.omitted
+  }
+}
+
 /**
  * The plain-text log of one GitHub Actions job. GitHub answers with a redirect to a short-lived
  * URL on another host; fetch follows it and, as the fetch standard requires, drops the
  * Authorization header once the redirect leaves api.github.com, so the token stays with GitHub's API.
  */
-export async function jobLogApi(ref: RepoRef, job: number): Promise<string> {
-  const res = await send(`${repoPath(ref)}/actions/jobs/${job}/logs`)
+export async function jobLogApi(ref: RepoRef, job: number, signal?: AbortSignal): Promise<string> {
+  const res = await send(`${repoPath(ref)}/actions/jobs/${job}/logs`, signal && { signal })
   if (res.ok) return res.text()
   if (res.status === 404 || res.status === 410) {
     throw new GitHubReply(`GitHub has no log for job ${job}: it has not run yet, its log expired, or this sign-in cannot see it.`)

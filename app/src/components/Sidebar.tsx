@@ -186,7 +186,16 @@ function StepRow({ node, state }: { node: PipelineNode; state: StepState | undef
   const pending = !state || state === 'pending' || state === 'skip'
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: 10, minHeight: 24 }}>
-      <span style={{ width: 6, height: 6, flex: 'none', borderRadius: 3, background: dotColor(state) }} />
+      <span
+        style={{
+          width: 6,
+          height: 6,
+          flex: 'none',
+          borderRadius: 3,
+          background: dotColor(state),
+          animation: state === 'running' ? 'bfpulse 1.1s ease-in-out infinite' : 'none'
+        }}
+      />
       <span title={node.cmd} style={{ flex: 1, minWidth: 0, fontSize: 13, lineHeight: '20px', color: pending ? C.faint : C.text, ...ELLIPSIS }}>
         {node.name}
       </span>

@@ -3,11 +3,12 @@ import path from 'path'
 import { formatGitStatus, parseGitAction, prTargetRefusal, type GitAction, type GitActionResult } from '../shared/git-action'
 import { isSecretPath } from '../shared/git-status'
 import { gitArgs, gitNamesArgs } from '../shared/git-step'
-import { cutJobLog, cutToLimit, formatPrComments, formatPrView } from '../shared/pull-request'
+import { cutJobLog, cutToLimit, formatIssueView, formatPrComments, formatPrView, formatRepoList } from '../shared/pull-request'
+import type { PullRequestDetail } from '../shared/pull-request'
 import { execCli } from './exec-cli'
 import { isInside, realPath } from './confine'
 import { watchHead, pushWatch, alone, commitAll, currentBranch, info as gitInfo, push, refusal, repoRoot, status, type GitScope } from './git'
-import { selectedPr, commentOnPullRequest, createPullRequest, editPullRequest, jobLog, openPullRequest, pullRequestComments, type Answer } from './github'
+import { selectedPr, commentOnPullRequest, createPullRequest, editPullRequest, issueDetail, jobLog, openIssues, openPullRequest, openPullRequests, pullRequestByNumber, pullRequestComments, type Answer } from './github'
 
 /**
  * Perform one Git action for an agent, the way the Git panel would. Commit and push go
@@ -136,12 +137,51 @@ async function openPullRequestFor(root: string, request: Extract<GitAction, { ac
   return { ok: true, message: `Opened pull request #${made.number}${title}${url}` }
 }
 
-/** Ordinary actions use the branch PR. A repository watch must revalidate its pinned revision. */
-async function pullRequestAction(root: string, request: PrAction, binding?: WatchBinding): Promise<GitActionResult> {
-  const repo: [string] | [] = binding ? [binding.target.repo] : []
-  const found = binding
-    ? await selectedPr(root, binding.target, request.action === 'comment_pr' ? 'reply' : 'watch')
-    : await openPullRequest(root)
+type RepositoryRead = Extract<GitAction, { action: 'pr_list' | 'issue_list' | 'issue_view' }>
+
+const stopped: GitActionResult = { ok: false, refused: true, message: 'Stopped before it finished.' }
+
+/** A read from GitHub that ends with the turn: once `signal` aborts, nothing more is asked and what came back is dropped. */
+async function untilStopped(signal: AbortSignal | undefined, read: () => Promise<GitActionResult>): Promise<GitActionResult> {
+  if (signal?.aborted) return stopped
+  const result = await read()
+  return signal?.aborted ? stopped : result
+}
+
+/** Reads of the repository beyond one pull request. */
+async function repositoryRead(root: string, request: RepositoryRead, signal?: AbortSignal): Promise<GitActionResult> {
+  switch (request.action) {
+    case 'pr_list':
+      return told(await openPullRequests(root, signal), (list) => formatRepoList('pull request', list))
+    case 'issue_list':
+      return told(await openIssues(root, signal), (list) => formatRepoList('issue', list))
+    case 'issue_view':
+      return told(await issueDetail(root, request.number, signal), formatIssueView)
+  }
+}
+
+/**
+ * The pull request an action is about, with its repository when that is settled: what is read next must come from
+ * there, and gh's own default repository can be another one. A repository watch must revalidate its pinned revision.
+ */
+function targetPr(
+  root: string,
+  request: PrAction,
+  named?: number,
+  binding?: WatchBinding,
+  signal?: AbortSignal
+): Promise<Answer<(PullRequestDetail & { repo?: string }) | undefined>> {
+  if (binding && named !== undefined && named !== binding.target.number) return Promise.resolve(denied)
+  if (binding) return selectedPr(root, binding.target, request.action === 'comment_pr' ? 'reply' : 'watch', signal)
+  return named === undefined ? openPullRequest(root, signal) : pullRequestByNumber(root, named, signal)
+}
+
+/** Ordinary actions use the branch's pull request; a read may name another, except in a watch, which is held to its own. */
+async function pullRequestAction(root: string, request: PrAction, binding?: WatchBinding, signal?: AbortSignal): Promise<GitActionResult> {
+  const named = 'number' in request ? request.number : undefined
+  const found = await targetPr(root, request, named, binding, signal)
+  // Nothing is asked, changed or said on GitHub for a turn that ended while its pull request was looked up.
+  if (signal?.aborted) return stopped
   if (!found.ok) return found
   const pr = found.value
   const refused = prTargetRefusal(request, pr && { number: pr.number, jobs: pr.checks.flatMap((check) => check.job ?? []) })
@@ -152,21 +192,27 @@ async function pullRequestAction(root: string, request: PrAction, binding?: Watc
     const branch = await currentBranch(root)
     return { ok: true, message: `No pull request is open for ${branch ? `branch ${branch}` : 'this checkout'}.` }
   }
-  const { number } = pr
+  const { number, repo } = pr
   switch (request.action) {
     case 'pr_view':
-      return { ok: true, message: formatPrView(pr) }
+      return { ok: true, message: formatPrView(pr, named !== undefined) }
     case 'pr_comments':
-      return told(await pullRequestComments(root, number, ...repo), formatPrComments)
+      return told(await pullRequestComments(root, number, repo, signal), (conversation) => formatPrComments(conversation, named !== undefined))
     case 'ci_log':
-      return told(await jobLog(root, request.job, ...repo), (log) => `Log of job ${request.job}:\n${cutJobLog(log)}`)
+      return told(await jobLog(root, request.job, repo, signal), (log) => `Log of job ${request.job}:\n${cutJobLog(log)}`)
     case 'edit_pr': {
       const { action: _, ...edit } = request
       return told(await editPullRequest(root, number, edit), (url) => `Pull request #${number} updated${url ? `: ${url}` : '.'}`)
     }
     case 'comment_pr':
-      return commented(await commentOnPullRequest(root, number, request.body, request.replyTo, ...repo), number, request.replyTo)
+      return commented(await commentOnPullRequest(root, number, request.body, request.replyTo, repo), number, request.replyTo)
   }
+}
+
+/** Commit or push the checked-out branch; a watch's go to the pull request it is bound to. */
+function publish(at: Within, request: Extract<GitAction, { action: 'commit' | 'push' }>, scope?: GitScope, binding?: WatchBinding): Promise<GitActionResult> {
+  if (binding) return watchAction(at, request, scope, binding)
+  return request.action === 'push' ? pushBranch(at.root, scope) : commit(at, request.message, request.files ?? [], scope)
 }
 
 async function actionCheckout(
@@ -189,7 +235,8 @@ async function actionCheckout(
 /**
  * `checkout` is the folder whose repository the action may touch; any other repository is refused, and so is an unknown checkout.
  * `scope` is what the actions of one turn hold fixed: a commit, a push or a pull request does not go on once the turn was
- * stopped, or the checkout is no longer on the branch the turn began on. Only ordinary reads ignore the scope.
+ * stopped, or the checkout is no longer on the branch the turn began on. Reads ignore the branch,
+ * and those from GitHub end with the turn too.
  */
 export async function performGitAction(
   cwd: string,
@@ -204,6 +251,7 @@ export async function performGitAction(
   const at = await actionCheckout(cwd, checkout, request.action, binding, scope)
   if ('ok' in at) return at
   const { root } = at
+  const signal = scope?.signal
   switch (request.action) {
     case 'diff':
     case 'log':
@@ -214,27 +262,28 @@ export async function performGitAction(
       return { ok: true, message: formatGitStatus(git.branch, st) }
     }
     case 'commit':
-      if (binding) return watchAction(at, request, scope, binding)
-      return commit(at, request.message, request.files ?? [], scope)
     case 'push':
-      if (binding) return watchAction(at, request, scope, binding)
-      return pushBranch(root, scope)
+      return publish(at, request, scope, binding)
     case 'pr_view':
     case 'pr_comments':
     case 'ci_log':
-      return pullRequestAction(root, request, binding)
+      return untilStopped(signal, () => pullRequestAction(root, request, binding, signal))
+    case 'pr_list':
+    case 'issue_list':
+    case 'issue_view':
+      return binding ? denied : untilStopped(signal, () => repositoryRead(root, request, signal))
     case 'create_pr':
     case 'edit_pr':
     case 'comment_pr':
       return alone(root, async () => {
         if (binding && (request.action !== 'comment_pr' || !binding.reply)) return denied
         const refused = await refusal(root, scope)
-        return refused ? { ok: false, message: refused } : pullRequestAction(root, request, binding)
+        return refused ? { ok: false, message: refused } : pullRequestAction(root, request, binding, signal)
       })
   }
 }
 
-const denied: GitActionResult = { ok: false, refused: true, message: 'This action is outside the selected PR or its permissions.' }
+const denied = { ok: false, refused: true, message: 'This action is outside the selected PR or its permissions.' } as const
 
 async function watchAction(
   at: Within,
@@ -248,14 +297,14 @@ async function watchAction(
     const commit = binding.commit
     if (!binding.push || !commit) return denied
     return alone(root, async () => {
-      const fresh = await selectedPr(root, binding.target, 'push')
+      const fresh = await selectedPr(root, binding.target, 'push', scope.signal)
       if (!fresh.ok) return denied
       const pushed = await pushWatch(root, binding.target, commit, scope)
       if (pushed.ok) binding.target = { ...binding.target, headRefOid: commit }
       return pushed
     })
   }
-  const fresh = await selectedPr(root, binding.target)
+  const fresh = await selectedPr(root, binding.target, 'watch', scope.signal)
   if (!fresh.ok || (await watchHead(root)) !== binding.target.headRefOid) return denied
   return commit(at, request.message, request.files ?? [], {
     ...scope,

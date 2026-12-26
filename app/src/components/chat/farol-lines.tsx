@@ -8,7 +8,7 @@ import { useState } from 'react'
 import type { AgentPipelineCard, AgentToolCard } from '../../types'
 import type { TodoSnapshot } from '@shared/types'
 import { C, ELLIPSIS } from '../../theme'
-import { GIT_READ_SHORT, gitLineText, previewText, todoItems, todoLineText, type GitLineText, type PreviewPart } from '../../git-lines'
+import { GIT_READ_SHORT, gitLineText, isGitRead, previewText, todoItems, todoLineText, type GitLineText, type PreviewPart } from '../../git-lines'
 import { formatElapsed } from '../../tool-groups'
 import { StatusGlyph } from '../icons'
 import { CallRow, LineIcon, OutputBox, ToolLine, ToolSpinner, toolMono, useNow, type LineAction } from './tool-line'
@@ -113,8 +113,6 @@ function writeAction(text: GitLineText, onViewDiff?: () => void): LineAction | u
     : undefined
 }
 
-const READ_ACTIONS = new Set(['status', 'diff', 'log', 'show', 'pr_view', 'pr_comments', 'ci_log'])
-
 /** One Git action as its own line: a read that stands alone, or any write. */
 export function GitLine({ pc, tight, onViewDiff }: { pc: AgentPipelineCard; tight: boolean; onViewDiff?: (() => void) | undefined }) {
   const text = gitLineText(pc)
@@ -122,7 +120,7 @@ export function GitLine({ pc, tight, onViewDiff }: { pc: AgentPipelineCard; tigh
   const now = useNow(running)
   const [open, setOpen] = useState(false)
   if (!text) return null
-  const read = READ_ACTIONS.has(text.action)
+  const read = isGitRead(pc)
   const action = read ? undefined : writeAction(text, onViewDiff)
   const preview = previewText(text.preview)
   return (

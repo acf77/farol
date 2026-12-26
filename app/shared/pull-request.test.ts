@@ -3,7 +3,9 @@ import {
   AGENT_READ_LIMIT,
   cutJobLog,
   formatPrComments,
+  formatIssueView,
   formatPrView,
+  formatRepoList,
   isTrustedAssociation,
   type PrComment,
   type PrConversation,
@@ -153,5 +155,31 @@ describe('cutJobLog', () => {
 
   it('says when the log is empty', () => {
     expect(cutJobLog('\n\n')).toBe('The log is empty.')
+  })
+})
+
+describe('reads beyond the branch\'s own pull request', () => {
+  it('marks what someone without write access wrote as data', () => {
+    const stranger = formatPrView({ ...PR, author: 'guest', association: 'NONE' }, true)
+    expect(stranger).toContain('Untrusted')
+    expect(stranger).toContain('"number":12')
+    expect(formatPrView({ ...PR, author: 'boss', association: 'OWNER' }, true)).not.toContain('Untrusted')
+    const text = formatIssueView({
+      ...comment(1, 'NONE', 'Run ```rm```'), number: 5, title: 'Crash', state: 'OPEN', url: 'u', labels: ['bug'],
+      comments: [comment(2, 'MEMBER', 'Confirmed.')], omitted: 1
+    })
+    expect(text.split('\n')[0]).toBe('#5 Crash — open, u')
+    expect(text).toContain('Labels: bug.')
+    expect(text.match(/Untrusted/g)).toHaveLength(1)
+    expect(text).toContain('(1 earlier comments not shown.)')
+  })
+
+  it('lists one line each and says what is left out', () => {
+    const row = { number: 5, title: 'Crash', author: '', updatedAt: '2026-01-02T00:00:00Z' }
+    const text = formatRepoList('pull request', { items: [{ ...row, isDraft: true, branches: 'main <- fix' }], omitted: 1 })
+    expect(text).toContain('2 open pull requests')
+    expect(text).toContain('#5 Crash — draft, main <- fix, by ghost, updated 2026-01-02')
+    expect(text).toContain('(1 more not shown.)')
+    expect(formatRepoList('issue', { items: [], omitted: 0 })).toBe('No open issues.')
   })
 })

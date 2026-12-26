@@ -51,7 +51,8 @@ import { agentPaneFor, chatOwnerFor, chatTabFor, trimAgentMessages } from './cha
 import { pendingDispatches } from './pending-chat'
 import { applyTurnsEvent, fmtDuration, linkRunTurn, pipelineActivityText, projectRunChat, upsertMessage } from './pipeline-chat'
 import { applyDelegateActivity, applyDelegateEvent, isDelegateActivity } from './delegate-chat'
-import { applyApprovalEvent, autoApproveNotice } from './approval-chat'
+import { applyApprovalEvent, autoApproveNotice, awaitsApproval } from './approval-chat'
+import { coalesceAndFlush } from './event-queue'
 import { bindLatestRunId, bindRunStart, runOutcomeLabel, syncAgentPipelineRun } from './run-slot'
 import { CHROME_ROW } from './components/side-panel'
 import { leaf, leaves, removeLeaf, setSize, splitLeaf } from './layout'
@@ -115,41 +116,6 @@ import { FolderPlusIcon } from './components/icons'
 const api = window.farol
 const MAX_LINES = 5000
 const MAX_DETAIL_LOGS = 40
-/**
- * Agents and pipeline runs emit events far faster than the eye reads them, and
- * each one used to re-render the whole workspace. Fold a window's worth into a
- * single pass instead — still well under a frame's worth of latency.
- */
-const STREAM_FLUSH_MS = 60
-/** Drop oldest run/agent events once a flush window falls this far behind. */
-const MAX_STREAM_QUEUE = 400
-
-function coalesceAndFlush<T>(opts: {
-  same: (last: T, incoming: T) => boolean
-  merge: (last: T, incoming: T) => void
-  flush: (batch: T[]) => void
-}): { push: (item: T) => void; dispose: () => void } {
-  const queue: T[] = []
-  let timer: number | null = null
-  const run = (): void => {
-    timer = null
-    if (!queue.length) return
-    opts.flush(queue.splice(0))
-  }
-  return {
-    push(item) {
-      const last = queue[queue.length - 1]
-      if (last && opts.same(last, item)) opts.merge(last, item)
-      else queue.push(item)
-      if (queue.length > MAX_STREAM_QUEUE) queue.splice(0, queue.length - MAX_STREAM_QUEUE)
-      if (timer === null) timer = window.setTimeout(run, STREAM_FLUSH_MS)
-    },
-    dispose() {
-      if (timer !== null) window.clearTimeout(timer)
-      timer = null
-    }
-  }
-}
 /** Past this a single streamed turn starts a new bubble rather than growing. */
 const MAX_MESSAGE_CHARS = 40_000
 /** Per-message ceiling on what a restored session carries back. */
@@ -1196,10 +1162,10 @@ export function ProjectWorkspace({
     [tabs]
   )
 
-  // What the Chat tab should flag: a question waiting on the user outranks work in flight.
+  // What the Chat tab should flag: a question or an approval waiting on the user outranks work in flight.
   const chatState = useMemo<'asking' | 'busy' | null>(() => {
     const asking = tabs.some((tab) =>
-      Object.values(tab.panes).some((pane) => pane.kind === 'agent' && pane.status === 'asking')
+      Object.values(tab.panes).some((pane) => pane.kind === 'agent' && (pane.status === 'asking' || awaitsApproval(pane.messages)))
     )
     return asking ? 'asking' : agentBusy ? 'busy' : null
   }, [tabs, agentBusy])

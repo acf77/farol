@@ -7,6 +7,7 @@ import { C, PANE } from '../theme'
 import { MessageErrorBoundary } from '../ErrorBoundary'
 import { Button } from './controls'
 import { Spinner } from './icons'
+import { awaitsApproval } from '../approval-chat'
 import { ChatBanner, type ApprovalChoice, type UndoResult } from './chat/cards'
 import { ComposerBox, showComposerFreshStartLink } from './chat/Composer'
 import { BabysitPill, type BabysitPillProps } from './chat/BabysitPill'
@@ -508,7 +509,7 @@ export default function ChatPane({
                     onExecutePlan={onExecutePlan} onUndoDelegate={onUndoDelegate} onApprove={onApprove} />
                 </MessageErrorBoundary>
               ))}
-              {isBusy && status !== 'asking' && !messages[messages.length - 1]?.tool && !messages[messages.length - 1]?.delegate && !messages.some((m) => m.approval && !m.approval.decision) && <WorkingRow />}
+              {isBusy && status !== 'asking' && !messages[messages.length - 1]?.tool && !messages[messages.length - 1]?.delegate && !awaitsApproval(messages) && <WorkingRow />}
             </div>
           )}
         </div>

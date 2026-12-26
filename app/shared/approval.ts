@@ -2,7 +2,7 @@
 
 import type { ApprovalDecision } from './types'
 
-/** What the asking agent hears for the developer's decision, or for nobody being left to decide. */
+/** What the asking agent hears for the developer's decision on a tool call, or for nobody being left to decide. */
 export function approvalAnswer(decision: ApprovalDecision): { allow: boolean; message?: string } {
   if (decision === 'once' || decision === 'chat' || decision === 'server') return { allow: true }
   return {
@@ -14,9 +14,20 @@ export function approvalAnswer(decision: ApprovalDecision): { allow: boolean; me
   }
 }
 
-/** The decisions the developer can give; `server` only for a tool of one of their MCP servers. */
+/** The decisions the developer can give. */
 export function isApprovalChoice(decision: unknown): decision is Exclude<ApprovalDecision, 'expired'> {
-  return decision === 'once' || decision === 'chat' || decision === 'server' || decision === 'deny'
+  return decision === 'once' || decision === 'chat' || decision === 'server' || decision === 'start' || decision === 'deny'
+}
+
+/** Why `decision` does not answer this request, which then stays waiting; undefined when it does. */
+export function approvalChoiceRefusal(
+  request: { server?: string; mcpStart?: object },
+  decision: Exclude<ApprovalDecision, 'expired'>
+): string | undefined {
+  if (decision === 'deny') return undefined
+  if (request.mcpStart) return decision === 'start' ? undefined : 'An MCP server can only be started or not.'
+  if (decision === 'start') return 'This request is not to start an MCP server.'
+  return decision === 'server' && !request.server ? 'This tool belongs to no MCP server.' : undefined
 }
 
 /**

@@ -34,7 +34,15 @@ describe('parseGitAction', () => {
   })
 
   it('reads the pull request actions; only the reads run in Plan', () => {
-    expect(parseGitAction({ action: 'pr_view', number: 7 })).toEqual({ action: 'pr_view' })
+    expect(parseGitAction({ action: 'pr_view' })).toEqual({ action: 'pr_view' })
+    expect(parseGitAction({ action: 'pr_view', number: 7 })).toEqual({ action: 'pr_view', number: 7 })
+    expect(parseGitAction({ action: 'ci_log', job: 5, number: 7 })).toEqual({ action: 'ci_log', job: 5, number: 7 })
+    expect(parseGitAction({ action: 'issue_view', number: 7 })).toEqual({ action: 'issue_view', number: 7 })
+    for (const action of ['pr_list', 'issue_list'] as const) {
+      expect(parseGitAction({ action })).toEqual({ action })
+      expect(isGitReadAction({ action })).toBe(true)
+      expect(isGitHubAction({ action })).toBe(true)
+    }
     expect(parseGitAction({ action: 'pr_comments' })).toEqual({ action: 'pr_comments' })
     expect(parseGitAction({ action: 'ci_log', job: 123 })).toEqual({ action: 'ci_log', job: 123 })
     expect(parseGitAction({ action: 'edit_pr', title: ' New ', body: ' ', base: 'main' })).toEqual({ action: 'edit_pr', title: 'New', base: 'main' })
@@ -56,6 +64,10 @@ describe('parseGitAction', () => {
     for (const job of [undefined, 0, -3, 1.5, '12', Number.MAX_SAFE_INTEGER + 1]) {
       expect(parseGitAction({ action: 'ci_log', job })).toHaveProperty('error')
     }
+    for (const number of [0, -1, 1.5, '7', null]) {
+      for (const action of ['pr_view', 'pr_comments', 'issue_view']) expect(parseGitAction({ action, number })).toHaveProperty('error')
+    }
+    expect(parseGitAction({ action: 'issue_view' })).toHaveProperty('error')
     expect(parseGitAction({ action: 'edit_pr' })).toHaveProperty('error')
     expect(parseGitAction({ action: 'edit_pr', title: ' ' })).toHaveProperty('error')
     for (const base of ['--force', 'a..b', 'main; rm -rf /']) expect(parseGitAction({ action: 'edit_pr', base })).toHaveProperty('error')

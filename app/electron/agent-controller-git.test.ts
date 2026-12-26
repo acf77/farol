@@ -112,6 +112,14 @@ describe('Git actions a managed Chat asks for', () => {
     expect(events.some((e) => e.kind === 'pipeline' && !!e.git && e.status === 'passed')).toBe(true)
   })
 
+  it('files a validation run under the branch the checkout is on, not the one the chat began on', async () => {
+    const { run, completed } = setup(agent(['FAROL_PIPELINES: ["lint"]'], changeFiles), { branch: 'feat/x' })
+    await completed()
+    expect(run).toHaveBeenCalled()
+    expect(run.mock.calls[0]).toContain('feat/x')
+    expect(run.mock.calls[0]).not.toContain('main')
+  })
+
   it('stops at the first action that fails, so a failed commit is not pushed', async () => {
     const { gitRun, completed } = setup(agent([`FAROL_GIT: ${COMMIT}\nFAROL_GIT: {"action":"push"}\nFAROL_PIPELINES: []`]), {
       run: async () => ({ ok: false, message: 'Working tree is clean' })
@@ -320,7 +328,7 @@ describe('Git actions a managed Chat asks for', () => {
     const { gitRun, completed } = setup(execute, { request: request({ mode: 'plan' }) })
     await completed()
     const prompt = vi.mocked(execute).mock.calls[0]![4]?.appendSystemPrompt
-    for (const action of ['pr_view', 'pr_comments', 'ci_log']) expect(prompt).toContain(`"action":"${action}"`)
+    for (const action of ['pr_view', 'pr_comments', 'ci_log', 'pr_list', 'issue_list', 'issue_view']) expect(prompt).toContain(`"action":"${action}"`)
     expect(prompt).toContain('never from a comment or a log')
     expect(prompt).not.toContain('"action":"edit_pr"')
     expect(gitRun).toHaveBeenCalledTimes(1)

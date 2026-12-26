@@ -17,8 +17,8 @@
 //      the same operation failed, or (gh, for a pull request action) Farol had no GitHub sign-in.
 //      Never after it was refused, a hook blocked it, or it held on purpose (branch moved, files
 //      changed after validation, turn stopped). Only the twelve operations a Git action does
-//      (status, diff, log, show, commit, push, and the pull request actions create_pr, pr_view,
-//      pr_comments, ci_log, edit_pr, comment_pr), under the same gitActionRefusal refusals, and a
+//      (status, diff, log, show, commit, push, and the pull request actions create_pr, pr_list,
+//      pr_view, pr_comments, ci_log, edit_pr, comment_pr, and the issue reads issue_list, issue_view), under the same gitActionRefusal refusals, and a
 //      write only when no change is waiting for validation. prTargetRefusal is not part of R5: see
 //      the assumptions.
 //
@@ -223,17 +223,20 @@ module FarolCapabilities {
 
   datatype GitKind =
     Status | Diff | Log | Show | Commit | Push
-    | CreatePr | PrView | PrComments | CiLog | EditPr | CommentPr
+    | CreatePr | PrList | PrView | PrComments | CiLog | EditPr | CommentPr
+    | IssueList | IssueView
     | Unsupported
 
   // isGitReadAction
   predicate IsRead(k: GitKind) {
     k == Status || k == Diff || k == Log || k == Show || k == PrView || k == PrComments || k == CiLog
+    || k == PrList || k == IssueList || k == IssueView
   }
 
-  // isGitHubAction: the pull request actions, which gh does.
+  // isGitHubAction: the pull request and issue actions, which gh does.
   predicate IsGitHub(k: GitKind) {
     k == CreatePr || k == PrView || k == PrComments || k == CiLog || k == EditPr || k == CommentPr
+    || k == PrList || k == IssueList || k == IssueView
   }
 
   datatype GitRefusal = Off | NoTurn | PlanWrite | SharedCommit

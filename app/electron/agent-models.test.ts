@@ -77,6 +77,47 @@ describe('createDeveloperMcp', () => {
     expect(fs.readFileSync(path.join(userData, 'developer-mcp-trust', kept[0]), 'utf8')).toBe('')
   })
 
+  it('tells which chat asks, and an open question holds up only chats in the same folder', async () => {
+    let answer!: (yes: boolean) => void
+    const confirm = vi.fn<McpStartConfirm>(({ cwd }) => (cwd === here ? new Promise((resolve) => (answer = resolve)) : Promise.resolve(true)))
+    const mcp = createDeveloperMcp(() => userData, confirm, dir)
+    configure({ paper })
+    const waiting = mcp.read(here, undefined, 'chat-1')
+    // The same folder by another path waits for that answer instead of asking again.
+    const link = path.join(dir, 'link')
+    fs.symlinkSync(here, link)
+    const linked = mcp.read(link, undefined, 'chat-3')
+    expect(await mcp.read(there, undefined, 'chat-2')).toEqual({ paper })
+    expect(confirm.mock.calls.map(([ask]) => ask.taskId)).toEqual(['chat-1', 'chat-2'])
+    answer(true)
+    expect(await waiting).toEqual({ paper })
+    expect(await linked).toEqual({ paper })
+    expect(confirm).toHaveBeenCalledTimes(2)
+  })
+
+  it('gives no servers to a chat whose folder came to lead elsewhere while it waited', async () => {
+    let answer!: (yes: boolean) => void
+    const confirm = vi.fn<McpStartConfirm>(() => new Promise((resolve) => (answer = resolve)))
+    const mcp = createDeveloperMcp(() => userData, confirm, dir)
+    configure({ paper })
+    const link = path.join(here, 'link')
+    fs.symlinkSync(here, link)
+    const asked = mcp.read(link)
+    const queued = mcp.read(link)
+    const direct = mcp.read(here)
+    await vi.waitFor(() => expect(confirm).toHaveBeenCalledTimes(1))
+    fs.unlinkSync(link)
+    fs.symlinkSync(there, link)
+    answer(true)
+    // The yes stays with the folder it was given for, and only a chat still in it uses it.
+    expect(await Promise.all([asked, queued, direct])).toEqual([undefined, undefined, { paper }])
+    const next = mcp.read(link)
+    await vi.waitFor(() => expect(confirm).toHaveBeenCalledTimes(2))
+    expect(confirm).toHaveBeenLastCalledWith(expect.objectContaining({ cwd: there }))
+    answer(false)
+    expect(await next).toBeUndefined()
+  })
+
   it('never starts a server that names its program by a relative path, and tells the developer once', async () => {
     const mcp = createDeveloperMcp(() => userData, yes, dir)
     configure({ local: { command: './bin/server' }, script: { command: 'node', args: ['../tools/mcp.js'] }, paper })
@@ -150,7 +191,7 @@ describe('createDeveloperMcp', () => {
     let answer = (_value: boolean): void => {}
     const confirm = vi.fn<McpStartConfirm>(({ signal }) => new Promise((resolve) => {
       answer = resolve
-      // As the native dialog does: closed by the signal, which is no answer.
+      // As the card in Chat does: closed by the signal, which is no answer.
       signal?.addEventListener('abort', () => resolve(false))
     }))
     const mcp = createDeveloperMcp(() => userData, confirm, dir)

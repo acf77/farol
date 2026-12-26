@@ -27,6 +27,10 @@ import {
   openPullRequest,
   parseStatusCheckRollup,
   repositoryPrs, selectedPr, mergeSelected,
+  issueDetail,
+  openIssues,
+  openPullRequests,
+  pullRequestByNumber,
   pullRequestComments
 } from './github'
 
@@ -782,5 +786,115 @@ describe('repository PRs', () => {
       githubFetch.mockResolvedValueOnce(reply(body))
       expect(await repositoryPrs('/repo', 5)).toMatchObject({ ok: true, value: [{ number: 5, push: true }] })
     }
+  })
+})
+
+describe('reading any pull request or issue', () => {
+  const by = (body: string, association = 'NONE') => ({
+    databaseId: 1, author: { login: 'guest' }, authorAssociation: association, createdAt: '2026-01-01T00:00:00Z', body
+  })
+  const row = { number: 5, title: 'Crash', updatedAt: '2026-01-02T00:00:00Z', author: { login: 'guest' } }
+  const issue = {
+    ...by('It crashes.'), number: 5, title: 'Crash', state: 'OPEN', url: 'https://github.com/acme/repo/issues/5',
+    labels: { totalCount: 1, nodes: [{ name: 'bug' }] }, comments: { totalCount: 3, nodes: [by('Same here.')] }
+  }
+  const repository = {
+    pullRequests: { totalCount: 1, nodes: [{ ...row, isDraft: true, baseRefName: 'main', headRefName: 'fix' }] },
+    issues: { totalCount: 4, nodes: [{ ...row, labels: { totalCount: 1, nodes: [{ name: 'bug' }] } }] },
+    issue
+  }
+  const ISSUE = { number: 5, title: 'Crash', state: 'OPEN', body: 'It crashes.', labels: ['bug'], omitted: 2 }
+
+  it('asks the API with the GitHub sign-in', async () => {
+    githubFetch.mockImplementation(async () => reply({ data: { repository } }))
+    expect(await openPullRequests('/repo')).toEqual({
+      ok: true,
+      value: { items: [{ number: 5, title: 'Crash', author: 'guest', updatedAt: row.updatedAt, isDraft: true, branches: 'main <- fix' }], omitted: 0 }
+    })
+    expect(await openIssues('/repo')).toMatchObject({ ok: true, value: { items: [{ number: 5, labels: ['bug'] }], omitted: 3 } })
+    expect(await issueDetail('/repo', 5)).toMatchObject({ ok: true, value: ISSUE })
+    expect(bodyOf(githubFetch.mock.calls[2][1])).toMatchObject({ variables: { owner: 'acme', repo: 'repo', number: 5 } })
+    expect(ghCalls()).toEqual([])
+  })
+
+  it('reads a merged pull request by its number', async () => {
+    view = { ...pullRequest(), number: 40, state: 'MERGED' }
+    expect(await pullRequestByNumber('/repo', 40)).toMatchObject({ ok: true, value: { number: 40, state: 'MERGED', repo: 'acme/repo' } })
+  })
+
+  it('says when there is no such issue', async () => {
+    githubFetch.mockImplementation(async () => reply({ data: { repository: { issue: null } } }))
+    expect(await issueDetail('/repo', 6)).toMatchObject({ ok: false, message: expect.stringContaining('Issue #6') })
+  })
+
+  it('aborts the request when stopped, and does not go on to gh', async () => {
+    gh = { ...GH_READY, 'api graphql': ok(JSON.stringify({ data: { repository } })) }
+    for (const read of [
+      (signal: AbortSignal) => issueDetail('/repo', 5, signal),
+      (signal: AbortSignal) => openIssues('/repo', signal),
+      (signal: AbortSignal) => pullRequestByNumber('/repo', 5, signal),
+      (signal: AbortSignal) => pullRequestComments('/repo', 5, 'acme/repo', signal),
+      (signal: AbortSignal) => jobLog('/repo', 5, 'acme/repo', signal),
+      (signal: AbortSignal) => openPullRequest('/repo', signal),
+      (signal: AbortSignal) => repositoryPrs('/repo', 5, signal)
+    ]) {
+      const stop = new AbortController()
+      githubFetch.mockImplementationOnce(
+        (_path: string, init: RequestInit) =>
+          new Promise((_resolve, reject) => {
+            init.signal!.addEventListener('abort', () => reject(new Error('aborted')))
+            stop.abort()
+          })
+      )
+      expect(await read(stop.signal)).toEqual({ ok: false, message: 'Stopped before GitHub answered.' })
+    }
+    expect(ghCalls()).toEqual([])
+  })
+
+  it('stops while it finds the repository, and while it checks the gh sign-in', async () => {
+    const TARGET = { repo: 'acme/repo', number: 5, headRepo: 'me/repo', headRefName: 'fix', headRefOid: 'a'.repeat(40) }
+    const plain = execCli.getMockImplementation()!
+    githubFetch.mockRejectedValue(new Error('offline'))
+    for (const read of [
+      (signal: AbortSignal) => openPullRequest('/repo', signal),
+      (signal: AbortSignal) => selectedPr('/repo', TARGET, 'watch', signal),
+      (signal: AbortSignal) => openIssues('/repo', signal)
+    ]) {
+      for (const [step, asked] of [['remote', 0], ['auth', 1]] as const) {
+        gh = { ...GH_READY, 'api graphql': ok('{}'), 'pr view': ok('{}') }
+        const stop = new AbortController()
+        githubFetch.mockClear()
+        execCli.mockClear()
+        execCli.mockImplementation(async (...call: Parameters<typeof plain>) => {
+          if (call[2][0] === step) stop.abort()
+          // As the real one does: nothing starts once the signal has aborted.
+          return call[5]?.aborted ? fail('stopped') : plain(...call)
+        })
+        expect(await read(stop.signal)).toEqual({ ok: false, message: 'Stopped before GitHub answered.' })
+        // Every process it started could be stopped, and none came after the sign-in check.
+        expect(execCli.mock.calls.every((call) => call[5] === stop.signal)).toBe(true)
+        expect(githubFetch).toHaveBeenCalledTimes(asked)
+        expect(ghCalls().filter(([, , args]) => args[0] === 'api' || args[0] === 'pr')).toEqual([])
+      }
+    }
+  })
+
+  it('stops gh too once it has taken over', async () => {
+    githubFetch.mockRejectedValue(new Error('offline'))
+    gh = { ...GH_READY, 'api graphql': ok(JSON.stringify({ data: { repository } })) }
+    const { signal } = new AbortController()
+    expect((await openIssues('/repo', signal)).ok).toBe(true)
+    expect(ghCalls().find(([, , args]) => args[0] === 'api')?.[5]).toBe(signal)
+  })
+
+  it('falls back to gh when the API cannot be asked', async () => {
+    githubFetch.mockRejectedValue(new Error('offline'))
+    gh = { ...GH_READY, 'api graphql': ok(JSON.stringify({ data: { repository } })) }
+    expect(await issueDetail('/repo', 5)).toMatchObject({ ok: true, value: ISSUE })
+    expect(await openIssues('/repo')).toMatchObject({ ok: true })
+    const [, , args] = ghCalls().find(([, , list]) => list[0] === 'api')!
+    expect(args).toEqual(expect.arrayContaining(['-f', 'owner=acme', '-F', 'number=5']))
+    gh = { ...GH_READY, 'api graphql': fail('gh: Could not resolve to an Issue') }
+    expect(await issueDetail('/repo', 6)).toEqual({ ok: false, message: 'gh: Could not resolve to an Issue' })
   })
 })

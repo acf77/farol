@@ -95,8 +95,8 @@ export function fromNeutralFolder(entry: unknown, neutral: string): McpLaunchEnt
 function startRefusal(entry: unknown): string | undefined {
   if (!mcpLaunchEntry(entry)) return 'Its configuration is not one Farol starts: a program with arguments and environment, or an http or sse address with headers, and nothing else.'
   if (mcpServerSummary(entry).length > MCP_SUMMARY_LIMIT) return 'Its configuration is too long to show you in full.'
-  const relative = mcpRelativePath(entry)
-  return relative && `"${relative}" is a relative path, which names another file in another folder, or after the folder changes. Use an absolute path.`
+  // The path is not repeated: the reason is shown in Chat, and what reads as a path can be a key.
+  return mcpRelativePath(entry) && 'Its program or one of its arguments is a relative path, which names another file in another folder, or after the folder changes. Use an absolute path.'
 }
 
 /** One server Farol is about to start for Chat in `cwd`. With `refused`, it may not start: the developer is only told why. */
@@ -104,6 +104,8 @@ export interface McpStartAsk {
   name: string
   entry: unknown
   cwd: string
+  /** The chat that starts it, which shows the question. */
+  taskId?: string
   refused?: string
   /** Aborts when the chat that asked was stopped: the question is taken back. */
   signal?: AbortSignal
@@ -130,8 +132,8 @@ const TRUST_DIR = 'developer-mcp-trust'
 export function createDeveloperMcp(userData: () => string, confirm: McpStartConfirm, home = os.homedir(), pid = process.pid) {
   /** The trust keys the developer said no to in this session. */
   const declined = new Set<string>()
-  /** One read at a time: two chats starting together ask about a server once. */
-  let asking: Promise<unknown> = Promise.resolve()
+  /** One read at a time for each folder: two chats starting together there ask about a server once, and another folder's chat waits for neither. */
+  const asking = new Map<string, Promise<unknown>>()
 
   /** Whether one server may start in `cwd`: asked about unless that was settled before. Undefined once the chat was stopped. */
   async function mayStart(ask: McpStartAsk): Promise<boolean | undefined> {
@@ -153,10 +155,10 @@ export function createDeveloperMcp(userData: () => string, confirm: McpStartConf
     return true
   }
 
-  async function trusted(servers: Record<string, unknown>, cwd: string, signal?: AbortSignal): Promise<Record<string, unknown>> {
+  async function trusted(servers: Record<string, unknown>, cwd: string, signal?: AbortSignal, taskId?: string): Promise<Record<string, unknown>> {
     const out: Record<string, unknown> = {}
     for (const [name, entry] of Object.entries(servers)) {
-      const may = await mayStart({ name, entry, cwd, signal })
+      const may = await mayStart({ name, entry, cwd, signal, taskId })
       if (may === undefined) return {}
       if (may) out[name] = entry
     }
@@ -179,16 +181,28 @@ export function createDeveloperMcp(userData: () => string, confirm: McpStartConf
     /**
      * The servers to start for a chat running in `cwd`. Never rejects: a config that cannot be read, or a
      * trust that cannot be kept, means no servers. Resolves with none as soon as `signal` aborts, and a
-     * stopped chat's turn in the queue asks nothing.
+     * stopped chat's turn in the queue asks nothing. A yes is for the real folder: when `cwd` has come to lead
+     * to another one while this waited, there are none this time, and the next launch asks for the new one.
      */
-    read(cwd: string, signal?: AbortSignal): Promise<Record<string, unknown> | undefined> {
-      const result = asking
+    read(cwd: string, signal?: AbortSignal, taskId?: string): Promise<Record<string, unknown> | undefined> {
+      let folder: string
+      try {
+        folder = fs.realpathSync(cwd)
+      } catch {
+        return Promise.resolve(undefined)
+      }
+      const result = (asking.get(folder) ?? Promise.resolve())
         .then(async () => {
-          const servers = await trusted(developerMcpServers(readJsonFile(path.join(home, '.claude.json'))), fs.realpathSync(cwd), signal)
-          return Object.keys(servers).length ? servers : undefined
+          const moved = (): boolean => fs.realpathSync(cwd) !== folder
+          if (moved()) return undefined
+          const servers = await trusted(developerMcpServers(readJsonFile(path.join(home, '.claude.json'))), folder, signal, taskId)
+          return Object.keys(servers).length && !moved() ? servers : undefined
         })
         .catch(() => undefined)
-      asking = result
+      asking.set(folder, result)
+      void result.then(() => {
+        if (asking.get(folder) === result) asking.delete(folder)
+      })
       if (!signal) return result
       return new Promise((resolve) => {
         const stop = (): void => resolve(undefined)

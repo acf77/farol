@@ -2,7 +2,7 @@ import { validRepository, allowedTarget, type RepositoryPr, type PrTarget } from
 import { app } from 'electron'
 import path from 'path'
 import { mergePullRequestBlockReason, summarizePrChecks } from '../shared/git-status'
-import type { PrComment, PrConversation, PrReview, PullRequestDetail } from '../shared/pull-request'
+import type { IssueDetail, PrComment, PrConversation, PrReview, PullRequestDetail, RepoList } from '../shared/pull-request'
 import { GitHubSignInRequired } from '../shared/remote'
 import type {
   GitHubInfo,
@@ -22,6 +22,9 @@ import {
   editPullRequestApi,
   findPullRequestNumber,
   graphql,
+  issueDetailApi,
+  openIssuesApi,
+  openPullRequestsApi,
   checkRollupFields,
   latestChecks,
   GitHubAccessDenied,
@@ -34,6 +37,7 @@ import {
   pullRequestStateApi,
   pullRequestView,
   repoRef,
+  type AskGitHub,
   type CheckRollup,
   type PullRequestView,
   type RepoRef
@@ -128,7 +132,7 @@ export function noPullRequestMessage(text: string): boolean {
   return /no pull requests found/i.test(text)
 }
 
-function parsePr(raw: PullRequestView, checks?: PrCheckSummary): PullRequest {
+function parsePr(raw: Omit<PullRequestView, 'author'>, checks?: PrCheckSummary): PullRequest {
   const base = raw.baseRefName?.trim()
   const url = raw.url?.trim()
   const title = raw.title?.trim()
@@ -211,11 +215,11 @@ const GH_READY_TTL_MS = 5 * 60_000
 let ghReadyUntil = 0
 
 /** Whether the gh CLI is installed and logged in. A healthy answer is remembered, so each poll skips two process spawns. */
-async function ghReady(cwd: string): Promise<boolean> {
+async function ghReady(cwd: string, signal?: AbortSignal): Promise<boolean> {
   if (Date.now() < ghReadyUntil) return true
   const [version, auth] = await Promise.all([
-    execCli('gh', cwd, ['--version'], GH_TIMEOUT),
-    execCli('gh', cwd, ['auth', 'status'], GH_TIMEOUT)
+    execCli('gh', cwd, ['--version'], GH_TIMEOUT, undefined, signal),
+    execCli('gh', cwd, ['auth', 'status'], GH_TIMEOUT, undefined, signal)
   ])
   if (version.code !== 0 || auth.code !== 0) return false
   ghReadyUntil = Date.now() + GH_READY_TTL_MS
@@ -400,27 +404,36 @@ export async function mergePullRequest(
 /** A value, or what a person may read about why there is none. */
 export type Answer<T> = { ok: true; value: T } | { ok: false; message: string }
 
-/** The API's answer; the gh CLI's when the API could not be asked and gh is installed and logged in. */
-async function apiOrGh<T>(cwd: string, api: (ref: RepoRef) => Promise<T>, gh: () => Promise<Answer<T>>, repo?: string): Promise<Answer<T>> {
+const STOPPED = { ok: false, message: 'Stopped before GitHub answered.' } as const
+
+/** The API's answer; the gh CLI's when the API could not be asked and gh is installed and logged in, unless `signal` stopped it. */
+async function apiOrGh<T>(
+  cwd: string,
+  api: (ref: RepoRef) => Promise<T>,
+  gh: () => Promise<Answer<T>>,
+  repo?: string,
+  signal?: AbortSignal
+): Promise<Answer<T>> {
   if (repo !== undefined && !validRepository(repo)) return {ok:false,message:'Invalid GitHub repository.'}
   try {
-    return { ok: true, value: await api(pinnedRepo(await repoRef(cwd),repo)) }
+    return { ok: true, value: await api(pinnedRepo(await repoRef(cwd, signal), repo)) }
   } catch (err) {
-    if (!ghMayHelp(err) || !(await ghReady(cwd))) return { ok: false, message: publicMessage(err) }
-    return gh()
+    const ready = ghMayHelp(err) && !signal?.aborted && (await ghReady(cwd, signal))
+    if (signal?.aborted) return STOPPED
+    return ready ? gh() : { ok: false, message: publicMessage(err) }
   }
 }
 
 /** What gh printed on stdout, or the first line of its complaint. */
-async function ghText(cwd: string, args: string[], timeout = GH_TIMEOUT): Promise<Answer<string>> {
-  const res = await execCli('gh', cwd, args, timeout)
+async function ghText(cwd: string, args: string[], timeout = GH_TIMEOUT, signal?: AbortSignal): Promise<Answer<string>> {
+  const res = await execCli('gh', cwd, args, timeout, undefined, signal)
   if (res.code === 0) return { ok: true, value: res.out }
   return { ok: false, message: (res.err || res.out).trim().split('\n')[0] || `gh ${args.slice(0, 2).join(' ')} failed.` }
 }
 
 /** gh's JSON output, read by `read`. */
-async function ghJson<T>(cwd: string, args: string[], read: (raw: unknown) => T): Promise<Answer<T>> {
-  const out = await ghText(cwd, args)
+async function ghJson<T>(cwd: string, args: string[], read: (raw: unknown) => T, signal?: AbortSignal): Promise<Answer<T>> {
+  const out = await ghText(cwd, args, GH_TIMEOUT, signal)
   if (!out.ok) return out
   try {
     return { ok: true, value: read(JSON.parse(out.value)) }
@@ -448,26 +461,70 @@ function prDetail(view: PullRequestView, required?: Set<string>): PullRequestDet
     isDraft: view.isDraft === true,
     mergeable: view.mergeable ?? '',
     reviewDecision: view.reviewDecision ?? '',
-    checks: parseStatusCheckRollup(view.statusCheckRollup, required)
+    checks: parseStatusCheckRollup(view.statusCheckRollup, required),
+    ...(view.author?.login ? { author: view.author.login } : {}),
+    ...(view.authorAssociation ? { association: view.authorAssociation } : {})
   }
 }
 
-async function apiOpenPullRequest(ref: RepoRef): Promise<PullRequestDetail | undefined> {
-  const number = ref.branch ? await findPullRequestNumber(ref) : undefined
+async function apiOpenPullRequest(ref: RepoRef, ask: AskGitHub): Promise<PullRequestDetail | undefined> {
+  const number = ref.branch ? await findPullRequestNumber(ref, ask) : undefined
   if (number === undefined) return undefined
-  const { pr, required } = await pullRequestView(ref, number)
+  const { pr, required } = await pullRequestView(ref, number, ask)
   return detailFromView(pr, required)
 }
 
-async function ghOpenPullRequest(cwd: string): Promise<Answer<PullRequestDetail | undefined>> {
-  const found = await ghJson(cwd, ['pr', 'view', '--json', PR_DETAIL_FIELDS], (raw) => detailFromView(raw as PullRequestView))
+async function ghOpenPullRequest(cwd: string, signal?: AbortSignal): Promise<Answer<PullRequestDetail | undefined>> {
+  const found = await ghJson(cwd, ['pr', 'view', '--json', PR_DETAIL_FIELDS], (raw) => detailFromView(raw as PullRequestView), signal)
   return !found.ok && noPullRequestMessage(found.message) ? { ok: true, value: undefined } : found
 }
 
 /** The checked-out branch's open pull request in detail, with its latest commit's checks; undefined when none is open. */
-export function openPullRequest(cwd: string): Promise<Answer<PullRequestDetail | undefined>> {
-  return apiOrGh(cwd, apiOpenPullRequest, () => ghOpenPullRequest(cwd))
+export function openPullRequest(cwd: string, signal?: AbortSignal): Promise<Answer<PullRequestDetail | undefined>> {
+  return apiOrGh(cwd, (ref) => apiOpenPullRequest(ref, apiGraphql(signal)), () => ghOpenPullRequest(cwd, signal), undefined, signal)
 }
+
+/** The gh CLI's own sign-in asking GitHub the same query. */
+const ghGraphql = (cwd: string, signal?: AbortSignal): AskGitHub => async (query, variables) => {
+  const fields = Object.entries(variables).flatMap(([k, v]) => [typeof v === 'number' ? '-F' : '-f', `${k}=${v}`])
+  const result = await ghJson(cwd, ['api', 'graphql', '-f', `query=${query}`, ...fields], (raw) => (raw as { data: Record<string, unknown> }).data, signal)
+  if (!result.ok) throw new GitHubReply(result.message)
+  return result.value
+}
+
+const apiGraphql = (signal?: AbortSignal): AskGitHub => (query, variables) => graphql(query, variables, signal)
+
+/** `read` asked with Farol's sign-in, or through the gh CLI when that cannot be asked. */
+function askEither<T>(cwd: string, read: (ref: RepoRef, ask: AskGitHub) => Promise<T>, signal?: AbortSignal): Promise<Answer<T>> {
+  return apiOrGh(
+    cwd,
+    (ref) => read(ref, apiGraphql(signal)),
+    async () => {
+      try {
+        return { ok: true, value: await read(await repoRef(cwd, signal), ghGraphql(cwd, signal)) }
+      } catch (err) {
+        return { ok: false, message: publicMessage(err) }
+      }
+    },
+    undefined,
+    signal
+  )
+}
+
+/** Any pull request of the repository by its number, open or not, with its latest commit's checks. */
+export function pullRequestByNumber(cwd: string, number: number, signal?: AbortSignal): Promise<Answer<PullRequestDetail & { repo: string }>> {
+  return askEither(cwd, async (ref, ask) => {
+    const { pr, required } = await pullRequestView(ref, number, ask)
+    return { ...prDetail(pr, required), repo: `${ref.owner}/${ref.repo}`.toLowerCase() }
+  }, signal)
+}
+
+export const openPullRequests = (cwd: string, signal?: AbortSignal): Promise<Answer<RepoList>> => askEither(cwd, openPullRequestsApi, signal)
+
+export const openIssues = (cwd: string, signal?: AbortSignal): Promise<Answer<RepoList>> => askEither(cwd, openIssuesApi, signal)
+
+export const issueDetail = (cwd: string, number: number, signal?: AbortSignal): Promise<Answer<IssueDetail>> =>
+  askEither(cwd, (ref, ask) => issueDetailApi(ref, number, ask), signal)
 
 /** Whether pull request `number` is open, merged, closed or missing, and the branch it is from. */
 export function pullRequestState(
@@ -514,24 +571,26 @@ function ghConversation(raw: unknown): PrConversation {
 }
 
 /** Pull request `number`'s conversation, reviews and unresolved review threads. The gh CLI cannot list the threads. */
-export function pullRequestComments(cwd: string, number: number, repo?: string): Promise<Answer<PrConversation>> {
+export function pullRequestComments(cwd: string, number: number, repo?: string, signal?: AbortSignal): Promise<Answer<PrConversation>> {
   return apiOrGh(
     cwd,
-    (ref) => pullRequestCommentsApi(ref, number),
-    () => ghJson(cwd, ['pr', 'view', String(number), '--json', 'comments,reviews', ...repoArgs(repo)], ghConversation), repo
+    (ref) => pullRequestCommentsApi(ref, number, apiGraphql(signal)),
+    () => ghJson(cwd, ['pr', 'view', String(number), '--json', 'comments,reviews', ...repoArgs(repo)], ghConversation, signal),
+    repo,
+    signal
   )
 }
 
 /** gh prints the failed steps' log, or nothing when no step failed: then the whole log. */
-async function ghJobLog(cwd: string, job: number, repo?: string): Promise<Answer<string>> {
-  const failed = await ghText(cwd, ['run', 'view', `--job=${job}`, '--log-failed', ...repoArgs(repo)], JOB_LOG_TIMEOUT)
+async function ghJobLog(cwd: string, job: number, repo?: string, signal?: AbortSignal): Promise<Answer<string>> {
+  const failed = await ghText(cwd, ['run', 'view', `--job=${job}`, '--log-failed', ...repoArgs(repo)], JOB_LOG_TIMEOUT, signal)
   if (!failed.ok || failed.value.trim()) return failed
-  return ghText(cwd, ['run', 'view', `--job=${job}`, '--log', ...repoArgs(repo)], JOB_LOG_TIMEOUT)
+  return ghText(cwd, ['run', 'view', `--job=${job}`, '--log', ...repoArgs(repo)], JOB_LOG_TIMEOUT, signal)
 }
 
 /** The plain-text log of GitHub Actions job `job`. */
-export function jobLog(cwd: string, job: number, repo?: string): Promise<Answer<string>> {
-  return apiOrGh(cwd, (ref) => jobLogApi(ref, job), () => ghJobLog(cwd, job, repo), repo)
+export function jobLog(cwd: string, job: number, repo?: string, signal?: AbortSignal): Promise<Answer<string>> {
+  return apiOrGh(cwd, (ref) => jobLogApi(ref, job, signal), () => ghJobLog(cwd, job, repo, signal), repo, signal)
 }
 
 /** Change pull request `number`'s title, description or base. Returns its URL. */
@@ -640,15 +699,7 @@ function repositoryRow(node: PrNode, repository: PrPage['repository'], viewer: s
   }
 }
 
-async function queryPage(query: string, vars: Record<string, string | number>, cli?: string): Promise<PrPage> {
-  if (!cli) return (await graphql(query, vars)) as unknown as PrPage
-  const fields = Object.entries(vars).flatMap(([k, v]) => [typeof v === 'number' ? '-F' : '-f', k + '=' + v])
-  const result = await ghJson(cli, ['api', 'graphql', '-f', 'query=' + query, ...fields], (raw) => (raw as { data: PrPage }).data)
-  if (!result.ok) throw new GitHubReply(result.message)
-  return result.value
-}
-
-async function repositoryRows(ref: RepoRef, number?: number, cli?: string): Promise<RepositoryPr[]> {
+async function repositoryRows(ref: RepoRef, ask: AskGitHub, number?: number): Promise<RepositoryPr[]> {
   const query = number
     ? `query($owner:String!,$repo:String!,$number:Int!){viewer{login} repository(owner:$owner,name:$repo){nameWithOwner viewerPermission pullRequest(number:$number){body ${PR_ROW}}}}`
     : `query($owner:String!,$repo:String!,$after:String){viewer{login} repository(owner:$owner,name:$repo){nameWithOwner viewerPermission pullRequests(states:OPEN,first:30,after:$after,orderBy:{field:CREATED_AT,direction:DESC}){pageInfo{hasNextPage endCursor} nodes{${PR_ROW}}}}}`
@@ -657,7 +708,7 @@ async function repositoryRows(ref: RepoRef, number?: number, cli?: string): Prom
   const vars: Record<string, string | number> = { owner: ref.owner, repo: ref.repo }
   if (number) vars.number = number
   for (;;) {
-    const page = await queryPage(query, vars, cli)
+    const page = (await ask(query, vars)) as unknown as PrPage
     const { repository } = page
     for (const pr of parsePage(page, number)) rows.set(pr.number, pr)
     if (number || !repository.pullRequests.pageInfo.hasNextPage) break
@@ -670,26 +721,17 @@ async function repositoryRows(ref: RepoRef, number?: number, cli?: string): Prom
   return [...rows.values()]
 }
 
-export function repositoryPrs(cwd: string, number?: number): Promise<Answer<RepositoryPr[]>> {
-  return apiOrGh(
-    cwd,
-    (ref) => repositoryRows(ref, number),
-    async () => {
-      try {
-        return { ok: true, value: await repositoryRows(await repoRef(cwd), number, cwd) }
-      } catch (err) {
-        return { ok: false, message: publicMessage(err) }
-      }
-    }
-  )
+export function repositoryPrs(cwd: string, number?: number, signal?: AbortSignal): Promise<Answer<RepositoryPr[]>> {
+  return askEither(cwd, (ref, ask) => repositoryRows(ref, ask, number), signal)
 }
 
 export async function selectedPr(
   cwd: string,
   target: PrTarget,
-  action: 'watch' | 'push' | 'reply' | 'merge' = 'watch'
+  action: 'watch' | 'push' | 'reply' | 'merge' = 'watch',
+  signal?: AbortSignal
 ): Promise<Answer<RepositoryPr>> {
-  const result = await repositoryPrs(cwd, target.number)
+  const result = await repositoryPrs(cwd, target.number, signal)
   if (!result.ok) return result
   const pr = result.value[0]
   return pr && allowedTarget(target, pr, action)

@@ -63,6 +63,9 @@ describe('git lines', () => {
     expect(line('diff', 'Git diff done: No output.').preview).toBe('no changes')
     expect(line('log', 'Git log done: 3041311 feat: add PR babysit\n79c2394 docs: design').preview).toBe('2 commits · 3041311 feat: add PR babysit')
     expect(line('pr_view', 'Git pull request view done: #64 Group tool calls — Open, main <- feat/x, https://github.com/o/r/pull/64\n').preview).toBe('#64 Group tool calls · Open')
+    expect(line('pr_view', 'Git pull request view done: #64 Group tool calls — merged, main <- feat/x, https://github.com/o/r/pull/64\n').preview).toBe('#64 Group tool calls · merged')
+    expect(line('issue_view', 'Git issue view done: #5 Crash — open, https://github.com/o/r/issues/5\n').preview).toBe('#5 Crash · open')
+    expect(line('issue_list', 'Git issue list done: 3 open issues, latest activity first:\n#5 Crash — by guest').preview).toContain('3 open issues')
     expect(line('ci_log', 'Git CI log done: Log of job 7:\na\nb\nc').preview).toBe('job 7 · 3 lines')
   })
 

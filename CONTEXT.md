@@ -115,7 +115,7 @@ _Avoid_: permission prompt (except as Claude's own mechanism)
 ### Agent Git actions
 
 **Git action**:
-A version-control operation Farol performs for an agent the way it runs a pipeline for it: status, commit, push, or create pull request.
+A version-control operation Farol performs for an agent the way it runs a pipeline for it: status, commit, push, create pull request, or read the repository's pull requests and issues.
 _Avoid_: Git command, agent-run git, a second version-control path
 
 **FAROL_GIT control line**:

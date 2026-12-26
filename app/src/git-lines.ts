@@ -12,6 +12,7 @@ export type GitAction =
   | 'diff'
   | 'log'
   | 'show'
+  | 'pr_list'
   | 'pr_view'
   | 'pr_comments'
   | 'ci_log'
@@ -20,8 +21,10 @@ export type GitAction =
   | 'create_pr'
   | 'edit_pr'
   | 'comment_pr'
+  | 'issue_list'
+  | 'issue_view'
 
-const READS = new Set<string>(['status', 'diff', 'log', 'show', 'pr_view', 'pr_comments', 'ci_log'])
+const READS = new Set<string>(['status', 'diff', 'log', 'show', 'pr_list', 'pr_view', 'pr_comments', 'ci_log', 'issue_list', 'issue_view'])
 
 /** `git:diff` → `diff`; anything else Farol does not know reads as undefined. */
 export function gitActionOf(pc: AgentPipelineCard): GitAction | undefined {
@@ -37,9 +40,12 @@ export const GIT_READ_SHORT: Record<string, string> = {
   diff: 'diff',
   log: 'log',
   show: 'show',
+  pr_list: 'prs',
   pr_view: 'pr view',
   pr_comments: 'reviews',
-  ci_log: 'ci log'
+  ci_log: 'ci log',
+  issue_list: 'issues',
+  issue_view: 'issue'
 }
 
 /** A read's title when it stands alone. */
@@ -48,9 +54,12 @@ const READ_TITLES: Record<string, string> = {
   diff: 'Git diff',
   log: 'Git log',
   show: 'Git show',
+  pr_list: 'Pull requests',
   pr_view: 'Pull request',
   pr_comments: 'Pull request comments',
-  ci_log: 'CI log'
+  ci_log: 'CI log',
+  issue_list: 'Issues',
+  issue_view: 'Issue'
 }
 
 type WriteAction = 'commit' | 'push' | 'create_pr' | 'edit_pr' | 'comment_pr'
@@ -231,9 +240,16 @@ function showFound(message: string): Found {
   return { preview: [`${id}${subject ? ` ${subject}` : ''}${files}`], ...body, copy: message }
 }
 
-/** `#64 title — Open, main <- feat, url` → `#64 title · Open`. */
+/** `3 open issues, latest activity first:\n#12 …` → `3 open issues`, opening to the first ones. */
+function repoListFound(message: string): Found {
+  const [head = '', ...rows] = message.split('\n')
+  const items = rows.filter((row) => row.startsWith('#')).join('\n')
+  return { preview: [head.split(',')[0]!.replace(/\.$/, '')], ...(items ? { ...headOf(items), copy: message } : {}) }
+}
+
+/** `#64 title — Open, main <- feat, url` → `#64 title · Open`; an issue has no branches. */
 function prViewFound(message: string): Found {
-  const head = /^#(\d+) (.+) — ([^,]+), .+?, (https?:\S+)$/m.exec(message)
+  const head = /^#(\d+) (.+) — ([^,]+), (?:.+?, )?(https?:\S+)$/m.exec(message)
   if (!head) return { preview: [firstLine(message)] }
   return { preview: [`#${head[1]} ${head[2]} · ${head[3]}`], url: head[4]!, ...headOf(message.split('\n').slice(1).join('\n').trim()), copy: message }
 }
@@ -297,6 +313,7 @@ const FOUND: Record<GitAction, (message: string) => Found> = {
   diff: diffFound,
   log: logFound,
   show: showFound,
+  pr_list: repoListFound,
   pr_view: prViewFound,
   pr_comments: commentsFound,
   ci_log: ciLogFound,
@@ -304,7 +321,9 @@ const FOUND: Record<GitAction, (message: string) => Found> = {
   push: pushMade,
   create_pr: prMade,
   edit_pr: prEdited,
-  comment_pr: commentMade
+  comment_pr: commentMade,
+  issue_list: repoListFound,
+  issue_view: prViewFound
 }
 
 /** A failed or refused action: why, after the hook that blocked it, opening to the hook's output. */

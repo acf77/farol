@@ -215,13 +215,43 @@ export const MCP_SUMMARY_LIMIT = 2000
  * is quoted, so two different argument lists never read the same, and nothing is cut.
  */
 export function mcpServerSummary(entry: unknown): string {
+  return describeServer(entry, (command, args) => quoted([command, ...args]), (url) => quoted([url]), quoted)
+}
+
+/**
+ * The same for the app's window, which never gets a value that can be a key: how many arguments there are
+ * and not one of them, and the host alone of an address. A program or a name is shown only when it reads as
+ * a plain one: an entry can be set up wrong, as `paper --token=KEY` in place of a program.
+ */
+export function mcpServerOutline(entry: unknown): string {
+  return describeServer(
+    entry,
+    (command, args) => `${programName(command) ?? 'a program'}${args.length ? ` with ${args.length} argument${args.length === 1 ? '' : 's'}` : ''}`,
+    (url) => (URL.canParse(url) ? new URL(url).host : 'an address'),
+    (keys) => quoted(keys.map((key) => plainName(key) ?? 'another name'))
+  )
+}
+
+/** The file a command names, when the whole of it is a bare name or a plain path: no space, `=` or address anywhere in it. */
+const programName = (command: string): string | undefined =>
+  /^\/?(?:[\w.@+-]+\/)*[\w.-]+$/.test(command) ? plainName(command.split('/').pop()) : undefined
+
+const plainName = (value = ''): string | undefined => (/^[\w.-]{1,64}$/.test(value) ? value : undefined)
+
+const quoted = (parts: string[]): string => parts.map((part) => JSON.stringify(part)).join(' ')
+
+function describeServer(
+  entry: unknown,
+  program: (command: string, args: string[]) => string,
+  address: (url: string) => string,
+  setNames: (keys: string[]) => string
+): string {
   const record = entry && typeof entry === 'object' && !Array.isArray(entry) ? (entry as Record<string, unknown>) : {}
-  const quoted = (parts: string[]): string => parts.map((part) => JSON.stringify(part)).join(' ')
-  const names = (value: unknown): string => (value && typeof value === 'object' ? quoted(Object.keys(value)) : '')
+  const names = (value: unknown): string => (value && typeof value === 'object' ? setNames(Object.keys(value)) : '')
   const args = Array.isArray(record.args) ? record.args.filter((arg) => typeof arg === 'string') : []
   const lines = [
-    typeof record.command === 'string' ? `Runs: ${quoted([record.command, ...args])}` : '',
-    typeof record.url === 'string' ? `Connects to: ${quoted([record.url])}` : '',
+    typeof record.command === 'string' ? `Runs: ${program(record.command, args)}` : '',
+    typeof record.url === 'string' ? `Connects to: ${address(record.url)}` : '',
     names(record.env) ? `Sets: ${names(record.env)}` : '',
     names(record.headers) ? `Sends headers: ${names(record.headers)}` : ''
   ].filter(Boolean)
