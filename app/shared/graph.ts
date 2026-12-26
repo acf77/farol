@@ -163,20 +163,25 @@ export function newPipelineNode(nodes: PipelineNode[], type: StepType): Pipeline
   }
 }
 
-export function topoSort(nodes: PipelineNode[]): PipelineNode[] | null {
-  const byId = new Map(nodes.map((n) => [n.id, n]))
+/** Each node's children, and how many parents it still waits for. Parents that are not in the graph do not count. */
+function dependencyLinks(nodes: PipelineNode[]): { children: Map<string, string[]>; waiting: Map<string, number> } {
+  const children = new Map<string, string[]>(nodes.map((n) => [n.id, []]))
   const waiting = new Map(nodes.map((n) => [n.id, 0]))
-  const children = new Map<string, string[]>()
   for (const n of nodes) {
     // Each parent once, however often `after` lists it.
     for (const p of new Set(n.after)) {
-      if (!byId.has(p)) continue
-      waiting.set(n.id, (waiting.get(n.id) ?? 0) + 1)
       const siblings = children.get(p)
-      if (siblings) siblings.push(n.id)
-      else children.set(p, [n.id])
+      if (!siblings) continue
+      siblings.push(n.id)
+      waiting.set(n.id, (waiting.get(n.id) ?? 0) + 1)
     }
   }
+  return { children, waiting }
+}
+
+export function topoSort(nodes: PipelineNode[]): PipelineNode[] | null {
+  const byId = new Map(nodes.map((n) => [n.id, n]))
+  const { children, waiting } = dependencyLinks(nodes)
   const queue = nodes.filter((n) => waiting.get(n.id) === 0).map((n) => n.id)
   const out: PipelineNode[] = []
   // The queue grows while it is read.
