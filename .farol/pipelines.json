@@ -104,9 +104,9 @@
     "nodes": [
       {
         "id": "n2",
-        "name": "Unslop",
+        "name": "loccheck",
         "type": "shell",
-        "cmd": "loccheck-blood . --score medium,high --fail",
+        "cmd": "loccheck --score medium,high --fail",
         "after": [],
         "gate": true,
         "x": 392.1111111111111,
