@@ -1120,18 +1120,20 @@ export class PipelineRunner {
       const args = family === 'powershell' ? ['-NoLogo', '-Command', cmd] : ['-lc', cmd]
       let child: ChildProcess
       try {
-        child = spawn(shell, args, { cwd, env: pipelineEnv(), windowsHide: true })
+        // Nobody can type into a one-shot step, so one that reads stdin gets its end instead of waiting for ever.
+        child = spawn(shell, args, { cwd, env: pipelineEnv(), windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
       } catch (err) {
         onChunk(`farol: ${errorMessage(err)}\r\n`)
         resolve(127)
         return
       }
       state.oneshots.set(nodeId, child)
-      const push = (buf: Buffer): void => {
-        onChunk(buf.toString().replace(/\r?\n/g, '\r\n'))
+      const push = (chunk: string): void => {
+        onChunk(chunk.replace(/\r?\n/g, '\r\n'))
       }
-      child.stdout?.on('data', push)
-      child.stderr?.on('data', push)
+      // The streams decode, so a character split between two reads stays whole.
+      child.stdout?.setEncoding('utf8').on('data', push)
+      child.stderr?.setEncoding('utf8').on('data', push)
       child.on('error', (err) => {
         if (state.oneshots.get(nodeId) === child) state.oneshots.delete(nodeId)
         onChunk(`farol: ${err.message}\r\n`)

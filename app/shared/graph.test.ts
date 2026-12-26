@@ -96,6 +96,15 @@ describe('topoSort / readyIds', () => {
   it('does not take a repeated parent for a cycle', () => {
     expect(topoSort([n('a', []), n('b', ['a', 'a'])])?.map((x) => x.id)).toEqual(['a', 'b'])
   })
+
+  it('releases children in the order they are declared, not the order of `after`', () => {
+    const nodes = [n('d', ['b', 'c']), n('c', ['a']), n('b', ['a']), n('a', [])]
+    expect(topoSort(nodes)?.map((x) => x.id)).toEqual(['a', 'c', 'b', 'd'])
+  })
+
+  it('ignores a parent that does not exist', () => {
+    expect(topoSort([n('b', ['a', 'ghost']), n('a', [])])?.map((x) => x.id)).toEqual(['a', 'b'])
+  })
 })
 
 describe('ancestors / descendants', () => {
