@@ -22,7 +22,7 @@ concurrency:
 
 jobs:
   mac:
-    runs-on: macos-latest
+    runs-on: blacksmith-6vcpu-macos-26
     defaults:
       run:
         working-directory: app
