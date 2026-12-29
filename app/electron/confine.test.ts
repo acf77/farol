@@ -21,11 +21,19 @@ afterEach(() => fs.rmSync(base, { recursive: true, force: true }))
 
 describe('confineTo', () => {
   it('accepts the project and the folders inside it, and returns where they really are', async () => {
-    expect(await confineTo([project], project)).toEqual({ dir: project, checkout: project })
-    expect(await confineTo([project], path.join(project, 'src'))).toEqual({
+    expect(await confineTo([project], project)).toMatchObject({ dir: project, checkout: project })
+    expect(await confineTo([project], path.join(project, 'src'))).toMatchObject({
       dir: path.join(project, 'src'),
       checkout: project
     })
+  })
+
+  it('names the folder it checked, so one that takes its place later can be told apart', async () => {
+    const before = await confineTo([project], project)
+    expect(before?.root.dir).toBe(project)
+    fs.renameSync(project, path.join(base, 'kept'))
+    fs.mkdirSync(project)
+    expect((await confineTo([project], project))?.root.ino).not.toBe(before?.root.ino)
   })
 
   it('refuses a link inside the project that leads to another repository', async () => {
@@ -36,7 +44,7 @@ describe('confineTo', () => {
 
   it('accepts a link that stays inside the project, and names the folder it leads to', async () => {
     fs.symlinkSync(path.join(project, 'src'), path.join(project, 'alias'))
-    expect(await confineTo([project], path.join(project, 'alias'))).toEqual({
+    expect(await confineTo([project], path.join(project, 'alias'))).toMatchObject({
       dir: path.join(project, 'src'),
       checkout: project
     })
@@ -45,11 +53,11 @@ describe('confineTo', () => {
   it('accepts a project that is itself reached through a link, written either way', async () => {
     const shortcut = path.join(base, 'shortcut')
     fs.symlinkSync(project, shortcut)
-    expect(await confineTo([shortcut], path.join(project, 'src'))).toEqual({
+    expect(await confineTo([shortcut], path.join(project, 'src'))).toMatchObject({
       dir: path.join(project, 'src'),
       checkout: shortcut
     })
-    expect(await confineTo([project], path.join(shortcut, 'src'))).toEqual({
+    expect(await confineTo([project], path.join(shortcut, 'src'))).toMatchObject({
       dir: path.join(project, 'src'),
       checkout: project
     })
@@ -78,12 +86,12 @@ describe('confineTo', () => {
   it('tries every allowed folder, such as the linked worktrees of a project', async () => {
     const worktree = path.join(base, 'worktree')
     fs.mkdirSync(worktree)
-    expect(await confineTo([project, worktree], worktree)).toEqual({ dir: worktree, checkout: worktree })
+    expect(await confineTo([project, worktree], worktree)).toMatchObject({ dir: worktree, checkout: worktree })
     expect(await confineTo([project, worktree], other)).toBeUndefined()
   })
 
   it('ignores an allowed folder that does not exist', async () => {
-    expect(await confineTo([path.join(base, 'gone'), project], project)).toEqual({ dir: project, checkout: project })
+    expect(await confineTo([path.join(base, 'gone'), project], project)).toMatchObject({ dir: project, checkout: project })
     expect(await confineTo([path.join(base, 'gone')], project)).toBeUndefined()
   })
 })
@@ -91,7 +99,7 @@ describe('confineTo', () => {
 describe('confineToProjects', () => {
   it('finds the project that holds the folder, among several, and asks for no worktrees', async () => {
     const worktreesOf = vi.fn(async () => [])
-    expect(await confineToProjects([other, project], worktreesOf, path.join(project, 'src'))).toEqual({
+    expect(await confineToProjects([other, project], worktreesOf, path.join(project, 'src'))).toMatchObject({
       dir: path.join(project, 'src'),
       checkout: project
     })
@@ -102,7 +110,7 @@ describe('confineToProjects', () => {
     const worktree = path.join(base, 'worktree')
     fs.mkdirSync(worktree)
     const worktreesOf = async (p: string) => (p === project ? [worktree] : [])
-    expect(await confineToProjects([other, project], worktreesOf, worktree)).toEqual({ dir: worktree, checkout: worktree })
+    expect(await confineToProjects([other, project], worktreesOf, worktree)).toMatchObject({ dir: worktree, checkout: worktree })
   })
 
   it('refuses a repository that is not an open project, however its folder is reached', async () => {

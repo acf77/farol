@@ -22,7 +22,7 @@ import { HeadWatcher, addWorktree, bringPrConflicts, checkout, commitAll, curren
 import { isWatchTask, validWatchTarget } from '../shared/pr-target'
 import { createPullRequest, mergePullRequest, repositoryPrs } from './github'
 import { babysitWake, mergeWatch, readBabysit, WatchWorktrees } from './pr-babysit'
-import { confineToProjects, realPath } from './confine'
+import { confineToProjects, type Confined } from './confine'
 import { performGitAction } from './git-actions'
 import { formatGitResult, parseGitAction, type GitAction, type GitActionResult } from '../shared/git-action'
 import { PipelineRunner } from './runner'
@@ -595,7 +595,7 @@ async function worktreePaths(project: string): Promise<string[]> {
  * The same for a managed Chat, whose `cwd` the renderer sends: it must be inside a project the app
  * has open, or a linked worktree of one. The app decides here which repository an action may touch.
  */
-async function openProjectDir(cwd: unknown): Promise<{ dir: string; checkout: string } | undefined> {
+async function openProjectDir(cwd: unknown): Promise<Confined | undefined> {
   return confineToProjects((await loadOpenProjects()).paths, worktreePaths, cwd)
 }
 
@@ -943,11 +943,7 @@ function registerProjectIpc(): void {
   )
   // `openProjectDir` refuses any folder that is not in a project open in the app or a linked worktree of one.
   ipcMain.handle('project:openMedia', (_e, cwd: unknown, target: unknown) =>
-    openProjectMedia(async () => {
-      const at = await openProjectDir(cwd)
-      const checkout = await realPath(at?.checkout)
-      return at && checkout ? { dir: at.dir, checkout } : undefined
-    }, typeof target === 'string' ? target : '')
+    openProjectMedia(() => openProjectDir(cwd), typeof target === 'string' ? target : '')
   )
   ipcMain.handle('project:releaseMedia', (_e, url: unknown) => {
     if (typeof url === 'string') releaseMedia(url)

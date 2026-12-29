@@ -23,6 +23,30 @@ export async function realPath(p: unknown): Promise<string | undefined> {
   }
 }
 
+/** A folder by its real path, and which folder on disk that is, whatever later takes its place. */
+export interface PinnedFolder {
+  dir: string
+  dev: bigint
+  ino: bigint
+}
+
+/** The folder at `dir`; undefined when a link or anything else is there. */
+export async function pinFolder(dir: string): Promise<PinnedFolder | undefined> {
+  try {
+    const stat = await fs.promises.lstat(dir, { bigint: true })
+    return stat.isDirectory() ? { dir, dev: stat.dev, ino: stat.ino } : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** `root` is the folder on disk that `checkout` led to when it was checked. */
+export interface Confined {
+  dir: string
+  checkout: string
+  root: PinnedFolder
+}
+
 /**
  * Where `dir` really is, when that is one of `roots` or inside one; undefined otherwise. `dir`
  * is what a caller sent, so it may be anything. Run in the `dir` returned, not the one passed in,
@@ -31,12 +55,13 @@ export async function realPath(p: unknown): Promise<string | undefined> {
 export async function confineTo(
   roots: readonly string[],
   dir: unknown
-): Promise<{ dir: string; checkout: string } | undefined> {
+): Promise<Confined | undefined> {
   const real = await realPath(dir)
   if (!real) return undefined
   for (const checkout of roots) {
-    const root = await realPath(checkout)
-    if (root && isInside(root, real)) return { dir: real, checkout }
+    const rootPath = await realPath(checkout)
+    const root = rootPath && (await pinFolder(rootPath))
+    if (root && isInside(root.dir, real)) return { dir: real, checkout, root }
   }
   return undefined
 }
@@ -50,7 +75,7 @@ export async function confineToProjects(
   projects: readonly string[],
   worktreesOf: (project: string) => Promise<readonly string[]>,
   dir: unknown
-): Promise<{ dir: string; checkout: string } | undefined> {
+): Promise<Confined | undefined> {
   const own = await confineTo(projects, dir)
   if (own) return own
   for (const project of projects) {

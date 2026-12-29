@@ -2,7 +2,7 @@ import fs from 'fs'
 import os from 'os'
 import path from 'path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { confineToProjects } from './confine'
+import { confineTo, confineToProjects } from './confine'
 import { byteRange, clearMedia, openProjectMedia, releaseMedia, revokeMedia, serveMedia } from './media'
 
 const PNG = Buffer.from('\x89PNG\r\n\x1a\n0123456789', 'latin1')
@@ -26,12 +26,19 @@ afterEach(() => {
   fs.rmSync(base, { recursive: true, force: true })
 })
 
-const open = (dir: string, target: string) => openProjectMedia(async () => ({ dir, checkout: dir }), target)
+const open = (dir: string, target: string) => openProjectMedia(() => confineTo([dir], dir), target)
 
 async function urlOf(target: string): Promise<string> {
   const media = await open(root, target)
   if (!media.ok) throw new Error(media.error)
   return media.url
+}
+
+/** A closed file handle, for its prototype. */
+async function probe(): Promise<fs.promises.FileHandle> {
+  const handle = await fs.promises.open(path.join(root, 'out', 'shot.png'))
+  await handle.close()
+  return handle
 }
 
 const get = (url: string, range?: string): Promise<Response> =>
@@ -71,7 +78,7 @@ describe('openProjectMedia', () => {
 
   it('starts a relative path at the folder the chat works in, and stays in its checkout', async () => {
     const openFrom = (target: string) =>
-      openProjectMedia(async () => ({ dir: path.join(root, 'out'), checkout: root }), target)
+      openProjectMedia(() => confineTo([root], path.join(root, 'out')), target)
     fs.writeFileSync(path.join(root, 'top.png'), PNG)
     expect((await openFrom('shot.png')).ok).toBe(true)
     expect((await openFrom('../top.png')).ok).toBe(true)
@@ -109,6 +116,19 @@ describe('serveMedia', () => {
     expect(ignored.status).toBe(200)
     expect(ignored.headers.get('content-range')).toBeNull()
     expect(Buffer.from(await ignored.arrayBuffer())).toEqual(MP4)
+  })
+
+  it('reads only a little ahead of a page that stopped reading, and closes the file when it leaves', async () => {
+    fs.writeFileSync(path.join(root, 'long.mp4'), Buffer.concat([MP4, Buffer.alloc(16 * 1024 * 1024)]))
+    const url = await urlOf('long.mp4')
+    const createReadStream = vi.spyOn(Object.getPrototypeOf(await probe()), 'createReadStream')
+    const reader = (await get(url)).body!.getReader()
+    await reader.read()
+    const stream = createReadStream.mock.results[0].value as fs.ReadStream
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    expect(stream.bytesRead).toBeLessThan(1024 * 1024)
+    await reader.cancel()
+    await vi.waitFor(() => expect(stream.closed).toBe(true))
   })
 
   it('refuses an unknown address, and a file swapped for a link out of the project', async () => {
@@ -169,6 +189,27 @@ describe('a path swapped between its check and its opening', () => {
 })
 
 describe('the project folder itself replaced', () => {
+  it.each([
+    ['a link', (other: string) => fs.symlinkSync(other, root)],
+    ['another folder', (other: string) => fs.renameSync(other, root)]
+  ])('refuses %s put in its place right after it was checked', async (_what, replace) => {
+    const other = path.join(base, 'other')
+    fs.mkdirSync(path.join(other, 'out'), { recursive: true })
+    fs.writeFileSync(path.join(other, 'out', 'shot.png'), PNG)
+    for (const target of ['out/shot.png', path.join(other, 'out', 'shot.png')]) {
+      const media = await openProjectMedia(async () => {
+        const place = await confineTo([root], root)
+        fs.renameSync(root, path.join(base, 'kept'))
+        replace(other)
+        return place
+      }, target)
+      expect(media.ok).toBe(false)
+      if (fs.lstatSync(root).isSymbolicLink()) fs.rmSync(root)
+      else fs.renameSync(root, other)
+      fs.renameSync(path.join(base, 'kept'), root)
+    }
+  })
+
   it('refuses a link or another folder in its place, and works again once it is back', async () => {
     const url = await urlOf('out/shot.png')
     const kept = path.join(base, 'kept')
@@ -211,7 +252,7 @@ describe('taking access back', () => {
   ])('gives out no address for a file that was still opening when %s', async (_when, takeBack) => {
     const pending = openProjectMedia(async () => {
       await takeBack()
-      return { dir: root, checkout: root }
+      return confineTo([root], root)
     }, 'out/shot.png')
     expect(await pending).toMatchObject({ ok: false, error: expect.stringContaining('Open it again') })
   })

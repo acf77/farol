@@ -2,9 +2,10 @@ import { randomUUID } from 'crypto'
 import fs from 'fs'
 import path from 'path'
 import { Readable } from 'stream'
+import { ByteLengthQueuingStrategy } from 'stream/web'
 import { MEDIA_SCHEME, mediaKind, type MediaKind, type ProjectMedia } from '../shared/media'
 import type { ProjectFsResult } from '../shared/types'
-import { confineTo, isInside } from './confine'
+import { confineTo, isInside, pinFolder, type Confined, type PinnedFolder } from './confine'
 
 /**
  * Images and videos of a project, for the Media pane. The renderer names a file once, over IPC, and gets an
@@ -19,13 +20,9 @@ interface Identity {
 
 const same = (a: Identity, b: Identity): boolean => a.dev === b.dev && a.ino === b.ino
 
-/** The folder a file may be read from, and which folder that was when access was given. */
-interface MediaRoot extends Identity {
-  dir: string
-}
-
 interface OpenedMedia {
-  root: MediaRoot
+  /** The folder the file may be read from. */
+  root: PinnedFolder
   file: string
   /** The file that was approved; another one at the same path is not. */
   id: Identity
@@ -35,6 +32,8 @@ interface OpenedMedia {
 }
 
 const HEAD_BYTES = 4096
+/** How much of a file waits in memory for a page that reads slowly, such as a paused video. */
+const BUFFER_BYTES = 256 * 1024
 /** Every live address. The pane that shows a file releases it; see also `revokeMedia` and `clearMedia`. */
 const opened = new Map<string, OpenedMedia>()
 /** Goes up whenever access is taken back, so an open that began before then gives out no address. */
@@ -71,27 +70,22 @@ async function mimeOf(handle: FileHandle): Promise<string | undefined> {
 /** Never through a link, and never waiting on a pipe that carries a media name. */
 const OPEN_FLAGS = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0)
 
-async function rootAt(dir: string): Promise<MediaRoot> {
-  const { dev, ino } = await fs.promises.lstat(dir, { bigint: true })
-  return { dir, dev, ino }
-}
-
 /** Which file `handle` holds, when it is the one inside `root` at `file` and `root` is still the same folder. */
-async function fileHeldInside(handle: FileHandle, root: MediaRoot, file: string): Promise<Identity | undefined> {
+async function fileHeldInside(handle: FileHandle, root: PinnedFolder, file: string): Promise<Identity | undefined> {
   const held = await handle.stat({ bigint: true })
   const place = await confineTo([root.dir], file)
   // `confineTo` follows a link put in place of the root; `root.dir` is where the root really was.
   if (!held.isFile() || !place || !isInside(root.dir, place.dir)) return undefined
   const there = await fs.promises.lstat(place.dir, { bigint: true })
-  const now = await rootAt(root.dir)
-  return same(there, held) && same(now, root) ? { dev: held.dev, ino: held.ino } : undefined
+  const now = await pinFolder(root.dir)
+  return same(there, held) && now && same(now, root) ? { dev: held.dev, ino: held.ino } : undefined
 }
 
 /**
  * Open `target` when it is a file inside `root`; the caller closes it. The check runs on the open file, and
  * only that file is read, so swapping a path for a link after a check cannot lead a read out of the project.
  */
-async function openInside(root: MediaRoot, target: string): Promise<{ handle: FileHandle; file: string; id: Identity } | undefined> {
+async function openInside(root: PinnedFolder, target: string): Promise<{ handle: FileHandle; file: string; id: Identity } | undefined> {
   const place = await confineTo([root.dir], path.resolve(root.dir, target))
   if (!place) return undefined
   const handle = await fs.promises.open(place.dir, OPEN_FLAGS)
@@ -109,12 +103,11 @@ async function openInside(root: MediaRoot, target: string): Promise<{ handle: Fi
 const NOT_FOUND = { ok: false, error: 'File not found in this project.' } as const
 
 /**
- * Give the file at `target` an address the renderer can load. `authorize` answers with real paths: `dir`, which
- * a relative `target` starts from, and the checkout that holds it, which the file may not leave. Undefined when
- * neither is allowed.
+ * Give the file at `target` an address the renderer can load. `authorize` answers with the real `dir` a relative
+ * `target` starts from and the very folder it checked, which the file may not leave; undefined when it allows none.
  */
 export async function openProjectMedia(
-  authorize: () => Promise<{ dir: string; checkout: string } | undefined>,
+  authorize: () => Promise<Pick<Confined, 'dir' | 'root'> | undefined>,
   target: string
 ): Promise<ProjectFsResult<ProjectMedia>> {
   if (!mediaKind(target)) return { ok: false, error: 'Only images and videos open here.' }
@@ -122,7 +115,7 @@ export async function openProjectMedia(
   try {
     const place = await authorize()
     if (!place) return NOT_FOUND
-    const root = await rootAt(place.checkout)
+    const { root } = place
     const media = await openInside(root, path.resolve(place.dir, target))
     if (!media) return NOT_FOUND
     const { handle, file, id } = media
@@ -203,7 +196,9 @@ async function respond(media: OpenedMedia, range: string | null): Promise<Respon
     }
     // Closes the file when it ends, fails, the page stops reading or access is taken back.
     const stream = handle.createReadStream({ start: part.start, end: part.end, signal: media.ended.signal })
-    const body = Readable.toWeb(stream) as ReadableStream<Uint8Array>
+    const body = Readable.toWeb(stream, {
+      strategy: new ByteLengthQueuingStrategy({ highWaterMark: BUFFER_BYTES })
+    }) as ReadableStream<Uint8Array>
     return new Response(body, {
       status: part.partial ? 206 : 200,
       headers: {
