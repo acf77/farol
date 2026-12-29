@@ -57,9 +57,9 @@ describe('parseClaudeHelp', () => {
   -n, --name <name>                     Set a display name
 `
     expect(parseClaudeHelp(text)).toEqual([
-      { id: 'fable', label: 'Fable 5.1' },
-      { id: 'opus', label: 'Opus 5.5' },
-      { id: 'sonnet', label: 'Sonnet 5.5' },
+      { id: 'fable', label: 'Fable 5.2' },
+      { id: 'opus', label: 'Opus 5.6' },
+      { id: 'sonnet', label: 'Sonnet 5.6' },
       { id: 'claude-fable-5', label: 'claude-fable-5' }
     ])
   })
@@ -118,7 +118,7 @@ describe('parseClaudeModelOptions', () => {
 
   it('prefers Farol alias labels over stale Claude cache strings', () => {
     expect(parseClaudeModelOptions([{ value: 'opus', label: 'Opus 5' }])).toEqual([
-      { id: 'opus', label: 'Opus 5.5' }
+      { id: 'opus', label: 'Opus 5.6' }
     ])
   })
 })
@@ -126,7 +126,7 @@ describe('parseClaudeModelOptions', () => {
 describe('finalizeClaudeCatalog', () => {
   it('relabels known aliases when refreshing a persisted catalog', () => {
     expect(finalizeClaudeCatalog([{ id: 'opus', label: 'Opus 5' }])).toEqual([
-      { id: 'opus', label: 'Opus 5.5' }
+      { id: 'opus', label: 'Opus 5.6' }
     ])
   })
 })

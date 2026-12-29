@@ -68,11 +68,29 @@ export interface ProjectSession {
   tabs: SavedTab[]
 }
 
+/** What an open project is held to: its folder must still be at `dir` and, when given, belong to `repository`. */
+export interface ProjectRoot {
+  path: string
+  dir: string
+  repository?: string
+}
+
+export function sanitizeProjectRoots(raw: unknown): ProjectRoot[] {
+  if (!Array.isArray(raw)) return []
+  return raw.flatMap((value: unknown) => {
+    const { path, dir, repository } = (value ?? {}) as Record<string, unknown>
+    if (typeof path !== 'string' || typeof dir !== 'string') return []
+    return [{ path, dir, ...(typeof repository === 'string' ? { repository } : {}) }]
+  })
+}
+
 export interface Workspace {
   lastProject: string | null
   /** All repositories restored into the window. Supersedes `lastProject`. */
   openProjects: string[]
   activeProject: string | null
+  /** For the open projects that are linked worktrees, or were opened from inside another. Older files have none. */
+  projectRoots?: ProjectRoot[]
   sessions: Record<string, ProjectSession>
   settings?: AppSettings
 }

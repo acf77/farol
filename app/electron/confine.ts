@@ -65,22 +65,3 @@ export async function confineTo(
   }
   return undefined
 }
-
-/**
- * `confineTo` across projects: where `dir` really is, when it is inside one of `projects` or
- * inside a linked worktree of one, which `worktreesOf` names. Every project's own folder is
- * tried before any worktree is asked for, so the usual case runs no git.
- */
-export async function confineToProjects(
-  projects: readonly string[],
-  worktreesOf: (project: string) => Promise<readonly string[]>,
-  dir: unknown
-): Promise<Confined | undefined> {
-  const own = await confineTo(projects, dir)
-  if (own) return own
-  for (const project of projects) {
-    const hit = await confineTo(await worktreesOf(project), dir)
-    if (hit) return hit
-  }
-  return undefined
-}

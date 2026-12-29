@@ -1,8 +1,8 @@
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { confineTo, confineToProjects, isInside } from './confine'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { confineTo, isInside } from './confine'
 
 /** A real folder (no links in its own path) that holds the project and another repository beside it. */
 let base: string
@@ -93,32 +93,6 @@ describe('confineTo', () => {
   it('ignores an allowed folder that does not exist', async () => {
     expect(await confineTo([path.join(base, 'gone'), project], project)).toMatchObject({ dir: project, checkout: project })
     expect(await confineTo([path.join(base, 'gone')], project)).toBeUndefined()
-  })
-})
-
-describe('confineToProjects', () => {
-  it('finds the project that holds the folder, among several, and asks for no worktrees', async () => {
-    const worktreesOf = vi.fn(async () => [])
-    expect(await confineToProjects([other, project], worktreesOf, path.join(project, 'src'))).toMatchObject({
-      dir: path.join(project, 'src'),
-      checkout: project
-    })
-    expect(worktreesOf).not.toHaveBeenCalled()
-  })
-
-  it('finds a linked worktree of a project, which can sit outside the project', async () => {
-    const worktree = path.join(base, 'worktree')
-    fs.mkdirSync(worktree)
-    const worktreesOf = async (p: string) => (p === project ? [worktree] : [])
-    expect(await confineToProjects([other, project], worktreesOf, worktree)).toMatchObject({ dir: worktree, checkout: worktree })
-  })
-
-  it('refuses a repository that is not an open project, however its folder is reached', async () => {
-    fs.symlinkSync(other, path.join(project, 'link'))
-    const worktreesOf = async () => []
-    expect(await confineToProjects([project], worktreesOf, other)).toBeUndefined()
-    expect(await confineToProjects([project], worktreesOf, path.join(project, 'link'))).toBeUndefined()
-    expect(await confineToProjects([], worktreesOf, project)).toBeUndefined()
   })
 })
 

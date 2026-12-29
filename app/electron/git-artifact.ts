@@ -2,6 +2,7 @@ import { execFile, spawn } from 'child_process'
 import fs from 'fs'
 import path from 'path'
 import { StringDecoder } from 'string_decoder'
+import { ensureRealDir } from './real-dir'
 
 /** Create or truncate, and fail with ELOOP when the last part of the path is a symlink. */
 const WRITE_NO_FOLLOW = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | (fs.constants.O_NOFOLLOW ?? 0)
@@ -25,12 +26,7 @@ function openNoFollow(file: string): number {
  * A symlinked folder or file would send the write outside the checkout, so both are refused.
  */
 function openArtifact(cwd: string, rel: string): number {
-  let dir = cwd
-  for (const part of path.dirname(rel).split('/')) {
-    dir = path.join(dir, part)
-    fs.mkdirSync(dir, { recursive: true })
-    if (!fs.lstatSync(dir).isDirectory()) throw new Error(`${path.relative(cwd, dir)} must be a real folder, not a link`)
-  }
+  const dir = ensureRealDir(cwd, path.dirname(rel))
   const ignore = openNoFollow(path.join(dir, '.gitignore'))
   try {
     fs.writeFileSync(ignore, '*\n')

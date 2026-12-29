@@ -14,7 +14,7 @@ describe('flat agent menu', () => {
     render(<CliModelMenu flat provider="claude" pos={pos} onPick={vi.fn()} onClose={vi.fn()} />)
     const labels = screen.getAllByRole('menuitem').map((item) => item.textContent ?? '')
     expect(labels.some((label) => / · Default$/.test(label))).toBe(false)
-    expect(labels).toContain('Claude · Sonnet 5.5')
+    expect(labels).toContain('Claude · Sonnet 5.6')
     expect(labels).toContain('Codex · GPT-5.6 Terra')
   })
 

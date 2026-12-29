@@ -3,56 +3,38 @@ import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, protocol, shell
 import path from 'path'
 import fs from 'fs'
 import type {
-  AgentTaskRequest,
   AppSettings,
   GitActionEvent,
-  GitHookEvent,
-  MergeStrategy,
   Pipeline,
-  ProjectWriteOpts,
   RunEvent,
   ShellCwd,
   ShellActivity,
   ShellData,
   ShellExit,
-  WorktreeRequest
+  Project
 } from '../shared/types'
 import { ShellManager } from './shell'
-import { HeadWatcher, addWorktree, bringPrConflicts, checkout, commitAll, currentBranch, draftCommit, draftPullRequest, githubStatus, hooksInfo, info as gitInfo, pipelineStoreRootFor, pull as gitPull, push as gitPush, recentCommits, removeWorktree, status as gitStatus, syncManagedHooks, type GitScope } from './git'
-import { isWatchTask, validWatchTarget } from '../shared/pr-target'
-import { createPullRequest, mergePullRequest, repositoryPrs } from './github'
-import { babysitWake, mergeWatch, readBabysit, WatchWorktrees } from './pr-babysit'
-import { confineToProjects, type Confined } from './confine'
+import { HeadWatcher, currentBranch, info as gitInfo, ownWorktreePaths, pipelineStoreRootFor, syncManagedHooks, type GitScope } from './git'
+import { WatchWorktrees } from './pr-babysit'
+import type { Confined } from './confine'
 import { performGitAction } from './git-actions'
-import { formatGitResult, parseGitAction, type GitAction, type GitActionResult } from '../shared/git-action'
+import { type GitAction, type GitActionResult } from '../shared/git-action'
 import { PipelineRunner } from './runner'
-import { loadPipelines, pushRecent, readRecents, savePipelines, toProject, lastProjectPath, loadOpenProjects, saveOpenProjects, loadProjectSession, saveProjectSession, clearLastProject, loadSettings, saveSettings, flushWorkspace, PipelineWatcher } from './store'
-import {
-  clearOpenRouter,
-  refreshOpenRouterCatalog,
-  saveOpenRouterKey,
-  setOpenRouterPinned
-} from './openrouter'
+import { loadPipelines, pushRecent, lastProjectPath, loadOpenProjects, loadProjectSession, saveProjectSession, clearLastProject, loadSettings, saveSettings, flushWorkspace, PipelineWatcher } from './store'
+import { registerKeyIpc } from './ipc-keys'
+import { registerProjectIpc } from './ipc-project'
+import { ProjectAccess } from './project-access'
 import { createDeveloperMcp, refreshAgentCatalogs, type McpStartConfirm } from './agent-models'
-import { isApprovalChoice } from '../shared/approval'
-import { errorMessage } from '../shared/jev'
 import { REPO_URL, feedbackIssueUrl, isFeedbackTemplate, type FeedbackTemplate } from '../shared/feedback'
-import { checkJev, clearJev, saveJevKey } from './jev'
-import { clearProviderKey, saveProviderKey } from './provider-keys'
 import { onPaymentRequired } from './billing-links'
 import { openBilling, remoteBilling } from './billing'
 import { cancelRemoteSignIn, githubSettingsPage, remoteAccount, signOutRemote, startRemoteSignIn, waitRemoteSignIn } from './remote'
 import { configureJevLogs } from './jev-log'
 import { configureAgentFailureLogs } from './agent-failure-log'
-import { listProjectDir, listProjectFiles, readProjectFile, saveChatAttachment, writeProjectFile } from './files'
-import { clearMedia, openProjectMedia, releaseMedia, revokeMedia, serveMedia } from './media'
+import { clearMedia, revokeMedia, serveMedia } from './media'
 import { MEDIA_SCHEME } from '../shared/media'
-import { listAgentSkills } from './skills'
-import { openRouterAgent } from './openrouter-agent'
 import { AppUpdater } from './update'
 import { VoiceSession } from './voice'
-import { providerUsage } from './usage'
-import { clearSpendKey, readSpend, saveSpendKey, spendKeyStatus } from './spend'
 import {
   MANAGED_MCP_TOOLS,
   managedMcpEntry,
@@ -66,10 +48,8 @@ import type { ProjectSession } from '../shared/session'
 import { pruneTrees } from './delegate-snapshot'
 import { sweepSubagentWorktrees } from './subagent-worktree'
 import { pruneCheckpoints } from './checkpoints'
-import { BRIDGE_ENV, socketPathFor, takeLines, type BridgeReply, type BridgeRequest } from '../shared/bridge'
-import { isAiProvider, normalizeEffort } from '../shared/ai'
-import { resolvePipeline, topoSort, validateRunnable } from '../shared/graph'
-import { appendTail, plainText } from '../shared/terminal'
+import { BRIDGE_ENV, socketPathFor } from '../shared/bridge'
+import { isAiProvider } from '../shared/ai'
 import { AgentController } from './agent-controller'
 import { createTodoStore } from './todos'
 import { createBoardStore } from './board'
@@ -81,9 +61,7 @@ import { mergeTodos, parseTodos } from '../shared/todos'
 import { boardOpsFrom } from '../shared/board'
 import { closedProjects } from '../shared/session'
 import { owningWorktree } from '../shared/worktree'
-import { canonical, CHECKOUT_LOCKED, awaitIdle, checkoutLocked, withIdleCheckout } from './checkout-lock'
-import { scopedRuntimeId } from '../shared/runtime'
-import net from 'net'
+import { CHECKOUT_LOCKED, awaitIdle, checkoutLocked } from './checkout-lock'
 import { BrowserManager } from './browser'
 import { probeLocalPort } from './port-probe'
 import { isHttpUrl, normalizeBrowserUrl } from '../shared/browser'
@@ -94,6 +72,10 @@ import { listPorts, ProcSampler } from './proc-sampler'
 import { ProcCleanup } from './proc-cleanup'
 import { redact, type ProcSnapshot } from '../shared/proc'
 import { sanitizeSettings } from '../shared/settings'
+import { closeBridge, closeBridges, handleBridge, listenBridge } from './bridge-server'
+import { registerTaskIpc } from './ipc-agent'
+import { savedPipelines } from './saved-pipelines'
+import { registerBabysitIpc, registerGitIpc, registerWorktreeIpc } from './ipc-git'
 
 let win: BrowserWindow | null = null
 
@@ -140,10 +122,7 @@ const shells = new ShellManager(
   (e: ShellActivity) => send('shell:activity', e),
   procs
 )
-const runner = new PipelineRunner((e: RunEvent) => {
-  send('run:event', e)
-  for (const run of agentRuns) run.onEvent(e)
-})
+const runner = new PipelineRunner((e: RunEvent) => send('run:event', e))
 const todos = createTodoStore(
   () => app.getPath('userData'),
   (event) => send('todos:changed', event)
@@ -205,7 +184,7 @@ const agents = new AgentController(
   undefined,
   todos,
   prompts,
-  loadPipelines,
+  namedPipelines,
   MANAGED_MCP_TOOLS.length
     ? {
         mcp: (taskId, delegateId, tools) => managedMcpEntry(managedScript('mcp.js'), taskId, delegateId, tools),
@@ -219,9 +198,9 @@ const agents = new AgentController(
 const head = new HeadWatcher(async (cwd) =>
   send('git:changed', { projectPath: cwd, info: await gitInfo(cwd) })
 )
-const pipelineFiles = new PipelineWatcher((projectPath, pipelines) => {
+const pipelineFiles = new PipelineWatcher((dir, projectPath, pipelines) => {
   send('pipelines:changed', { projectPath, pipelines })
-  void syncProjectGitHooks(projectPath, projectPath, pipelines)
+  void syncProjectGitHooks(dir, projectPath, pipelines)
 })
 const updater = new AppUpdater((s) => send('update:status', s))
 
@@ -441,7 +420,15 @@ async function openInBrowser(url: string): Promise<boolean> {
   }
 }
 
-async function openProjectDialog() {
+/** The main process's own answer to which folders may be open projects. */
+const projectAccess = new ProjectAccess(ownWorktreePaths)
+
+/** The saved pipelines behind ids that belong to an open project. */
+function namedPipelines(asked: unknown): Promise<Pipeline[]> {
+  return savedPipelines((slotId) => projectAccess.pipelineHome(slotId), asked)
+}
+
+async function openProjectDialog(): Promise<Project | null> {
   if (!win) return null
   const res = await dialog.showOpenDialog(win, {
     title: 'Open Project',
@@ -449,12 +436,22 @@ async function openProjectDialog() {
     buttonLabel: 'Open'
   })
   if (res.canceled || !res.filePaths.length) return null
-  const project = toProject(res.filePaths[0])
+  return openedProject(await projectAccess.choose(res.filePaths[0]))
+}
+
+/** Set up a project that was just opened: remember it, and let agents and git hooks in it reach the app. */
+async function openedProject(project: Project): Promise<Project> {
   await pushRecent(project)
   installMcpConfig(project.path)
   startBridge(project.path)
   void syncProjectGitHooks(project.path)
   return project
+}
+
+/** Open the folder the window named, if it is one the window may open. */
+async function openProjectAt(dir: unknown): Promise<Project | null> {
+  const project = await projectAccess.open(dir)
+  return project ? openedProject(project) : null
 }
 
 /**
@@ -464,118 +461,6 @@ async function openProjectDialog() {
  * `node` binary — `process.execPath` is the same Electron in development and in
  * the packaged app.
  */
-/**
- * Runs an agent asked for, tracked until their `end` event so the MCP server
- * can be told what happened. They go through the app's own runner, so the run
- * tab, streaming log, and sidebar status behave as if a person clicked Run.
- */
-interface AgentRun {
-  onEvent: (e: RunEvent) => void
-}
-const agentRuns = new Set<AgentRun>()
-
-const AGENT_RUN_TIMEOUT_MS = 15 * 60 * 1000
-const AGENT_STEP_OUTPUT_LIMIT = 4000
-
-function agentStepLabel(skipped: boolean | undefined, ok: boolean): string {
-  if (skipped) return 'SKIP'
-  return ok ? 'PASS' : 'FAIL'
-}
-
-function agentRunOutcomeLabel(cancelled: boolean | undefined, ok: boolean): string {
-  if (cancelled) return 'CANCELLED'
-  return ok ? 'PASSED' : 'FAILED'
-}
-
-function formatAgentRunReport(
-  pipelineName: string,
-  branch: string,
-  nodes: { id: string; name: string }[],
-  status: Map<string, { label: string; code: number }>,
-  output: Map<string, string>,
-  cancelled: boolean | undefined,
-  ok: boolean
-): string {
-  const lines = [`${agentRunOutcomeLabel(cancelled, ok)}: ${pipelineName} on ${branch}`, '']
-  for (const n of nodes) {
-    const st = status.get(n.id) ?? { label: 'SKIP', code: 0 }
-    const exit = st.label === 'FAIL' ? ` (exit ${st.code})` : ''
-    lines.push(`[${st.label}] ${n.name || n.id}${exit}`)
-  }
-  for (const n of nodes) {
-    if (status.get(n.id)?.label !== 'FAIL') continue
-    const text = (output.get(n.id) ?? '').trim().slice(-AGENT_STEP_OUTPUT_LIMIT)
-    if (text) lines.push('', `--- output: ${n.name || n.id} ---`, text)
-  }
-  return lines.join('\n')
-}
-
-function runForAgent(
-  pipeline: Pipeline,
-  cwd: string,
-  branch: string,
-  projectPath: string
-): Promise<{ text: string; failed: boolean }> {
-  return new Promise((resolve) => {
-    const runtimePipeline = {
-      ...pipeline,
-      // Keep MCP runs off the UI `pipeline:` slot so a user Run and an agent
-      // `run_pipeline` of the same definition cannot join or orphan each other.
-      id: scopedRuntimeId(projectPath, `mcp-pipeline:${pipeline.id}`)
-    }
-    const nodes = topoSort(pipeline.nodes) ?? []
-    const invalid = validateRunnable(pipeline.nodes)
-    if (invalid || !nodes.length) {
-      resolve({
-        text: `FAILED: ${pipeline.name} — ${invalid || 'empty pipeline'}`,
-        failed: true
-      })
-      return
-    }
-    const output = new Map<string, string>()
-    const status = new Map<string, { label: string; code: number }>()
-    let settled = false
-
-    const finish = (text: string, failed: boolean): void => {
-      if (settled) return
-      settled = true
-      clearTimeout(timer)
-      agentRuns.delete(run)
-      resolve({ text, failed })
-    }
-
-    const run: AgentRun = {
-      onEvent: (e) => {
-        if (e.pipelineId !== runtimePipeline.id || e.origin !== 'agent') return
-        if (e.kind === 'output') {
-          output.set(
-            e.nodeId,
-            appendTail(output.get(e.nodeId) ?? '', plainText(e.chunk), AGENT_STEP_OUTPUT_LIMIT)
-          )
-          return
-        }
-        if (e.kind === 'step-end') {
-          status.set(e.nodeId, { label: agentStepLabel(e.skipped, e.ok), code: e.code })
-          return
-        }
-        if (e.kind === 'end') {
-          finish(
-            formatAgentRunReport(pipeline.name, branch, nodes, status, output, e.cancelled, e.ok),
-            !e.ok
-          )
-        }
-      }
-    }
-    agentRuns.add(run)
-
-    const timer = setTimeout(() => {
-      runner.cancel(runtimePipeline.id)
-      finish(`TIMED OUT after 15 minutes: ${pipeline.name}`, true)
-    }, AGENT_RUN_TIMEOUT_MS)
-
-    runner.start(runtimePipeline, cwd, branch, 'agent')
-  })
-}
 
 /**
  * Where an agent's `cwd` really is, when that is the open project or one of its linked worktrees
@@ -583,12 +468,7 @@ function runForAgent(
  * caller that acts on the folder runs in the `dir` it returns, not the `cwd` it was sent.
  */
 async function confinedCwd(projectPath: string, cwd: unknown): Promise<{ dir: string; checkout: string } | undefined> {
-  return confineToProjects([projectPath], worktreePaths, cwd)
-}
-
-/** The folders of a project's linked worktrees, as git lists them. */
-async function worktreePaths(project: string): Promise<string[]> {
-  return ((await gitInfo(project)).worktrees ?? []).map((wt) => wt.path)
+  return projectAccess.confine(cwd, projectPath)
 }
 
 /**
@@ -596,7 +476,7 @@ async function worktreePaths(project: string): Promise<string[]> {
  * has open, or a linked worktree of one. The app decides here which repository an action may touch.
  */
 async function openProjectDir(cwd: unknown): Promise<Confined | undefined> {
-  return confineToProjects((await loadOpenProjects()).paths, worktreePaths, cwd)
+  return projectAccess.confine(cwd)
 }
 
 /** Commit/push only run in a project the app currently has open. */
@@ -606,7 +486,7 @@ async function openProjectCwd(
   if (typeof projectPath !== 'string' || !projectPath.trim()) {
     return { ok: false, error: 'Invalid project path' }
   }
-  const { paths } = await loadOpenProjects()
+  const paths = await projectAccess.openPaths()
   const resolved = path.resolve(projectPath).replace(/[/\\]+$/, '')
   const match = paths.find((p) => path.resolve(p).replace(/[/\\]+$/, '') === resolved)
   if (!match) return { ok: false, error: 'Not an open project' }
@@ -655,151 +535,6 @@ async function managedBranch(cwd: string): Promise<string | undefined> {
   return at ? currentBranch(at.dir) : undefined
 }
 
-/** Run every pipeline configured for `event`, stopping at the first failure like a shell `&&` chain. */
-async function runHookPipelines(
-  req: { id: number; cwd: string },
-  event: GitHookEvent,
-  pipelines: Pipeline[],
-  projectPath: string
-): Promise<BridgeReply> {
-  const matches = pipelines.filter((p) => p.gitHooks?.includes(event))
-  if (!matches.length) return { id: req.id, ok: true, op: 'hook', text: '', failed: false }
-  const git = await gitInfo(req.cwd)
-  const branch = git.branch || '(no branch)'
-  const parts: string[] = []
-  let failed = false
-  for (const pipeline of matches) {
-    const result = await runForAgent(pipeline, req.cwd, branch, projectPath)
-    parts.push(result.text)
-    failed = result.failed
-    if (failed) break
-  }
-  return { id: req.id, ok: true, op: 'hook', text: parts.join('\n\n'), failed }
-}
-
-async function handleBridge(
-  req: Exclude<BridgeRequest, { op: 'delegate' | 'approve' }>,
-  projectPath: string,
-  signal: AbortSignal
-): Promise<BridgeReply> {
-  const confined = await confinedCwd(projectPath, req.cwd)
-  if (!confined) {
-    return {
-      id: req.id,
-      ok: false,
-      message: `cwd is outside this project: ${req.cwd}`
-    }
-  }
-  // Everything below runs in the folder that was checked, symlinks resolved, never in `req.cwd`
-  // as it was written: a link there could lead elsewhere by the time it is used.
-  const cwd = confined.dir
-  if (req.op === 'git') {
-    // The socket is open to any process of this user, so the action is validated again here,
-    // `performGitAction` checks that git's repository belongs to the checkout, and
-    // `runGitAction` refuses it while the Git actions switch is off.
-    const action = parseGitAction(req.action)
-    if ('error' in action) return { id: req.id, ok: false, message: action.error }
-    // A requester that hangs up while queued behind another action does not get its action run afterwards.
-    const scope: GitScope = { branch: await currentBranch(cwd), tree: undefined, anyTree: true, signal }
-    const result = await runGitAction(cwd, action, confined.checkout, scope)
-    return { id: req.id, ok: true, op: 'git', text: formatGitResult(action.action, result), failed: !result.ok }
-  }
-  // The agent's own directory wins, so an agent in a worktree runs that worktree.
-  const pipelines = await loadPipelines(cwd)
-  if (req.op === 'list') {
-    return {
-      id: req.id,
-      ok: true,
-      op: 'list',
-      pipelines: pipelines.map((p) => ({
-        id: p.id,
-        name: p.name,
-        steps: (topoSort(p.nodes) ?? p.nodes).map((n) => `${n.name || n.id} (${n.type})`)
-      }))
-    }
-  }
-  if (req.op === 'hook') {
-    return runHookPipelines({ id: req.id, cwd }, req.event, pipelines, projectPath)
-  }
-  const found = resolvePipeline(pipelines, req.pipeline)
-  if (!found.ok) {
-    const detail = found.candidates.length ? `\nAvailable:\n- ${found.candidates.join('\n- ')}` : ''
-    return { id: req.id, ok: false, message: found.message + detail }
-  }
-  const git = await gitInfo(cwd)
-  const { text, failed } = await runForAgent(
-    found.pipeline,
-    cwd,
-    git.branch || '(no branch)',
-    projectPath
-  )
-  return { id: req.id, ok: true, op: 'run', text, failed }
-}
-
-const bridges = new Map<string, net.Server>()
-
-/**
- * Serve NDJSON bridge requests on `file`. `signal` aborts when the asking
- * socket closes, so a caller that goes away (an agent killed mid-call) does
- * not leave its work running.
- */
-function listenBridge(
-  file: string,
-  handle: (req: BridgeRequest, signal: AbortSignal) => Promise<BridgeReply>
-): net.Server {
-  bridges.get(file)?.close()
-  bridges.delete(file)
-  try {
-    fs.rmSync(file, { force: true })
-  } catch {
-    /* nothing to clear */
-  }
-  const server = net.createServer((socket) => {
-    let buffer = ''
-    const BRIDGE_BUFFER_LIMIT = 256 * 1024
-    const gone = new AbortController()
-    socket.on('close', () => gone.abort())
-    socket.on('data', (chunk) => {
-      buffer += chunk.toString()
-      if (buffer.length > BRIDGE_BUFFER_LIMIT) {
-        socket.destroy()
-        return
-      }
-      const { lines, rest } = takeLines(buffer)
-      buffer = rest
-      for (const line of lines) {
-        let req: BridgeRequest
-        try {
-          req = JSON.parse(line) as BridgeRequest
-        } catch {
-          continue
-        }
-        void handle(req, gone.signal)
-          .then((reply) => socket.write(JSON.stringify(reply) + '\n'))
-          .catch((err) =>
-            socket.write(
-              JSON.stringify({
-                id: req.id,
-                ok: false,
-                message: errorMessage(err)
-              }) + '\n'
-            )
-          )
-      }
-    })
-    socket.on('error', () => socket.destroy())
-  })
-  // Losing the race for the socket is fine: agents fall back to running headless.
-  server.on('error', () => undefined)
-  server.on('close', () => {
-    if (bridges.get(file) === server) bridges.delete(file)
-  })
-  // Owner only: another user on this machine cannot reach the bridge. (On Windows a named pipe has no mode; the error is ignored.)
-  server.listen(file, () => fs.chmod(file, 0o600, () => undefined))
-  bridges.set(file, server)
-  return server
-}
-
 /**
  * Drop subagent snapshots for chats that are gone: neither saved in the
  * project's session nor held by the app. Best effort; a project that is not a
@@ -818,7 +553,7 @@ function startBridge(projectPath: string): void {
   listenBridge(socketPath(projectPath), async (req, signal) =>
     req.op === 'delegate' || req.op === 'approve'
       ? { id: req.id, ok: false, message: `${req.op} is only available in managed Chat.` }
-      : handleBridge(req, projectPath, signal)
+      : handleBridge({ runner, confinedCwd, runGitAction }, req, projectPath, signal)
   )
 }
 
@@ -880,12 +615,17 @@ function mcpEntry(projectPath: string): McpServerEntry {
  * `installMcpConfig` for why those two paths can differ, e.g. a worktree).
  */
 async function syncProjectGitHooks(dir: string, socketFor = dir, pipelines?: Pipeline[]): Promise<void> {
-  const list = pipelines ?? (await loadPipelines(dir))
-  await syncManagedHooks(dir, list, {
-    execPath: process.execPath,
-    scriptPath: path.join(app.getAppPath(), 'out', 'main', 'git-hook.js'),
-    socketPath: socketPath(socketFor)
-  })
+  try {
+    const list = pipelines ?? (await loadPipelines(dir))
+    await syncManagedHooks(dir, list, {
+      execPath: process.execPath,
+      scriptPath: path.join(app.getAppPath(), 'out', 'main', 'git-hook.js'),
+      socketPath: socketPath(socketFor)
+    })
+  } catch (err) {
+    // Callers do not wait for this, and a hooks folder that cannot be written is no reason to fail the open.
+    console.error('Could not update the git hooks:', err)
+  }
 }
 
 /**
@@ -916,77 +656,31 @@ function installMcpConfig(dir: string, socketFor = dir): void {
   }
 }
 
-function registerProjectIpc(): void {
-  ipcMain.handle('project:open', () => openProjectDialog())
-  ipcMain.handle('project:openPath', async (_e, dir: string) => {
-    if (typeof dir !== 'string' || !fs.existsSync(dir)) return null
-    const project = toProject(dir)
-    await pushRecent(project)
-    installMcpConfig(project.path)
-    startBridge(project.path)
-    void syncProjectGitHooks(project.path)
-    return project
-  })
-  ipcMain.handle('project:recents', () => readRecents())
-  ipcMain.handle('project:listFiles', (_e, projectPath: string, query?: string) =>
-    listProjectFiles(projectPath, typeof query === 'string' ? query : '')
-  )
-  ipcMain.handle('project:listDir', (_e, projectPath: string, relDir?: string) =>
-    typeof projectPath === 'string'
-      ? listProjectDir(projectPath, typeof relDir === 'string' ? relDir : '')
-      : { ok: false, error: 'Path is outside the project.' }
-  )
-  ipcMain.handle('project:readFile', (_e, projectPath: string, relPath: string) =>
-    typeof projectPath === 'string' && typeof relPath === 'string'
-      ? readProjectFile(projectPath, relPath)
-      : { ok: false, error: 'Path is outside the project.' }
-  )
-  // `openProjectDir` refuses any folder that is not in a project open in the app or a linked worktree of one.
-  ipcMain.handle('project:openMedia', (_e, cwd: unknown, target: unknown) =>
-    openProjectMedia(() => openProjectDir(cwd), typeof target === 'string' ? target : '')
-  )
-  ipcMain.handle('project:releaseMedia', (_e, url: unknown) => {
-    if (typeof url === 'string') releaseMedia(url)
-  })
-  ipcMain.handle(
-    'project:writeFile',
-    (_e, projectPath: string, relPath: string, content: string, opts?: ProjectWriteOpts) =>
-      typeof projectPath === 'string' && typeof relPath === 'string' && typeof content === 'string'
-        ? writeProjectFile(projectPath, relPath, content, opts ?? {})
-        : { ok: false, error: 'Path is outside the project.' }
-  )
-  ipcMain.handle('project:listSkills', (_e, projectPath: string, provider: unknown) =>
-    typeof projectPath === 'string' && isAiProvider(provider)
-      ? listAgentSkills(projectPath, provider, undefined, openRouterAgent())
-      : []
-  )
-  ipcMain.handle(
-    'project:saveAttachment',
-    (_e, projectPath: string, name: string, data: ArrayBuffer) => {
-      if (typeof projectPath !== 'string' || typeof name !== 'string' || !data) return null
-      return saveChatAttachment(projectPath, name, Buffer.from(data))
-    }
-  )
-}
-
 async function checkoutOf(projectPath: string): Promise<string> {
   const resolved = path.resolve(projectPath)
   const info = await gitInfo(resolved)
   return path.resolve(owningWorktree(resolved, info.worktrees ?? [])?.path ?? resolved)
 }
 
-/** Save the open projects, and forget the todo lists of checkouts no open project uses any more. */
-async function saveOpenProjectList(paths: string[], activePath: string | null): Promise<void> {
-  const next = Array.isArray(paths) ? paths : []
-  const previous = (await loadOpenProjects()).paths
-  await saveOpenProjects(next, activePath)
-  const closed = closedProjects(previous, next)
+/** Save the open projects. For those that closed, stop serving and watching them, and forget todo lists no open project uses. */
+async function saveOpenProjectList(paths: unknown, activePath: unknown): Promise<void> {
+  const { previous, current } = await projectAccess.save(paths, activePath)
+  const closed = closedProjects(previous, current)
   if (!closed.length) return
+  for (const projectPath of closed) {
+    closeBridge(socketPath(projectPath))
+    pipelineFiles.unwatch(projectPath)
+    head.unwatch(projectPath)
+  }
+  // Folders inside a closed project were watched too, under their own paths.
+  for (const watcher of [pipelineFiles, head]) {
+    for (const dir of watcher.paths()) if (!(await openProjectDir(dir))) watcher.unwatch(dir)
+  }
   await revokeMedia(async (dir) => (await openProjectDir(dir))?.dir === dir)
   // Todos are keyed by the checkout a chat resolves to, not the opened path —
   // a subdirectory project still shares its repo root's list. Only forget a
   // checkout once no remaining project points at it.
-  const openCheckouts = new Set(await Promise.all(next.map(checkoutOf)))
+  const openCheckouts = new Set(await Promise.all(current.map(checkoutOf)))
   await Promise.all(
     closed.map(async (projectPath) => {
       const checkout = await checkoutOf(projectPath)
@@ -998,7 +692,7 @@ async function saveOpenProjectList(paths: string[], activePath: string | null): 
 function registerSessionIpc(): void {
   ipcMain.handle('session:last', () => lastProjectPath())
   ipcMain.handle('session:openProjects', () => loadOpenProjects())
-  ipcMain.handle('session:saveOpenProjects', (_e, paths: string[], activePath: string | null) =>
+  ipcMain.handle('session:saveOpenProjects', (_e, paths: unknown, activePath: unknown) =>
     saveOpenProjectList(paths, activePath)
   )
   ipcMain.handle('session:load', async (_e, projectPath: string) => {
@@ -1033,7 +727,7 @@ function registerTodosIpc(): void {
     const previous = parseTodos(expected)
     if (!next || !previous) throw new Error('Invalid todo list')
     const key = path.resolve(checkout)
-    const { paths } = await loadOpenProjects()
+    const paths = await projectAccess.openPaths()
     const checkouts = await Promise.all(paths.map(checkoutOf))
     if (!checkouts.includes(key)) throw new Error('Not an open checkout')
     await todos.save(key, mergeTodos(previous, next, undefined, Date.now()), previous)
@@ -1044,7 +738,7 @@ function registerTodosIpc(): void {
 async function openCheckout(projectPath: unknown): Promise<string> {
   if (typeof projectPath !== 'string' || !projectPath.trim()) throw new Error('Invalid project path')
   const checkout = await checkoutOf(projectPath)
-  const { paths } = await loadOpenProjects()
+  const paths = await projectAccess.openPaths()
   const checkouts = await Promise.all(paths.map(checkoutOf))
   if (!checkouts.includes(checkout)) throw new Error('Not an open checkout')
   return checkout
@@ -1100,18 +794,6 @@ function registerIssuesIpc(): void {
   })
 }
 
-function registerPipelinesIpc(): void {
-  ipcMain.handle('pipelines:load', async (_e, projectPath: string) => {
-    void pipelineFiles.watch(projectPath)
-    const pipelines = await loadPipelines(projectPath)
-    void syncProjectGitHooks(projectPath, projectPath, pipelines)
-    return pipelines
-  })
-  ipcMain.handle('pipelines:save', (_e, projectPath: string, pipelines: Pipeline[]) =>
-    savePipelines(projectPath, pipelines)
-  )
-}
-
 function registerShellIpc(): void {
   ipcMain.handle(
     'shell:open',
@@ -1136,309 +818,6 @@ async function quiesce(dir: string): Promise<string | null> {
   ]
   for (const [step, message] of steps) if (!(await step())) return `${message} Try again.`
   return null
-}
-
-/** Delete an open project's linked worktree. Everything working in it stops first, so nothing writes during removal. */
-function registerWorktreeIpc(): void {
-  ipcMain.handle('git:removeWorktree', async (_e, projectPath: unknown, force: unknown) => {
-    const cwd = await openProjectCwd(projectPath)
-    if ('error' in cwd) return { ok: false, message: cwd.error }
-    let restoreWatcher = false
-    try {
-      return await withIdleCheckout(cwd.path, quiesce, async () => {
-        head.unwatch(cwd.path)
-        restoreWatcher = true
-        const res = await removeWorktree(cwd.path, force === true)
-        restoreWatcher = !res.ok
-        return res
-      })
-    } finally {
-      // HEAD discovery runs Git, which cannot start until the deletion lock is released.
-      if (restoreWatcher) await head.watch(cwd.path)
-    }
-  })
-}
-
-function registerGitIpc(): void {
-  ipcMain.handle('git:info', async (_e, projectPath: string) => {
-    void head.watch(projectPath)
-    return gitInfo(projectPath)
-  })
-  ipcMain.handle('git:checkout', (_e, projectPath: string, branch: string) =>
-    typeof projectPath !== 'string' || watchTrees.reserved(projectPath)
-      ? { ok: false, message: 'Invalid or reserved checkout.' }
-      : checkout(projectPath, branch)
-  )
-  ipcMain.handle('git:worktree', async (_e, projectPath: string, req: WorktreeRequest) => {
-    const res = await addWorktree(projectPath, req)
-    if (res.ok && res.path && res.path !== projectPath) {
-      installMcpConfig(res.path, projectPath)
-      void syncProjectGitHooks(res.path, projectPath)
-    }
-    return res
-  })
-  ipcMain.handle('git:status', (_e, projectPath: string, base?: string) =>
-    gitStatus(projectPath, typeof base === 'string' ? base : undefined)
-  )
-  ipcMain.handle('git:recentCommits', (_e, projectPath: string) => recentCommits(projectPath))
-  ipcMain.handle(
-    'git:draftCommit',
-    async (
-      _e,
-      projectPath: string,
-      provider: AgentTaskRequest['provider'],
-      model?: string,
-      files?: string[]
-    ) => {
-      const cwd = await openProjectCwd(projectPath)
-      if ('error' in cwd) return cwd
-      return draftCommit(
-        cwd.path,
-        provider,
-        typeof model === 'string' ? model : undefined,
-        Array.isArray(files) ? files.filter((file) => typeof file === 'string') : undefined
-      )
-    }
-  )
-  ipcMain.handle(
-    'git:commit',
-    async (_e, projectPath: string, message: string, files?: string[]) => {
-      const cwd = await openProjectCwd(projectPath)
-      if ('error' in cwd) return cwd
-      return commitAll(
-        cwd.path,
-        typeof message === 'string' ? message : '',
-        Array.isArray(files) ? files.filter((f) => typeof f === 'string') : undefined
-      )
-    }
-  )
-  ipcMain.handle('git:push', async (_e, projectPath: string) => {
-    const cwd = await openProjectCwd(projectPath)
-    if ('error' in cwd) return { ok: false, message: cwd.error }
-    return gitPush(cwd.path)
-  })
-  ipcMain.handle('git:pull', async (_e, projectPath: string) => {
-    const cwd = await openProjectCwd(projectPath)
-    if ('error' in cwd) return { ok: false, message: cwd.error }
-    return gitPull(cwd.path)
-  })
-  ipcMain.handle('git:hooks', (_e, projectPath: string) => hooksInfo(projectPath))
-  ipcMain.handle('git:github', (_e, projectPath: string) => githubStatus(projectPath))
-  ipcMain.handle(
-    'git:createPr',
-    async (_e, projectPath: string, base?: string, title?: string, body?: string) => {
-      const cwd = await openProjectCwd(projectPath)
-      if ('error' in cwd) return { ok: false, message: cwd.error }
-      return createPullRequest(
-        cwd.path,
-        typeof base === 'string' ? base : undefined,
-        typeof title === 'string' ? title : undefined,
-        typeof body === 'string' ? body : undefined
-      )
-    }
-  )
-  ipcMain.handle(
-    'git:draftPr',
-    async (
-      _e,
-      projectPath: string,
-      provider: AgentTaskRequest['provider'],
-      model?: string,
-      base?: string
-    ) => {
-      const cwd = await openProjectCwd(projectPath)
-      if ('error' in cwd) return cwd
-      return draftPullRequest(
-        cwd.path,
-        provider,
-        typeof model === 'string' ? model : undefined,
-        typeof base === 'string' ? base : undefined
-      )
-    }
-  )
-  ipcMain.handle('git:mergePr', async (_e, projectPath: string, strategy: MergeStrategy) => {
-    const cwd = await openProjectCwd(projectPath)
-    if ('error' in cwd) return { ok: false, message: cwd.error }
-    return mergePullRequest(cwd.path, strategy)
-  })
-  ipcMain.handle('git:bringConflicts', async (_e, projectPath: string, base?: string) => {
-    const cwd = await openProjectCwd(projectPath)
-    if ('error' in cwd) return { ok: false, message: cwd.error }
-    return bringPrConflicts(cwd.path, typeof base === 'string' ? base : undefined)
-  })
-}
-
-/** Where babysitting reads pull request `number`: an open project or one of its worktrees, and a real number. */
-async function babysitTarget(cwd: unknown, number: unknown): Promise<{ dir: string; number: number } | { ok: false; message: string }> {
-  const at = await openProjectDir(cwd)
-  if (!at) return { ok: false, message: 'Not an open project.' }
-  if (typeof number !== 'number' || !Number.isSafeInteger(number) || number < 1) return { ok: false, message: 'Not a pull request number.' }
-  return { dir: at.dir, number }
-}
-
-/** Babysitting a pull request; the folder must be an open project or one of its worktrees. */
-function registerBabysitIpc(): void {
-  ipcMain.handle('git:cleanupWatch', async (_e, cwd: unknown, number: unknown, task: unknown) => {
-    const target = await babysitTarget(cwd, number)
-    if (!('dir' in target)) return target
-    if (!isWatchTask(task)) return {ok:false,message:'Invalid watch.'}
-    return watchTrees.cleanup(target.dir,target.number,task,async ()=>(await loadOpenProjects()).paths,quiesce)
-  })
-  ipcMain.handle('git:repositoryPrs', async (_e, cwd: unknown, number?: unknown) => {
-    if (number === undefined) {
-      const at = await openProjectDir(cwd)
-      return at ? repositoryPrs(at.dir) : {ok:false,message:'Not an open project.'}
-    }
-    const target = await babysitTarget(cwd,number)
-    return 'dir' in target ? repositoryPrs(target.dir,target.number) : target
-  })
-  ipcMain.handle('git:babysitRead', async (_e, cwd: unknown, number: unknown, repo?: unknown) => {
-    const target = await babysitTarget(cwd, number)
-    return 'dir' in target ? readBabysit(target.dir, target.number, typeof repo === 'string' ? repo : undefined) : target
-  })
-  ipcMain.handle(
-    'git:babysitWake',
-    async (_e, cwd: unknown, number: unknown, wake: unknown, allow: unknown, selected?: { task?: unknown; target?: unknown }) => {
-      const target = await babysitTarget(cwd, number)
-      if (!('dir' in target)) return target
-      const raw = (wake ?? {}) as { failed?: unknown; comments?: unknown }
-      const failed = Array.isArray(raw.failed) ? raw.failed.filter((name): name is string => typeof name === 'string') : []
-      const comments = Array.isArray(raw.comments) ? raw.comments.filter((id): id is number => typeof id === 'number') : []
-      const perms = (allow ?? {}) as { push?: unknown; reply?: unknown }
-      if (selected) {
-        const { task, target: pr } = selected
-        if (!isWatchTask(task) || !validWatchTarget(pr, target.number))
-          return { ok: false, message: 'Invalid watch.' }
-        const enabled = (await loadSettings()).gitActions
-        return watchTrees.prepare(
-          target.dir,
-          task,
-          pr,
-          { failed, comments },
-          { push: enabled && perms.push === true, reply: enabled && perms.reply === true }
-        )
-      }
-      return babysitWake(target.dir, target.number, { failed, comments }, { push: perms.push === true, reply: perms.reply === true })
-    }
-  )
-  // mergePullRequest checks the strategy, and merges only while `number` is the branch's open pull request.
-  ipcMain.handle('git:babysitMerge', async (_e, cwd: unknown, number: unknown, strategy: unknown, pr?: unknown) => {
-    const target = await babysitTarget(cwd, number)
-    if ('dir' in target && pr !== undefined) {
-      if (!validWatchTarget(pr, target.number)) return { ok: false, message: 'Invalid watch.' }
-      return mergeWatch(target.dir, pr, strategy, await loadSettings())
-    }
-    return 'dir' in target ? mergePullRequest(target.dir, strategy as MergeStrategy, target.number) : target
-  })
-}
-
-async function launchAgent(
-  task: string,
-  cwd: unknown,
-  checkout: unknown,
-  launch: (dir: string, root: string) => { ok: boolean; message?: string }
-) {
-  const at = await openProjectDir(cwd)
-  if (
-    !at ||
-    typeof checkout !== 'string' ||
-    !checkout ||
-    canonical(at.checkout) !== canonical(checkout) ||
-    !watchTrees.permits(task, at.dir, at.checkout)
-  ) {
-    return { ok: false, message: 'This checkout is reserved or outside the open project.' }
-  }
-  const result = launch(at.dir, canonical(at.checkout))
-  if (result.ok) watchTrees.claim(task)
-  return result
-}
-
-function registerTaskIpc(): void {
-  ipcMain.handle('run:start', (_e, pipeline: Pipeline, cwd: string, branch: string) => {
-    if (typeof cwd !== 'string' || watchTrees.reserved(cwd)) throw new Error('Invalid or reserved checkout.')
-    return runner.start(pipeline, cwd, branch)
-  })
-  ipcMain.handle('run:cancel', (_e, pipelineId: string) => runner.cancelAndWait(pipelineId))
-  ipcMain.handle('agent:start', (_e, request: AgentTaskRequest) =>
-    launchAgent(request?.id, request?.cwd, request?.checkout, (cwd, checkout) => agents.start({ ...request, cwd, checkout }))
-  )
-  ipcMain.handle('agent:freshStart', (_e, taskId: string) => agents.freshStart(taskId))
-  ipcMain.handle(
-    'agent:message',
-    (
-      _e,
-      taskId: string,
-      text: string,
-      provider?: AgentTaskRequest['provider'],
-      pipelines?: AgentTaskRequest['pipelines'],
-      model?: string,
-      mode?: AgentTaskRequest['mode'],
-      fallbacks?: AgentTaskRequest['fallbacks'],
-      cwd?: string,
-      checkout?: string,
-      effort?: unknown
-    ) =>
-      launchAgent(taskId, cwd, checkout, (dir, root) =>
-        agents.message(taskId, text, provider, pipelines, model, mode, fallbacks, dir, root, normalizeEffort(effort))
-      )
-  )
-  ipcMain.handle(
-    'agent:setProvider',
-    (_e, taskId: string, provider: AgentTaskRequest['provider'], model?: string, mode?: AgentTaskRequest['mode']) =>
-      agents.setProvider(taskId, provider, model, mode)
-  )
-  ipcMain.handle('agent:cancel', (_e, taskId: string) => {
-    watchTrees.release(taskId)
-    return agents.cancel(taskId)
-  })
-  ipcMain.handle('agent:dispose', (_e, taskId: string) => {
-    watchTrees.release(taskId)
-    return agents.dispose(taskId)
-  })
-  ipcMain.handle('agent:respondApproval', (_e, taskId: string, requestId: string, decision: unknown) =>
-    isApprovalChoice(decision)
-      ? agents.respondApproval(taskId, requestId, decision)
-      : { ok: false, message: 'Unknown decision.' }
-  )
-  ipcMain.handle('agent:setAutoApprove', (_e, taskId: string, on: unknown) => agents.setAutoApprove(taskId, on !== false))
-  ipcMain.handle('agent:undoDelegate', (_e, taskId: string, delegateId: string, restore?: boolean) =>
-    agents.undoDelegate(taskId, delegateId, restore === true)
-  )
-  ipcMain.handle('agent:answer', (_e, taskId: string, requestId: string, answers: string[][] | null) =>
-    agents.answer(taskId, requestId, answers)
-  )
-  registerTurnIpc()
-}
-
-/**
- * Per-turn checkpoints: list, preview a revert, revert, undo. Input comes from the renderer, so it is
- * checked. A `cwd` it names (a chat the app no longer runs) must be inside an open project or one of
- * its linked worktrees, and the action runs in the folder that check resolved.
- */
-function registerTurnIpc(): void {
-  const turnArgs = (taskId: unknown, turn: unknown) => typeof taskId === 'string' && Number.isInteger(turn) && (turn as number) > 0
-  /** `{}` when no cwd was named, the resolved folder when it is inside an open project, undefined otherwise. */
-  const turnDir = async (cwd: unknown): Promise<{ dir?: string } | undefined> => {
-    if (cwd === undefined) return {}
-    const hit = await openProjectDir(cwd)
-    return hit && { dir: hit.dir }
-  }
-  ipcMain.handle('agent:turns', async (_e, taskId: unknown, cwd?: unknown) => {
-    const where = await turnDir(cwd)
-    return typeof taskId === 'string' && where ? agents.turns(taskId, where.dir) : []
-  })
-  ipcMain.handle('agent:revertPreview', async (_e, taskId: unknown, turn: unknown, cwd?: unknown) => {
-    const where = await turnDir(cwd)
-    return turnArgs(taskId, turn) && where ? agents.revertPreview(taskId as string, turn as number, where.dir) : { message: 'Invalid request.' }
-  })
-  ipcMain.handle('agent:revertTurn', async (_e, taskId: unknown, turn: unknown, cwd?: unknown) => {
-    const where = await turnDir(cwd)
-    return turnArgs(taskId, turn) && where ? agents.revertTurn(taskId as string, turn as number, where.dir) : { ok: false, message: 'Invalid request.' }
-  })
-  ipcMain.handle('agent:undoTurn', async (_e, taskId: unknown, turn: unknown, cwd?: unknown) => {
-    const where = await turnDir(cwd)
-    return turnArgs(taskId, turn) && where ? agents.undoTurn(taskId as string, turn as number, where.dir) : { ok: false, message: 'Invalid request.' }
-  })
 }
 
 function registerRemoteIpc(): void {
@@ -1535,36 +914,18 @@ function registerAppIpc(): void {
   ipcMain.on('update:install', () => updater.install())
 }
 
-/** Provider keys, their catalogs, and the usage and spend they unlock. */
-function registerKeyIpc(): void {
-  ipcMain.handle('openrouter:saveKey', (_e, key: string) => saveOpenRouterKey(key))
-  ipcMain.handle('openrouter:clearKey', clearOpenRouter)
-  ipcMain.handle('openrouter:refresh', refreshOpenRouterCatalog)
-  ipcMain.handle('openrouter:setPinned', (_e, ids: string[]) => setOpenRouterPinned(ids))
-  ipcMain.handle('providerKey:save', (_e, name: unknown, key: unknown) => saveProviderKey(name, key))
-  ipcMain.handle('providerKey:clear', (_e, name: unknown) => clearProviderKey(name))
-  ipcMain.handle('jev:saveKey', (_e, key: string) => saveJevKey(key))
-  ipcMain.handle('jev:clearKey', clearJev)
-  ipcMain.handle('jev:check', checkJev)
-  ipcMain.handle('usage:read', providerUsage)
-  ipcMain.handle('spend:read', (_e, force: unknown) => readSpend(force))
-  ipcMain.handle('spend:keys', spendKeyStatus)
-  ipcMain.handle('spend:saveKey', (_e, name: unknown, key: unknown) => saveSpendKey(name, key))
-  ipcMain.handle('spend:clearKey', (_e, name: unknown) => clearSpendKey(name))
-}
-
 function registerIpc(): void {
-  registerProjectIpc()
+  registerProjectIpc({ openProjectDir, chooseProject: openProjectDialog, openProject: openProjectAt, pipelineFiles, syncProjectGitHooks })
   registerSessionIpc()
   registerTodosIpc()
   registerBoardIpc()
   registerIssuesIpc()
-  registerPipelinesIpc()
   registerShellIpc()
-  registerGitIpc()
-  registerBabysitIpc()
-  registerWorktreeIpc()
-  registerTaskIpc()
+  const gitHost = { head, watchTrees, openProjectCwd, openProjectDir, installMcpConfig, syncProjectGitHooks, quiesce }
+  registerGitIpc(gitHost)
+  registerBabysitIpc(gitHost)
+  registerWorktreeIpc(gitHost)
+  registerTaskIpc({ agents, runner, watchTrees, openProjectDir, savedPipelines: namedPipelines })
   registerRemoteIpc()
   registerAppIpc()
   registerVoiceIpc()
@@ -1644,13 +1005,12 @@ app.on('before-quit', (event) => {
     shells.disposeAll()
     browsers.disposeAll()
     voice.dispose()
-    runner.cancelAll()
+    runner.shutdown()
     procSampler.stop()
     head.stop()
     pipelineFiles.stop()
     developerMcp.stop()
-    for (const server of bridges.values()) server.close()
-    bridges.clear()
+    closeBridges()
 
     await Promise.all(
       BrowserWindow.getAllWindows().map(

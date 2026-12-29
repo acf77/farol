@@ -4,6 +4,7 @@ import {
   owningWorktree,
   parseAlreadyOpenPath,
   parseWorktreeList,
+  parseWorktreeRequest,
   pipelineStoreRoot,
   primaryRepoFolderName,
   worktreeFolderName
@@ -164,5 +165,18 @@ describe('branchNameError', () => {
     expect(branchNameError('x.lock')).toBe('Cannot end with . or .lock')
     expect(branchNameError('a..b')).toBe('No .. or @{')
     expect(branchNameError('@')).toBe('@ is reserved')
+  })
+})
+
+describe('parseWorktreeRequest', () => {
+  it('keeps only the known fields of a valid request', () => {
+    expect(parseWorktreeRequest({ branch: 'fix/a', base: 'main', folder: 'tree', extra: 1 })).toEqual({ branch: 'fix/a', base: 'main', folder: 'tree' })
+    expect(parseWorktreeRequest({ branch: 'fix/a' })).toEqual({ branch: 'fix/a' })
+  })
+
+  it('refuses a branch or base git could read as an option, and fields of the wrong type', () => {
+    for (const bad of [null, {}, { branch: 1 }, { branch: '--force' }, { branch: 'a..b' }, { branch: 'a', base: '-x' }, { branch: 'a', base: 1 }, { branch: 'a', folder: {} }]) {
+      expect(parseWorktreeRequest(bad)).toHaveProperty('error')
+    }
   })
 })

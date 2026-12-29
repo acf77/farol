@@ -1,7 +1,7 @@
 /**
  * @vitest-environment jsdom
  */
-import { createRef } from 'react'
+import { cloneElement, createRef } from 'react'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import type { VoiceEvent, VoiceMessage } from '@shared/types'
@@ -66,6 +66,14 @@ describe('ComposerBox insert', () => {
     rerender(composer({ text: 'Element B', nonce: 2 }, onInserted))
     expect(box.value).toBe('Element A\n\nElement B')
     expect(onInserted).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('ComposerBox agent button', () => {
+  it('names the model as the discovered catalog does, not by the built-in label', () => {
+    const settings = { agent: 'claude' as const, catalogs: { claude: [{ id: 'opus', label: 'Opus 9.9' }] } }
+    render(cloneElement(composer(undefined), { model: 'opus', settings }))
+    expect(screen.getByTitle('Agent: Claude · Opus 9.9').textContent).toBe('Opus 9.9')
   })
 })
 

@@ -850,7 +850,8 @@ export interface FarolApi {
     onAction(cb: (event: GitActionEvent) => void): () => void
   }
   run: {
-    start(pipeline: Pipeline, cwd: string, branch: string): Promise<string>
+    /** Runs the pipeline as it is saved in the project. `pipelineId` is its runner slot id. */
+    start(pipelineId: string, cwd: string, branch: string): Promise<string>
     cancel(pipelineId: string): Promise<void>
     onEvent(cb: (e: RunEvent) => void): () => void
   }

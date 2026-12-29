@@ -3,11 +3,14 @@ import fsSync, { type FSWatcher } from 'fs'
 import fs from 'fs/promises'
 import path from 'path'
 import os from 'os'
+import { randomUUID } from 'crypto'
 import type { OpenProjects, Pipeline, Project } from '../shared/types'
 import { sanitizePipelines } from '../shared/graph'
 import {
   sanitizeOpenProjects,
+  sanitizeProjectRoots,
   sanitizeSession,
+  type ProjectRoot,
   type ProjectSession,
   type Workspace
 } from '../shared/session'
@@ -26,6 +29,7 @@ import { setOpenRouterAgent } from './openrouter-agent'
 import { setProviderKeysOff } from './provider-keys-off'
 import { pipelineStoreRootFor } from './git'
 import { migrateUserDataFiles } from './user-data-migrate'
+import { ensureRealDir, isLink } from './real-dir'
 
 /**
  * Pipelines live with the repo at `.farol/pipelines.json` on the primary
@@ -227,14 +231,33 @@ async function readPipelineFile(file: string): Promise<Pipeline[] | null> {
   return null
 }
 
+/** Replaces the file in one step, so nobody reads half of it, and never writes through a link out of the project. */
 async function writePipelineFile(root: string, pipelines: Pipeline[]): Promise<void> {
-  const dir = path.join(root, CONFIG_DIR)
-  await fs.mkdir(dir, { recursive: true })
+  const dir = ensureRealDir(root, CONFIG_DIR)
+  const file = path.join(dir, CONFIG_FILE)
+  if (isLink(file)) throw new Error(`${CONFIG_DIR}/${CONFIG_FILE} must be a real file, not a link`)
   const clean = sanitize(pipelines) ?? []
-  await fs.writeFile(path.join(dir, CONFIG_FILE), JSON.stringify(clean, null, 2) + '\n', 'utf8')
+  const next = path.join(dir, `.${CONFIG_FILE}.${randomUUID()}`)
+  try {
+    await fs.writeFile(next, JSON.stringify(clean, null, 2) + '\n', { encoding: 'utf8', flag: 'wx' })
+    await fs.rename(next, file)
+  } catch (error) {
+    await fs.rm(next, { force: true })
+    throw error
+  }
+}
+
+let pipelineSaves: Promise<unknown> = Promise.resolve()
+
+/** Run `save` after the saves already asked for. A load asked for later waits for it, so a run never uses the version before an edit. */
+export function queuePipelineSave(save: () => Promise<void>): Promise<void> {
+  const done = pipelineSaves.then(save)
+  pipelineSaves = done.catch(() => undefined)
+  return done
 }
 
 export async function loadPipelines(projectPath: string): Promise<Pipeline[]> {
+  await pipelineSaves
   const root = await pipelineStoreRootFor(projectPath)
   const file = path.join(root, CONFIG_DIR, CONFIG_FILE)
   const loaded = await readPipelineFile(file)
@@ -276,45 +299,54 @@ export async function savePipelines(projectPath: string, pipelines: Pipeline[]):
  * show up in the UI without restarting the app.
  */
 export class PipelineWatcher {
-  private watchers = new Map<string, FSWatcher>()
-  private timers = new Map<string, NodeJS.Timeout>()
+  /** One for each watched project. A new one replaces it, so work of an old one can tell that it no longer counts. */
+  private watches = new Map<string, { dir: string; watcher?: FSWatcher; timer?: NodeJS.Timeout }>()
 
-  constructor(private onChange: (projectPath: string, pipelines: Pipeline[]) => void) {}
+  constructor(private onChange: (dir: string, projectPath: string, pipelines: Pipeline[]) => void) {}
 
-  async watch(projectPath: string): Promise<void> {
-    if (this.watchers.has(projectPath)) return
-    const root = await pipelineStoreRootFor(projectPath)
-    const dir = path.join(root, CONFIG_DIR)
+  /** Watch the project in `dir`, a folder that was checked. `projectPath` only names it: a link there may lead elsewhere later. */
+  async watch(dir: string, projectPath: string): Promise<void> {
+    if (this.watches.get(projectPath)?.dir === dir) return
+    this.unwatch(projectPath)
+    const watch: { dir: string; watcher?: FSWatcher; timer?: NodeJS.Timeout } = { dir }
+    this.watches.set(projectPath, watch)
+    const current = (): boolean => this.watches.get(projectPath) === watch
     try {
-      await fs.mkdir(dir, { recursive: true })
+      const root = await pipelineStoreRootFor(dir)
+      if (!current()) return
       // Watch the directory: many tools replace the file (unlink + create),
       // which drops a file watcher but not a directory watcher.
-      const watcher = fsSync.watch(dir, (event, filename) => {
+      watch.watcher = fsSync.watch(ensureRealDir(root, CONFIG_DIR), (event, filename) => {
         if (filename && filename !== CONFIG_FILE) return
         if (!filename && event !== 'rename' && event !== 'change') return
-        const timer = this.timers.get(projectPath)
-        if (timer) clearTimeout(timer)
-        this.timers.set(
-          projectPath,
-          setTimeout(() => {
-            this.timers.delete(projectPath)
-            void loadPipelines(projectPath).then((pipelines) =>
-              this.onChange(projectPath, pipelines)
-            )
-          }, 120)
-        )
+        clearTimeout(watch.timer)
+        watch.timer = setTimeout(() => {
+          void loadPipelines(dir).then((pipelines) => {
+            // The project may have closed, or moved to another folder, during the load.
+            if (current()) this.onChange(dir, projectPath, pipelines)
+          })
+        }, 120)
       })
-      this.watchers.set(projectPath, watcher)
     } catch {
-      /* not watchable — UI still refreshes on project load */
+      /* not watchable — UI still refreshes on project load, which tries again */
+      if (current()) this.watches.delete(projectPath)
     }
   }
 
+  unwatch(projectPath: string): void {
+    const watch = this.watches.get(projectPath)
+    clearTimeout(watch?.timer)
+    watch?.watcher?.close()
+    this.watches.delete(projectPath)
+  }
+
+  /** What is watched now, by the path it was asked for under. */
+  paths(): string[] {
+    return [...this.watches.keys()]
+  }
+
   stop(): void {
-    for (const timer of this.timers.values()) clearTimeout(timer)
-    this.timers.clear()
-    for (const watcher of this.watchers.values()) watcher.close()
-    this.watchers.clear()
+    for (const projectPath of this.watches.keys()) this.unwatch(projectPath)
   }
 }
 
@@ -377,7 +409,8 @@ async function readWorkspace(): Promise<Workspace> {
       raw.activeProject,
       lastProject
     )
-    return { lastProject, openProjects, activeProject, sessions, settings: sanitizeSettings(raw.settings) }
+    const projectRoots = sanitizeProjectRoots(raw.projectRoots)
+    return { lastProject, openProjects, activeProject, projectRoots, sessions, settings: sanitizeSettings(raw.settings) }
   } catch {
     return {
       lastProject: null,
@@ -410,6 +443,11 @@ export function flushWorkspace(): Promise<void> {
   return workspaceMutation
 }
 
+const existingDirs = async (paths: string[]): Promise<string[]> => {
+  const alive = await Promise.all(paths.map(isDir))
+  return paths.filter((_, i) => alive[i])
+}
+
 async function isDir(p: string): Promise<boolean> {
   return (await fs.stat(p).catch(() => null))?.isDirectory() ?? false
 }
@@ -420,26 +458,49 @@ export async function lastProjectPath(): Promise<string | null> {
   return ws.lastProject
 }
 
+/** Waits for writes already queued, so a project that was just opened counts at once. */
 export async function loadOpenProjects(): Promise<OpenProjects> {
+  await workspaceMutation.catch(() => undefined)
   const ws = await readWorkspace()
-  const alive = await Promise.all(
-    ws.openProjects.map(async (projectPath) => ((await isDir(projectPath)) ? projectPath : null))
-  )
-  const paths = alive.filter((projectPath): projectPath is string => projectPath !== null)
+  const paths = await existingDirs(ws.openProjects)
   return {
     paths,
     activePath: ws.activeProject && paths.includes(ws.activeProject) ? ws.activeProject : paths[0] ?? null
   }
 }
 
-export async function saveOpenProjects(paths: string[], activePath: string | null): Promise<void> {
+/** Each open project with what it is held to. For the main process only: the window gets `loadOpenProjects`. */
+export async function loadProjectRoots(): Promise<Map<string, ProjectRoot | undefined>> {
+  await workspaceMutation.catch(() => undefined)
+  // One read for both: a project that closed between two reads would lose what it is held to, and pass any check.
+  const ws = await readWorkspace()
+  const roots = new Map((ws.projectRoots ?? []).map((root) => [root.path, root]))
+  return new Map((await existingDirs(ws.openProjects)).map((p) => [p, roots.get(p)]))
+}
+
+/**
+ * Save which of `paths` are open: only those in `admitted` or already saved as open, whatever else is asked for.
+ * Queues the write at once, before anything is awaited. Returns the projects open before and after.
+ */
+export async function saveOpenProjects(
+  paths: string[],
+  activePath: string | null,
+  admitted: ReadonlyMap<string, ProjectRoot | undefined>
+): Promise<{ previous: string[]; current: string[] }> {
+  let previous: string[] = []
+  let current: string[] = []
   await updateWorkspace((ws) => {
-    ws.openProjects = [...new Set(paths.filter(Boolean))]
+    previous = ws.openProjects
+    current = [...new Set(paths)].filter((p) => admitted.has(p) || previous.includes(p))
+    ws.openProjects = current
+    const roots = new Map((ws.projectRoots ?? []).map((root) => [root.path, root]))
+    ws.projectRoots = current.flatMap((p) => (admitted.has(p) ? admitted.get(p) : roots.get(p)) ?? [])
     ws.activeProject =
       activePath && ws.openProjects.includes(activePath) ? activePath : ws.openProjects[0] ?? null
     // Keep old builds able to restore the active repository.
     ws.lastProject = ws.activeProject
   })
+  return { previous: await existingDirs(previous), current }
 }
 
 export async function loadProjectSession(

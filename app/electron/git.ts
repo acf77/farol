@@ -9,12 +9,10 @@ import path from 'path'
 import { runAiOnce } from './ai-oneshot'
 import { inTurn } from './repo-queue'
 import {
-  activeHooks,
   commitBlockReason,
   conflictMergeBase,
   conflictResolvePrompt,
   isSafeBranchName,
-  isSecretPath,
   parseAheadBehind,
   parseGitStatus,
   parseNumstat,
@@ -23,48 +21,41 @@ import {
   pushBlockReason,
   committableFiles
 } from '../shared/git-status'
-import { GIT_HOOK_EVENTS } from '../shared/types'
 import { branchMoved, staleFilesMessage } from '../shared/git-action'
-import { quoteShellArg } from '../shared/graph'
 import type {
   AiProvider,
   GitCommit,
-  GitHookEvent,
-  GitHookInfo,
   GitHookRun,
   GitHubInfo,
   GitInfo,
   GitStatus,
-  GitStatusFile,
-  Pipeline
+  GitStatusFile
 } from '../shared/types'
 import { githubGitEnv, githubInfo } from './github'
 import { CREDENTIAL_NONCE_ENV, releaseCredential } from './git-credential-broker'
 import { shieldHooks } from './git-hook-shield'
-import type { WorktreeRequest } from '../shared/worktree'
-import {
-  parseAlreadyOpenPath,
-  parseWorktreeList,
-  pipelineStoreRoot,
-  primaryRepoFolderName,
-  worktreeFolderName,
-  type WorktreeEntry
-} from '../shared/worktree'
+import { parseWorktreeList, pipelineStoreRoot, type WorktreeEntry } from '../shared/worktree'
+import { cliFirstLine, git, refExists, resolveBase } from './git-cli'
+import { commitDiff, commitMessagePrompt, sanitizeCommitMessage, type CommitDraft } from './git-drafts'
+import { hookRunFor, hooksInfo } from './git-hooks'
+import { realPath, removeWorktree, resolveWorktreeDest, resolveWorktreeRoot, type WorktreeResult } from './git-worktree'
+
+export {
+  draftPullRequest,
+  parsePrDraftResponse,
+  sanitizeCommitMessage,
+  sanitizePrDescription,
+  sanitizePrTitle,
+  type CommitDraft,
+  type PrContentDraft
+} from './git-drafts'
+export { hooksInfo, syncManagedHooks } from './git-hooks'
+export { addWorktree, ownWorktreePaths, removeWorktree } from './git-worktree'
 
 /**
  * Real git, read through the CLI. Plain `execFile` rather than a PTY: this is
  * data for the UI, not something the user watches scroll by.
  */
-
-/** Run git. Refused while the checkout is being deleted. Tracked so a delete can wait for it. */
-function git(
-  cwd: string,
-  args: string[],
-  timeout = 10_000
-): Promise<{ code: number; out: string; err: string }> {
-  if (checkoutLocked(cwd)) return Promise.resolve({ code: 1, out: '', err: CHECKOUT_LOCKED })
-  return trackWork(cwd, execCli('git', cwd, args, timeout))
-}
 
 /** What git prints when a remote refuses the credentials it was given. */
 const AUTH_FAILURE =
@@ -124,20 +115,6 @@ async function gitRemote(
     shield?.cleanup()
     releaseCredential(env[CREDENTIAL_NONCE_ENV])
   }
-}
-
-function cliFirstLine(res: { out: string; err: string }): string {
-  return (res.err || res.out).trim().split('\n').filter(Boolean)[0] ?? ''
-}
-
-function cliLastLine(res: { out: string; err: string }): string {
-  const lines = (res.err || res.out).trim().split('\n').filter(Boolean)
-  return lines.length ? lines[lines.length - 1]! : ''
-}
-
-async function refExists(cwd: string, ref: string): Promise<boolean> {
-  const res = await git(cwd, ['show-ref', '--verify', '--quiet', ref])
-  return res.code === 0
 }
 
 /** The top folder of the checkout `cwd` is in, or undefined outside a repository. Git names changed files from there. */
@@ -275,27 +252,11 @@ async function checkoutNow(cwd: string, branch: string): Promise<{ ok: boolean; 
       message: 'Bare repository — open a branch worktree as a project instead of checking out here'
     }
   }
-  const res = await git(cwd, ['checkout', branch])
+  // `switch` takes only a branch. `checkout` would read a file's name as that file and discard its unsaved changes.
+  const res = await git(cwd, ['switch', branch])
   // git writes "Switched to branch 'x'" to stderr, so use it for both outcomes.
   const message = cliFirstLine(res)
   return { ok: res.code === 0, message }
-}
-
-/**
- * Resolve a user-supplied base into a ref git can start a branch from, and say
- * whether it is remote-tracking (which earns `--track`). `staging` matches a
- * local branch first, then `origin/staging`.
- */
-async function resolveBase(
-  cwd: string,
-  base: string
-): Promise<{ ref: string; remote: boolean } | null> {
-  const b = base.trim()
-  if (!b) return null
-  if (await refExists(cwd, `refs/heads/${b}`)) return { ref: b, remote: false }
-  if (await refExists(cwd, `refs/remotes/${b}`)) return { ref: b, remote: true }
-  if (await refExists(cwd, `refs/remotes/origin/${b}`)) return { ref: `origin/${b}`, remote: true }
-  return null
 }
 
 /**
@@ -308,172 +269,6 @@ async function resolveConflictSource(cwd: string, base: string): Promise<string 
   if (await refExists(cwd, `refs/remotes/origin/${b}`)) return `origin/${b}`
   const from = await resolveBase(cwd, b)
   return from?.ref ?? null
-}
-
-type WorktreeResult = {
-  ok: boolean
-  path?: string
-  branch?: string
-  reused?: boolean
-  message: string
-}
-
-async function resolveWorktreeRoot(
-  cwd: string
-): Promise<{ toplevel: string; bare: boolean; trees: WorktreeEntry[] } | { message: string }> {
-  const [top, bareRes] = await Promise.all([
-    git(cwd, ['rev-parse', '--show-toplevel']),
-    git(cwd, ['rev-parse', '--is-bare-repository'])
-  ])
-  const bare = bareRes.code === 0 && bareRes.out.trim() === 'true'
-  // Bare hubs have no work-tree toplevel; sibling worktrees still live next to `cwd`.
-  const toplevel = top.code === 0 ? top.out.trim() : bare ? path.resolve(cwd) : ''
-  if (!toplevel) {
-    return { message: (top.err || top.out).trim() || 'not a git repository' }
-  }
-  const listed = await git(cwd, ['worktree', 'list', '--porcelain'])
-  if (listed.code !== 0) return { message: 'Could not list worktrees.' }
-  return { toplevel, bare, trees: parseWorktreeList(listed.out) }
-}
-
-async function reuseExistingWorktree(
-  cwd: string,
-  name: string,
-  toplevel: string,
-  bare: boolean,
-  trees: WorktreeEntry[]
-): Promise<WorktreeResult | null> {
-  const existing = trees.find((t) => t.branch === name)
-  if (existing && fs.existsSync(existing.path)) {
-    return { ok: true, path: existing.path, branch: name, reused: true, message: '' }
-  }
-
-  const head = await git(cwd, ['rev-parse', '--abbrev-ref', 'HEAD'])
-  // Never hand the bare hub back as a checkout — it cannot be used as a project cwd.
-  if (!bare && head.out.trim() === name) {
-    return { ok: true, path: toplevel, branch: name, reused: true, message: '' }
-  }
-  return null
-}
-
-async function resolveWorktreeDest(
-  toplevel: string,
-  name: string,
-  folder: string | undefined,
-  repoFolder: string
-): Promise<{ dest: string } | WorktreeResult> {
-  const destBase = path.join(
-    path.dirname(toplevel),
-    worktreeFolderName(repoFolder, name, folder)
-  )
-  if (fs.existsSync(destBase)) {
-    const at = await git(destBase, ['rev-parse', '--abbrev-ref', 'HEAD'])
-    if (at.code === 0 && at.out.trim() === name) {
-      return { ok: true, path: destBase, branch: name, reused: true, message: '' }
-    }
-    // A folder the user named explicitly is not something to silently sidestep.
-    if (folder?.trim()) {
-      return { ok: false, message: `${path.basename(destBase)} already exists` }
-    }
-  }
-
-  let dest = destBase
-  for (let n = 2; fs.existsSync(dest); n++) dest = `${destBase}-${n}`
-  return { dest }
-}
-
-async function buildWorktreeArgs(
-  cwd: string,
-  name: string,
-  dest: string,
-  base: string | undefined
-): Promise<{ args: string[] } | { message: string }> {
-  if (await refExists(cwd, `refs/heads/${name}`)) {
-    return { args: ['worktree', 'add', dest, name] }
-  }
-  if (base?.trim()) {
-    const from = await resolveBase(cwd, base)
-    if (!from) return { message: `unknown branch ${base.trim()}` }
-    // The base is where the branch starts, not where it is published: tracking origin/<base> would send its pushes there.
-    return { args: ['worktree', 'add', '--no-track', '-b', name, dest, from.ref] }
-  }
-  if (await refExists(cwd, `refs/remotes/origin/${name}`)) {
-    return { args: ['worktree', 'add', '--track', '-b', name, dest, `origin/${name}`] }
-  }
-  return { args: ['worktree', 'add', '-b', name, dest] }
-}
-
-/**
- * Open `branch` in a separate working copy so the project's current checkout
- * is left alone. Reuses an existing worktree for that branch when there is
- * one; otherwise creates a sibling folder (`repo-branch-name`, or `folder`).
- *
- * `base` only applies when the branch is being created — an existing branch is
- * checked out as it stands rather than being silently reset onto something else.
- */
-export async function addWorktree(cwd: string, req: WorktreeRequest): Promise<WorktreeResult> {
-  const name = req.branch.trim()
-  if (!name) return { ok: false, message: 'Enter a branch name' }
-
-  const root = await resolveWorktreeRoot(cwd)
-  if ('message' in root) return { ok: false, message: root.message }
-
-  const { trees } = root
-  const repoFolder = primaryRepoFolderName(root.toplevel, trees)
-
-  const reused = await reuseExistingWorktree(cwd, name, root.toplevel, root.bare, trees)
-  if (reused) return reused
-
-  const destOrReuse = await resolveWorktreeDest(root.toplevel, name, req.folder, repoFolder)
-  if ('ok' in destOrReuse) return destOrReuse
-
-  const built = await buildWorktreeArgs(cwd, name, destOrReuse.dest, req.base)
-  if ('message' in built) return { ok: false, message: built.message }
-
-  const res = await git(cwd, built.args, 120_000)
-  if (res.code !== 0) {
-    const message = cliLastLine(res) || 'could not create worktree'
-    const open = parseAlreadyOpenPath(message)
-    if (open && fs.existsSync(open)) {
-      return { ok: true, path: open, branch: name, reused: true, message: '' }
-    }
-    return { ok: false, message }
-  }
-  return { ok: true, path: destOrReuse.dest, branch: name, message: '' }
-}
-
-function realPath(p: string): string {
-  try {
-    return fs.realpathSync(p)
-  } catch {
-    return path.resolve(p)
-  }
-}
-
-/**
- * Delete the linked worktree folder at `cwd`. The branch stays. The primary
- * checkout is never removed. Without `force`, git refuses a folder with
- * uncommitted changes and `dirty` is set so the UI can offer a forced delete.
- */
-export async function removeWorktree(
-  cwd: string,
-  force = false
-): Promise<{ ok: boolean; message: string; dirty?: boolean }> {
-  const listed = await execCli('git', cwd, ['worktree', 'list', '--porcelain'], 10_000)
-  const trees = parseWorktreeList(listed.out)
-  const primary = trees[0]?.path
-  if (listed.code !== 0 || !primary) return { ok: false, message: 'Not a git worktree' }
-  const target = realPath(cwd)
-  if (realPath(primary) === target) {
-    return { ok: false, message: 'The main checkout cannot be deleted' }
-  }
-  const entry = trees.find((t) => realPath(t.path) === target)
-  if (!entry) return { ok: false, message: 'Not a linked worktree of this repository' }
-
-  const res = await execCli('git', primary, ['worktree', 'remove', ...(force ? ['--force'] : []), entry.path], 120_000)
-  if (res.code === 0) return { ok: true, message: '' }
-  const message = cliLastLine(res) || 'could not remove worktree'
-  return { ok: false, message, dirty: !force && /--force/.test(message) }
 }
 
 async function mergeTree(
@@ -600,151 +395,6 @@ export async function bringPrConflicts(
       files: merged.files
     })
   }
-}
-
-/**
- * Resolves `cwd`'s hooks directory for *writing* Farol-managed scripts. Null
- * outside a repo, and also null when `core.hooksPath` points outside `.git`
- * (e.g. a Husky/lefthook `.husky` directory) — that location is tracked,
- * committable worktree state, and writing or deleting a Farol-managed script
- * there would land this machine's absolute paths in the repo, or delete a
- * file another tool owns.
- *
- * The safety check compares against `--git-common-dir`, not
- * `--absolute-git-dir`: in a linked worktree the git-dir is the
- * worktree-private `.git/worktrees/<name>`, but hooks always live in the
- * *shared* `.git/hooks` under the common dir (mirrors `pipelineStoreRootFor`,
- * which has the same worktree/common-dir distinction).
- */
-async function hooksDirFor(cwd: string): Promise<string | null> {
-  // `--path-format=absolute` matches how `--git-common-dir` resolves symlinks
-  // (e.g. macOS's `/tmp` → `/private/tmp`) so it isn't fooled by a symlink in
-  // `cwd`. The path actually used stays `cwd`-relative, matching every
-  // caller's existing expectations.
-  const [dir, absDir, commonDir] = await Promise.all([
-    git(cwd, ['rev-parse', '--git-path', 'hooks']),
-    git(cwd, ['rev-parse', '--path-format=absolute', '--git-path', 'hooks']),
-    git(cwd, ['rev-parse', '--path-format=absolute', '--git-common-dir'])
-  ])
-  if (dir.code !== 0 || absDir.code !== 0 || commonDir.code !== 0) return null
-  const absHooks = absDir.out.trim()
-  const commonDirAbs = commonDir.out.trim()
-  if (absHooks !== commonDirAbs && !absHooks.startsWith(commonDirAbs + path.sep)) return null
-  return path.resolve(cwd, dir.out.trim())
-}
-
-/**
- * Hooks git will actually run for `cwd`'s repo — respects `core.hooksPath`
- * (e.g. a Husky/lefthook `.husky` directory), skips `.sample` templates.
- * Used both to list hooks in the UI and to explain a failed commit/push, so
- * unlike `hooksDirFor` it does NOT restrict to the directory Farol may write
- * into — a repo using Husky still has real hooks git will run.
- */
-export async function hooksInfo(cwd: string): Promise<GitHookInfo[]> {
-  const dir = await git(cwd, ['rev-parse', '--git-path', 'hooks'])
-  if (dir.code !== 0) return []
-  const hooksPath = path.resolve(cwd, dir.out.trim())
-
-  let entries: string[]
-  try {
-    entries = fs.readdirSync(hooksPath)
-  } catch {
-    return []
-  }
-
-  return entries
-    .filter((name) => !name.startsWith('.') && !name.endsWith('.sample'))
-    .map((name) => {
-      const full = path.join(hooksPath, name)
-      let enabled: boolean
-      try {
-        fs.accessSync(full, fs.constants.X_OK)
-        enabled = fs.statSync(full).isFile()
-      } catch {
-        enabled = false
-      }
-      return { name, path: full, enabled }
-    })
-    .sort((a, b) => a.name.localeCompare(b.name))
-}
-
-/** Marks a hook script as ours, so a sync never clobbers a hook the user wrote by hand. */
-const MANAGED_HOOK_MARKER = '# farol-managed-hook'
-
-/** Where a hook script finds the app that can run its pipelines. */
-interface ManagedHookRuntime {
-  /** `process.execPath` — the Electron binary, run headless via `ELECTRON_RUN_AS_NODE`. */
-  execPath: string
-  /** Path to the built `git-hook.js` runtime, passed to `execPath` as its one argument. */
-  scriptPath: string
-  /** This project's bridge socket, so the hook can reach the running app without it. */
-  socketPath: string
-}
-
-// No `[ -f scriptPath ]` check: in a packaged build scriptPath lives inside
-// app.asar, which `test -f` cannot see even though Electron's Node can read it.
-// `[ -x execPath ]` already confirms the app binary is installed.
-function managedHookScript(event: GitHookEvent, runtime: ManagedHookRuntime): string {
-  return [
-    '#!/bin/sh',
-    MANAGED_HOOK_MARKER,
-    '# Generated by Farol from .farol/pipelines.json — do not edit by hand.',
-    '# Skips silently when Farol is not open, so this hook is harmless without it.',
-    `[ -S ${quoteShellArg(runtime.socketPath)} ] || exit 0`,
-    `[ -x ${quoteShellArg(runtime.execPath)} ] || exit 0`,
-    `ELECTRON_RUN_AS_NODE=1 FAROL_SOCKET=${quoteShellArg(runtime.socketPath)} ${quoteShellArg(runtime.execPath)} ${quoteShellArg(runtime.scriptPath)} ${event}`,
-    'exit $?',
-    ''
-  ].join('\n')
-}
-
-function isManagedHookFile(file: string): boolean {
-  try {
-    return fs.readFileSync(file, 'utf8').includes(MANAGED_HOOK_MARKER)
-  } catch {
-    return false
-  }
-}
-
-/**
- * Installs or removes Farol-managed hook scripts so `.git/hooks` matches which
- * events `pipelines` are configured for. Never touches a hook file that isn't
- * already Farol's — a hand-written hook always wins. `.git` isn't versioned,
- * so this has to re-run per clone; the pipeline config that drives it is
- * shared in `.farol/pipelines.json`.
- */
-export async function syncManagedHooks(
-  cwd: string,
-  pipelines: Pipeline[],
-  runtime: ManagedHookRuntime
-): Promise<void> {
-  const hooksPath = await hooksDirFor(cwd)
-  if (!hooksPath) return
-  fs.mkdirSync(hooksPath, { recursive: true })
-
-  for (const event of GIT_HOOK_EVENTS) {
-    const wanted = pipelines.some((p) => p.gitHooks?.includes(event))
-    const file = path.join(hooksPath, event)
-    const exists = fs.existsSync(file)
-
-    if (!wanted) {
-      if (exists && isManagedHookFile(file)) fs.rmSync(file, { force: true })
-      continue
-    }
-    if (exists && !isManagedHookFile(file)) continue // a real hook the user wrote — leave it alone
-    fs.writeFileSync(file, managedHookScript(event, runtime))
-    fs.chmodSync(file, 0o755) // `mode` on writeFileSync only applies when the file is new
-  }
-}
-
-/** Hooks that could have caused a failed commit/push, with the raw output they (or git) printed. */
-async function hookRunFor(
-  cwd: string,
-  kind: 'commit' | 'push',
-  output: string
-): Promise<GitHookRun | undefined> {
-  const hooks = activeHooks(await hooksInfo(cwd), kind)
-  return hooks.length ? { hooks: hooks.map((hook) => hook.name), output } : undefined
 }
 
 const UNTRACKED_COUNT_LIMIT = 1_000_000
@@ -996,59 +646,6 @@ async function commit(
   return { ok: false, message: line || 'Commit failed', ...(hookRun ? { hookRun } : {}) }
 }
 
-const COMMIT_MSG_LIMIT = 24_000
-
-/** Drop a fenced code block wrapper (` ```lang … ``` `) if the reply is wrapped in one. */
-function stripCodeFence(raw: string): string {
-  const text = raw.trim()
-  if (!text.startsWith('```')) return text
-  return text.replace(/^```[^\n]*\n?/, '').replace(/\n?```$/, '').trim()
-}
-
-/** Strip markdown fences and cap AI commit output to a short message. */
-export function sanitizeCommitMessage(raw: string): string {
-  return stripCodeFence(raw)
-    .split('\n')
-    .map((l) => l.trim())
-    .filter(Boolean)
-    .slice(0, 12)
-    .join('\n')
-}
-
-function commitMessagePrompt(diff: string, untracked: string[]): string {
-  const extra = untracked.length
-    ? `\nUntracked files that will be added:\n${untracked.map((f) => `- ${f}`).join('\n')}`
-    : ''
-  return [
-    'Write a concise git commit message (1–2 sentences) for the changes below.',
-    'Use conventional commit style when it fits. Output ONLY the commit message — no quotes, labels, or explanation.',
-    '',
-    '---',
-    (diff + extra).slice(0, COMMIT_MSG_LIMIT)
-  ].join('\n')
-}
-
-export type CommitDraft = {
-  ok: boolean
-  message?: string
-  files?: string[]
-  skipped?: string[]
-  error?: string
-}
-
-async function commitDiff(cwd: string, tracked: string[], untracked: string[]): Promise<string> {
-  const parts: string[] = []
-  if (tracked.length) {
-    const diffRes = await git(cwd, ['diff', 'HEAD', '--stat', '--patch', '--', ...tracked])
-    if (diffRes.out.trim()) parts.push(diffRes.out.trim())
-  }
-  for (const file of untracked) {
-    const extra = await git(cwd, ['diff', '--no-index', '--stat', '--patch', '--', '/dev/null', file])
-    if (extra.out.trim()) parts.push(extra.out.trim())
-  }
-  return parts.join('\n')
-}
-
 /** Generate a message from the working tree. Does not touch the index. */
 export async function draftCommit(
   cwd: string,
@@ -1075,130 +672,6 @@ export async function draftCommit(
   const message = sanitizeCommitMessage(ai.text)
   if (!message) return { ok: false, error: 'AI returned an empty commit message' }
   return { ok: true, message, files, skipped }
-}
-
-const PR_CONTEXT_LIMIT = 48_000
-const PR_TITLE_LIMIT = 120
-const PR_BODY_LIMIT = 8_000
-
-/** Strip fences and labels from an AI PR title. */
-export function sanitizePrTitle(raw: string): string {
-  const title = stripCodeFence(raw)
-    .replace(/^(?:title|pr title)\s*[:\-–]\s*/i, '')
-    .trim()
-  const line = title.split('\n').map((l) => l.trim()).find(Boolean) ?? ''
-  return line.slice(0, PR_TITLE_LIMIT)
-}
-
-/** Strip fences and a leading DESCRIPTION label from an AI PR body. */
-export function sanitizePrDescription(raw: string): string {
-  return stripCodeFence(raw)
-    .replace(/^(?:description|body|pr (?:description|body))\s*[:\-–]\s*/i, '')
-    .trim()
-    .slice(0, PR_BODY_LIMIT)
-}
-
-/** Parse a structured AI reply into title + description. */
-export function parsePrDraftResponse(raw: string): { title: string; description: string } {
-  const text = stripCodeFence(raw)
-
-  const titleMatch = text.match(/^title\s*[:\-–]\s*(.+)$/im)
-  const descMatch = text.match(/^description\s*[:\-–]\s*\n?([\s\S]*)$/im)
-  if (titleMatch || descMatch) {
-    const afterTitle = titleMatch
-      ? text.slice(titleMatch.index! + titleMatch[0].length).replace(/^\n+/, '')
-      : text
-    const description = descMatch
-      ? descMatch[1] ?? ''
-      : afterTitle.replace(/^description\s*[:\-–]\s*/im, '')
-    return {
-      title: sanitizePrTitle(titleMatch?.[1] ?? ''),
-      description: sanitizePrDescription(description)
-    }
-  }
-
-  const [first, ...rest] = text.split(/\n\n+/)
-  return {
-    title: sanitizePrTitle(first ?? ''),
-    description: sanitizePrDescription(rest.join('\n\n'))
-  }
-}
-
-function prDraftPrompt(base: string, log: string, diff: string): string {
-  return [
-    `Write a GitHub pull request title and description for merging the current branch into ${base}.`,
-    'Output exactly this shape (no markdown fences, no extra labels):',
-    'TITLE: <one-line title>',
-    'DESCRIPTION:',
-    '<markdown body with a short summary and, when useful, a test plan>',
-    '',
-    '--- Commits ---',
-    log || '(no commits listed)',
-    '',
-    '--- Diff ---',
-    (diff || '(empty diff)').slice(0, PR_CONTEXT_LIMIT)
-  ].join('\n')
-}
-
-async function prCompareContext(
-  cwd: string,
-  base: string
-): Promise<{ ok: true; log: string; diff: string } | { ok: false; error: string }> {
-  const from = await resolveBase(cwd, base)
-  if (!from) return { ok: false, error: `Unknown base branch ${base.trim()}.` }
-  const range = `${from.ref}...HEAD`
-  const [logRes, namesRes] = await Promise.all([
-    git(cwd, ['log', '--oneline', range, '--', '.'], 30_000),
-    git(cwd, ['diff', '--name-only', range], 30_000)
-  ])
-  const paths = namesRes.out
-    .split('\n')
-    .map((p) => p.trim())
-    .filter((p) => p && !isSecretPath(p))
-  const diffRes = paths.length
-    ? await git(cwd, ['diff', '--stat', '--patch', range, '--', ...paths], 60_000)
-    : { code: 0, out: '', err: '' }
-  return {
-    ok: true,
-    log: logRes.out.trim(),
-    diff: diffRes.out.trim()
-  }
-}
-
-export type PrContentDraft = {
-  ok: boolean
-  title?: string
-  description?: string
-  error?: string
-}
-
-/** Generate a PR title and description from commits + diff vs the chosen base. */
-export async function draftPullRequest(
-  cwd: string,
-  provider: AiProvider,
-  model?: string,
-  base?: string
-): Promise<PrContentDraft> {
-  const baseName = base?.trim()
-  if (!baseName) return { ok: false, error: 'Choose a base branch before generating a pull request.' }
-
-  const context = await prCompareContext(cwd, baseName)
-  if (!context.ok) return context
-  if (!context.log && !context.diff) {
-    return { ok: false, error: `No commits or changes against ${baseName}.` }
-  }
-
-  const ai = await runAiOnce(
-    provider,
-    prDraftPrompt(baseName, context.log, context.diff),
-    cwd,
-    120_000,
-    model
-  )
-  if (!ai.ok) return { ok: false, error: ai.error || 'Could not generate pull request content' }
-  const parsed = parsePrDraftResponse(ai.text)
-  if (!parsed.title) return { ok: false, error: 'AI returned an empty pull request title' }
-  return { ok: true, title: parsed.title, description: parsed.description }
 }
 
 /**
@@ -1353,20 +826,27 @@ export async function pipelineStoreRootFor(cwd: string): Promise<string> {
  * pane, in another terminal, or by a pipeline step.
  */
 export class HeadWatcher {
-  private watchers = new Map<string, fs.FSWatcher>()
+  /** One for each watched folder, there before its watcher is, so that `unwatch` also stops one still being set up. */
+  private watches = new Map<string, { watcher?: fs.FSWatcher }>()
   private timers = new Map<string, NodeJS.Timeout>()
 
   constructor(private onChange: (cwd: string) => void) {}
 
   async watch(cwd: string): Promise<void> {
-    if (this.watchers.has(cwd)) return
+    if (this.watches.has(cwd)) return
+    const watch: { watcher?: fs.FSWatcher } = {}
+    this.watches.set(cwd, watch)
     const dir = await git(cwd, ['rev-parse', '--absolute-git-dir'])
+    if (this.watches.get(cwd) !== watch) return
     const gitDir = dir.out.trim()
-    if (dir.code !== 0 || !gitDir) return
+    if (dir.code !== 0 || !gitDir) {
+      this.watches.delete(cwd)
+      return
+    }
 
     const head = path.join(gitDir, 'HEAD')
     try {
-      const watcher = fs.watch(head, () => {
+      watch.watcher = fs.watch(head, () => {
         // Checkouts touch HEAD more than once; collapse the burst.
         const timer = this.timers.get(cwd)
         if (timer) clearTimeout(timer)
@@ -1378,24 +858,26 @@ export class HeadWatcher {
           }, 120)
         )
       })
-      this.watchers.set(cwd, watcher)
     } catch {
       /* not watchable (network FS, permissions) — the UI still refreshes on demand */
+      this.watches.delete(cwd)
     }
   }
 
   unwatch(cwd: string): void {
     clearTimeout(this.timers.get(cwd))
     this.timers.delete(cwd)
-    this.watchers.get(cwd)?.close()
-    this.watchers.delete(cwd)
+    this.watches.get(cwd)?.watcher?.close()
+    this.watches.delete(cwd)
+  }
+
+  /** What is watched now, by the folder it was asked for under. */
+  paths(): string[] {
+    return [...this.watches.keys()]
   }
 
   stop(): void {
-    for (const timer of this.timers.values()) clearTimeout(timer)
-    this.timers.clear()
-    for (const watcher of this.watchers.values()) watcher.close()
-    this.watchers.clear()
+    for (const cwd of this.watches.keys()) this.unwatch(cwd)
   }
 }
 
@@ -1440,7 +922,7 @@ async function openWatchTree(
 ): Promise<WorktreeResult> {
   let dir = existing
   if (!dir) {
-    const dest = await resolveWorktreeDest(top, branch, undefined, primaryRepoFolderName(top, trees))
+    const dest = await resolveWorktreeDest(top, branch, undefined, trees)
     if (!('dest' in dest)) return { ok: false, message: 'PR worktree folder is occupied.' }
     const args = (await refExists(cwd, 'refs/heads/' + branch)) ? [dest.dest, branch] : ['--no-track', '-b', branch, dest.dest, sha]
     const add = await git(cwd, ['-c', 'core.hooksPath=' + os.devNull, 'worktree', 'add', ...args], 120000)

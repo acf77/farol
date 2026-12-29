@@ -1,6 +1,6 @@
 /** Parse live model catalogs each coding CLI can expose. */
 
-import type { AiCli, AiModel } from './ai'
+import { AI_MODELS, type AiCli, type AiModel } from './ai'
 
 /**
  * Providers Farol discovers from a local CLI or its cache. OpenRouter stays
@@ -87,12 +87,8 @@ export function parseAntigravityModels(text: string): AiModel[] {
   return uniqueModels(out)
 }
 
-const CLAUDE_LABELS: Record<string, string> = {
-  sonnet: 'Sonnet 5.5',
-  opus: 'Opus 5.5',
-  fable: 'Fable 5.1',
-  haiku: 'Haiku 5.5'
-}
+/** Built-in label of each Claude alias, from the one list in `AI_MODELS`. */
+const CLAUDE_LABELS: Record<string, string> = Object.fromEntries(AI_MODELS.claude.map((m) => [m.id, m.label]))
 
 const CLAUDE_LINE = /opus|sonnet|haiku|fable/
 /** `anthropic/claude-sonnet-5.5`, `anthropic/claude-3-7-sonnet`: only line words and short versions; no dates, `-beta` or `:thinking`. */

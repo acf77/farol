@@ -1764,14 +1764,14 @@ describe('AgentController', () => {
   it('runs a pipeline as saved now, not as it was when the chat started', async () => {
     const events: AgentTaskEvent[] = []
     const run = vi.fn().mockResolvedValue(result(true))
-    const loadPipelines = vi.fn().mockResolvedValue([{ ...request.pipelines[0] }])
+    const savedPipelines = vi.fn().mockResolvedValue([{ ...request.pipelines[0] }])
     const controller = new AgentController(
       { run },
       (event) => events.push(event),
       selecting('validate'),
       undefined,
       undefined,
-      loadPipelines
+      savedPipelines
     )
 
     controller.start({ ...request, cwd: '/tmp/project/sub', pipelines: [{ ...request.pipelines[0], target: 'remote' }] })
@@ -1779,8 +1779,21 @@ describe('AgentController', () => {
       expect(events.some((event) => event.kind === 'status' && event.status === 'completed')).toBe(true)
     )
 
-    expect(loadPipelines).toHaveBeenCalledWith('/tmp/project/sub')
+    expect(savedPipelines).toHaveBeenCalledWith([{ ...request.pipelines[0], target: 'remote' }])
     expect(run.mock.calls[0][0].target).toBeUndefined()
+  })
+
+  it('takes the saved version of a pipeline held under a slot id, and keeps one that is no longer found', async () => {
+    const events: AgentTaskEvent[] = []
+    const run = vi.fn().mockResolvedValue(result(true))
+    const id = 'repo-1:managed-pipeline:validate'
+    const savedPipelines = vi.fn().mockResolvedValueOnce([{ ...request.pipelines[0], id, name: 'Edited' }]).mockResolvedValue([])
+    const controller = new AgentController({ run }, (event) => events.push(event), selecting(id), undefined, undefined, savedPipelines)
+
+    controller.start({ ...request, pipelines: [{ ...request.pipelines[0], id }] })
+    await vi.waitFor(() => expect(run).toHaveBeenCalled())
+    expect(run.mock.calls[0][0]).toMatchObject({ id, name: 'Edited' })
+    controller.cancelAll()
   })
 
   it('keeps the agent’s own selection when Jev fails soft', async () => {

@@ -2,7 +2,7 @@ import fs from 'fs'
 import os from 'os'
 import path from 'path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { confineTo, confineToProjects } from './confine'
+import { confineTo } from './confine'
 import { byteRange, clearMedia, openProjectMedia, releaseMedia, revokeMedia, serveMedia } from './media'
 
 const PNG = Buffer.from('\x89PNG\r\n\x1a\n0123456789', 'latin1')
@@ -65,7 +65,7 @@ describe('openProjectMedia', () => {
     fs.mkdirSync(path.join(worktree, 'out'), { recursive: true })
     fs.writeFileSync(path.join(worktree, 'out', 'shot.png'), other)
     const openFrom = (cwd: string, target: string) =>
-      openProjectMedia(() => confineToProjects([root], async () => [worktree], cwd), target)
+      openProjectMedia(() => confineTo([root, worktree], cwd), target)
 
     for (const target of ['out/shot.png', path.join(worktree, 'out', 'shot.png')]) {
       const media = await openFrom(worktree, target)

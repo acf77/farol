@@ -517,6 +517,57 @@ describe('PipelineRunner remote target', () => {
   })
 })
 
+describe('PipelineRunner waiting for a busy slot', () => {
+  it('lets a caller that gives up leave at once, without touching the run it waited behind', async () => {
+    const runner = new PipelineRunner(() => undefined)
+    const first = runner.run(pipeline, '/mock/one', 'main')
+    await vi.waitFor(() => expect(onExit).toHaveBeenCalledTimes(1))
+    const gone = new AbortController()
+    let left: unknown
+    const second = runner.run(pipeline, '/mock/two', 'fix', 'agent', gone.signal).then((result) => (left = result))
+    gone.abort()
+    await second
+
+    expect(left).toMatchObject({ ok: false, cancelled: true, steps: [] })
+    expect(onExit).toHaveBeenCalledTimes(1)
+    runner.cancel(pipeline.id)
+    expect(await first).toMatchObject({ cancelled: true })
+  })
+
+  it('starts nothing once the app quits, not even a run that waited for its slot', async () => {
+    const starts: string[] = []
+    const runner = new PipelineRunner((event) => {
+      if (event.kind === 'start') starts.push(event.cwd)
+    })
+    const first = runner.run(pipeline, '/mock/one', 'main')
+    await vi.waitFor(() => expect(onExit).toHaveBeenCalledTimes(1))
+    const second = runner.run(pipeline, '/mock/two', 'fix', 'agent', new AbortController().signal)
+    runner.shutdown()
+
+    expect(await first).toMatchObject({ cancelled: true })
+    expect(await second).toMatchObject({ ok: false, cancelled: true, steps: [] })
+    expect(await runner.run(pipeline, '/mock/three', 'main')).toMatchObject({ cancelled: true })
+    expect(() => runner.start(pipeline, '/mock/four', 'main')).toThrow('quitting')
+    expect(starts).toEqual(['/mock/one'])
+  })
+
+  it('gives each caller the result of its own run, in its own folder', async () => {
+    const starts: string[] = []
+    const runner = new PipelineRunner((event) => {
+      if (event.kind === 'start') starts.push(event.cwd)
+    })
+    const first = runner.run(pipeline, '/mock/one', 'main')
+    await vi.waitFor(() => expect(onExit).toHaveBeenCalledTimes(1))
+    const second = runner.run(pipeline, '/mock/two', 'fix')
+    expect(starts).toEqual(['/mock/one'])
+    runner.cancel(pipeline.id)
+    await first
+    await vi.waitFor(() => expect(starts).toEqual(['/mock/one', '/mock/two']))
+    runner.cancel(pipeline.id)
+    expect((await second).cancelled).toBe(true)
+  })
+})
+
 describe('PipelineRunner cancelIn', () => {
   it('stops runs inside the folder, waits for them, and leaves other folders alone', async () => {
     const events: RunEvent[] = []

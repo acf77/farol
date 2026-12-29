@@ -174,3 +174,14 @@ export interface WorktreeRequest {
   /** Folder basename, created next to the repo. Defaults to `repo-branch`. */
   folder?: string
 }
+
+/** A worktree request from outside the main process with only its known fields, or why it is not one. */
+export function parseWorktreeRequest(value: unknown): WorktreeRequest | { error: string } {
+  const { branch, base, folder } = (value ?? {}) as Record<string, unknown>
+  if (typeof branch !== 'string') return { error: 'Enter a branch name' }
+  const invalid = branchNameError(branch)
+  if (invalid) return { error: invalid }
+  if (base !== undefined && (typeof base !== 'string' || base.trim().startsWith('-'))) return { error: 'Invalid base branch' }
+  if (folder !== undefined && typeof folder !== 'string') return { error: 'Invalid folder name' }
+  return { branch, ...(base === undefined ? {} : { base }), ...(folder === undefined ? {} : { folder }) }
+}

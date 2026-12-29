@@ -242,6 +242,8 @@ export class PipelineRunner {
   private finished = new Map<string, PipelineRunResult>()
   /** The working-copy tree each pipeline's last finished run diffed, per checkout. */
   private lastTrees = new Map<string, string>()
+  /** The app is quitting: nothing starts any more, not even a run that already waits for its slot. */
+  private closed = false
 
   constructor(
     private emit: (e: RunEvent) => void,
@@ -256,7 +258,7 @@ export class PipelineRunner {
     origin: RunOrigin = 'app',
     signal?: AbortSignal
   ): Promise<PipelineRunResult> {
-    if (signal?.aborted) {
+    if (signal?.aborted || this.closed) {
       return {
         runId: `${pipeline.id}:cancelled`,
         pipelineId: pipeline.id,
@@ -267,7 +269,7 @@ export class PipelineRunner {
     }
     const existing = this.active.get(pipeline.id)
     if (existing) {
-      await this.wait(existing.runId)
+      await this.wait(existing.runId, signal)
       return this.run(pipeline, cwd, branch, origin, signal)
     }
     const runId = this.start(pipeline, cwd, branch, origin)
@@ -280,13 +282,25 @@ export class PipelineRunner {
     }
   }
 
-  private wait(runId: string): Promise<PipelineRunResult> {
+  /** The result of a run once it ends; undefined as soon as `signal` aborts, for a caller that only waits its turn. */
+  private wait(runId: string): Promise<PipelineRunResult>
+  private wait(runId: string, signal: AbortSignal | undefined): Promise<PipelineRunResult | undefined>
+  private wait(runId: string, signal?: AbortSignal): Promise<PipelineRunResult | undefined> {
     const result = this.finished.get(runId)
     if (result) return Promise.resolve(result)
     return new Promise((resolve) => {
-      const list = this.waiters.get(runId) ?? []
-      list.push(resolve)
-      this.waiters.set(runId, list)
+      const waiter = (ended: PipelineRunResult): void => {
+        signal?.removeEventListener('abort', leave)
+        resolve(ended)
+      }
+      const leave = (): void => {
+        const left = (this.waiters.get(runId) ?? []).filter((other) => other !== waiter)
+        if (left.length) this.waiters.set(runId, left)
+        else this.waiters.delete(runId)
+        resolve(undefined)
+      }
+      this.waiters.set(runId, [...(this.waiters.get(runId) ?? []), waiter])
+      signal?.addEventListener('abort', leave, { once: true })
     })
   }
 
@@ -299,6 +313,7 @@ export class PipelineRunner {
   }
 
   start(pipeline: Pipeline, cwd: string, branch: string, origin: RunOrigin = 'app'): string {
+    if (this.closed) throw new Error('Farol is quitting.')
     if (checkoutLocked(cwd)) throw new Error(CHECKOUT_LOCKED)
     const existing = this.active.get(pipeline.id)
     if (existing && !existing.cancelled) return existing.runId
@@ -353,6 +368,12 @@ export class PipelineRunner {
     const { runId } = state
     this.cancel(pipelineId)
     await this.wait(runId)
+  }
+
+  /** Stop every run for good, when the app quits. */
+  shutdown(): void {
+    this.closed = true
+    this.cancelAll()
   }
 
   cancelAll(): void {

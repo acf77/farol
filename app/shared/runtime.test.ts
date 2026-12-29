@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   managedCatalogPipelineId,
   repositoryRuntimePrefix,
+  savedPipelineId,
   scopedRuntimeId,
   unscopedRuntimeId
 } from './runtime'
@@ -51,5 +52,12 @@ describe('managedCatalogPipelineId', () => {
   it('rejects bare catalog ids and unrelated runtime ids', () => {
     expect(managedCatalogPipelineId('lint')).toBeUndefined()
     expect(managedCatalogPipelineId('repo-abc:agent:1')).toBeUndefined()
+  })
+})
+
+describe('savedPipelineId', () => {
+  it('finds the saved id behind every kind of slot, and keeps an id that names none', () => {
+    for (const kind of ['pipeline', 'managed-pipeline', 'mcp-pipeline']) expect(savedPipelineId(scopedRuntimeId('/repo', `${kind}:lint`))).toBe('lint')
+    expect(savedPipelineId('lint')).toBe('lint')
   })
 })

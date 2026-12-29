@@ -72,9 +72,9 @@ export interface AiModel {
  */
 export const AI_MODELS: Record<AiProvider, readonly AiModel[]> = {
   claude: [
-    { id: 'sonnet', label: 'Sonnet 5.5' },
-    { id: 'opus', label: 'Opus 5.5' },
-    { id: 'fable', label: 'Fable 5.1' },
+    { id: 'sonnet', label: 'Sonnet 5.6' },
+    { id: 'opus', label: 'Opus 5.6' },
+    { id: 'fable', label: 'Fable 5.2' },
     { id: 'haiku', label: 'Haiku 5.5' }
   ],
   codex: [

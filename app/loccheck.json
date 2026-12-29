@@ -1,5 +1,8 @@
 {
-  "rules": {},
+  "rules": {
+    "max-file-loc": 600,
+    "long-function": 150
+  },
   "weights": {
     "fileLoc": 25
   }

@@ -37,3 +37,8 @@ export function managedCatalogPipelineId(runtimeId: string): string | undefined 
   const [, repoPrefix = '', , bare] = m
   return `${repoPrefix}managed-pipeline:${bare}`
 }
+
+/** The id a pipeline is saved under, from any runner slot id for it. An id that names no slot is one already. */
+export function savedPipelineId(runtimeId: string): string {
+  return RUNTIME_PIPELINE_SLOT.exec(runtimeId)?.[3] ?? runtimeId
+}

@@ -121,7 +121,7 @@ const api: FarolApi = {
     onAction: (cb) => on<GitActionEvent>('git:action', cb)
   },
   run: {
-    start: (pipeline, cwd, branch) => ipcRenderer.invoke('run:start', pipeline, cwd, branch),
+    start: (pipelineId, cwd, branch) => ipcRenderer.invoke('run:start', pipelineId, cwd, branch),
     cancel: (pipelineId) => ipcRenderer.invoke('run:cancel', pipelineId),
     onEvent: (cb) => on<RunEvent>('run:event', cb)
   },

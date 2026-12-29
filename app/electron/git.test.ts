@@ -590,7 +590,7 @@ describe('operations that overlap on one checkout', () => {
     await vi.waitFor(() => expect(hold.held()).toBe(true))
     const switched = checkout(cwd, 'other')
     await wait(150)
-    expect(calls('checkout')).toHaveLength(0)
+    expect(calls('switch')).toHaveLength(0)
 
     hold.release()
     await expect(commit).resolves.toEqual({ ok: true, message: 'first' })
@@ -681,12 +681,20 @@ describe('operations that overlap on one checkout', () => {
     expect(git(cwd, ['log', '--format=%s']).trim()).toBe('init')
   })
 
+  it('refuses a file name in place of a branch, and keeps the changes in that file', async () => {
+    const cwd = editedRepo()
+    const edited = fs.readFileSync(path.join(cwd, 'a.txt'), 'utf8')
+    for (const name of ['a.txt', '.']) await expect(checkout(cwd, name)).resolves.toMatchObject({ ok: false })
+    expect(fs.readFileSync(path.join(cwd, 'a.txt'), 'utf8')).toBe(edited)
+    expect(git(cwd, ['diff', '--name-only']) + git(cwd, ['diff', '--cached', '--name-only'])).toContain('a.txt')
+  })
+
   it('does not hand git a branch name it could read as an option', async () => {
     const cwd = editedRepo()
     for (const branch of ['--orphan=x', '-f', '', '  ']) {
       await expect(checkout(cwd, branch)).resolves.toEqual({ ok: false, message: `"${branch}" is not a branch name.` })
     }
-    expect(calls('checkout')).toHaveLength(0)
+    expect(calls('switch')).toHaveLength(0)
   })
 })
 
@@ -805,6 +813,42 @@ describe('syncManagedHooks', () => {
     const hook = path.join(cwd, '.git', 'hooks', 'pre-commit')
     expect(fs.existsSync(hook)).toBe(true)
     expect(await hooksInfo(worktree)).toEqual([{ name: 'pre-commit', path: hook, enabled: true }])
+  })
+})
+
+describe('addWorktree', () => {
+  function committed(dir?: string): string {
+    const cwd = tmpRepo()
+    if (dir) fs.renameSync(cwd, dir)
+    const repo = dir ?? cwd
+    dirs.push(repo)
+    fs.writeFileSync(path.join(repo, 'file.txt'), 'a\n')
+    git(repo, ['add', 'file.txt'])
+    git(repo, ['commit', '-m', 'init'])
+    return repo
+  }
+  /** Another repository at `dir`, on branch `feat`. */
+  const strangerAt = (dir: string): void => void git(committed(dir), ['checkout', '-b', 'feat'])
+
+  it('never reuses another repository beside this one, though its branch has the same name', async () => {
+    const cwd = committed()
+    strangerAt(`${cwd}-feat`)
+    dirs.push(`${cwd}-feat-2`)
+    expect(await addWorktree(cwd, { branch: 'feat', folder: path.basename(`${cwd}-feat`) })).toMatchObject({ ok: false })
+    const res = await addWorktree(cwd, { branch: 'feat' })
+    expect(res).toMatchObject({ ok: true, path: fs.realpathSync(`${cwd}-feat-2`) })
+    expect(res.reused).toBeUndefined()
+  })
+
+  it('reuses its own worktree, but not another repository that has taken the place of one', async () => {
+    const cwd = committed()
+    const made = await addWorktree(cwd, { branch: 'feat' })
+    dirs.push(made.path as string)
+    expect(await addWorktree(cwd, { branch: 'feat' })).toMatchObject({ ok: true, reused: true, path: made.path })
+    fs.rmSync(made.path as string, { recursive: true })
+    strangerAt(made.path as string)
+    dirs.push(`${made.path}-2`)
+    expect((await addWorktree(cwd, { branch: 'feat' })).path).not.toBe(made.path)
   })
 })
 
@@ -1119,7 +1163,7 @@ describe('status and push without upstream', () => {
     await vi.waitFor(() => expect(githubGitEnv).toHaveBeenCalled())
     const switched = checkout(cwd, 'other')
     await new Promise((resolve) => setTimeout(resolve, 150))
-    expect(execCli.mock.calls.some(([, , args]) => args[0] === 'checkout')).toBe(false)
+    expect(execCli.mock.calls.some(([, , args]) => args[0] === 'switch')).toBe(false)
 
     release()
     await expect(pushed).resolves.toMatchObject({ ok: true })

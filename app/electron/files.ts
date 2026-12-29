@@ -7,6 +7,7 @@ import fs from 'fs'
 import path from 'path'
 import { randomUUID } from 'crypto'
 import { normalizeRelPath } from '../shared/rel-path'
+import { ensureRealDir, isLink } from './real-dir'
 import type {
   ProjectDirEntry,
   ProjectFileRead,
@@ -82,6 +83,7 @@ export function listProjectFiles(root: string, query = ''): string[] {
 function ensureAttachmentsIgnored(root: string): void {
   const ignorePath = path.join(root, '.gitignore')
   try {
+    if (isLink(ignorePath)) return
     const existing = fs.existsSync(ignorePath) ? fs.readFileSync(ignorePath, 'utf8') : ''
     if (existing.split(/\r?\n/).some((line) => line.trim() === ATTACHMENTS_IGNORE)) return
     const next = existing.endsWith('\n') || !existing ? existing : `${existing}\n`
@@ -116,13 +118,12 @@ export function saveChatAttachment(root: string, name: string, data: Buffer): st
   if (typeof root !== 'string' || !root || !fs.existsSync(root)) return null
   if (data.length > MAX_ATTACHMENT_BYTES) return null
   const safe = path.basename(name).replace(/[^a-zA-Z0-9._-]/g, '_') || 'attachment'
-  const dir = path.join(root, '.farol', 'attachments')
   try {
-    fs.mkdirSync(dir, { recursive: true })
+    const dir = ensureRealDir(root, '.farol/attachments')
     ensureAttachmentsIgnored(root)
     pruneOldAttachments(dir)
     const file = path.join(dir, `${randomUUID()}-${safe}`)
-    fs.writeFileSync(file, data)
+    fs.writeFileSync(file, data, { flag: 'wx' })
     return file
   } catch {
     return null
