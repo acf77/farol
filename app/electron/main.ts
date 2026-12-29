@@ -1,5 +1,5 @@
 import { scanAgents } from './agent-scan'
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, shell as electronShell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, protocol, shell as electronShell } from 'electron'
 import path from 'path'
 import fs from 'fs'
 import type {
@@ -22,7 +22,7 @@ import { HeadWatcher, addWorktree, bringPrConflicts, checkout, commitAll, curren
 import { isWatchTask, validWatchTarget } from '../shared/pr-target'
 import { createPullRequest, mergePullRequest, repositoryPrs } from './github'
 import { babysitWake, mergeWatch, readBabysit, WatchWorktrees } from './pr-babysit'
-import { confineToProjects } from './confine'
+import { confineToProjects, realPath } from './confine'
 import { performGitAction } from './git-actions'
 import { formatGitResult, parseGitAction, type GitAction, type GitActionResult } from '../shared/git-action'
 import { PipelineRunner } from './runner'
@@ -45,6 +45,8 @@ import { cancelRemoteSignIn, githubSettingsPage, remoteAccount, signOutRemote, s
 import { configureJevLogs } from './jev-log'
 import { configureAgentFailureLogs } from './agent-failure-log'
 import { listProjectDir, listProjectFiles, readProjectFile, saveChatAttachment, writeProjectFile } from './files'
+import { clearMedia, openProjectMedia, releaseMedia, revokeMedia, serveMedia } from './media'
+import { MEDIA_SCHEME } from '../shared/media'
 import { listAgentSkills } from './skills'
 import { openRouterAgent } from './openrouter-agent'
 import { AppUpdater } from './update'
@@ -285,6 +287,7 @@ function createWindow(): void {
   const disconnectWatches = () => watchTrees.disconnect(task=>agents.cancel(task))
   win.on('closed', () => {
     disconnectWatches()
+    clearMedia()
     voice.dispose()
     win = null
   })
@@ -298,6 +301,7 @@ function createWindow(): void {
   win.webContents.on('did-start-navigation', (details) => {
     if (details.isMainFrame && !details.isSameDocument) {
       disconnectWatches()
+      clearMedia()
       voice.dispose()
     }
   })
@@ -937,6 +941,17 @@ function registerProjectIpc(): void {
       ? readProjectFile(projectPath, relPath)
       : { ok: false, error: 'Path is outside the project.' }
   )
+  // `openProjectDir` refuses any folder that is not in a project open in the app or a linked worktree of one.
+  ipcMain.handle('project:openMedia', (_e, cwd: unknown, target: unknown) =>
+    openProjectMedia(async () => {
+      const at = await openProjectDir(cwd)
+      const checkout = await realPath(at?.checkout)
+      return at && checkout ? { dir: at.dir, checkout } : undefined
+    }, typeof target === 'string' ? target : '')
+  )
+  ipcMain.handle('project:releaseMedia', (_e, url: unknown) => {
+    if (typeof url === 'string') releaseMedia(url)
+  })
   ipcMain.handle(
     'project:writeFile',
     (_e, projectPath: string, relPath: string, content: string, opts?: ProjectWriteOpts) =>
@@ -971,6 +986,7 @@ async function saveOpenProjectList(paths: string[], activePath: string | null): 
   await saveOpenProjects(next, activePath)
   const closed = closedProjects(previous, next)
   if (!closed.length) return
+  await revokeMedia(async (dir) => (await openProjectDir(dir))?.dir === dir)
   // Todos are keyed by the checkout a chat resolves to, not the opened path —
   // a subdirectory project still shares its repo root's list. Only forget a
   // checkout once no remaining project points at it.
@@ -1581,7 +1597,12 @@ function applyBrandIcon(): void {
   })
 }
 
+// Must run before the app is ready. `stream` lets a video play while it loads.
+protocol.registerSchemesAsPrivileged([{ scheme: MEDIA_SCHEME, privileges: { standard: true, secure: true, stream: true } }])
+
 app.whenReady().then(() => {
+  // The app window's session only: pages in the in-app browser have their own and cannot reach it.
+  protocol.handle(MEDIA_SCHEME, serveMedia)
   developerMcp.clearStale()
   const userData = () => app.getPath('userData')
   configureJevLogs(userData)

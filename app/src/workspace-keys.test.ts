@@ -26,6 +26,7 @@ function makeCtx(overrides: Partial<WorkspaceKeyCtx> = {}): WorkspaceKeyCtx {
     setActiveTab: vi.fn(),
     saveCodeFile: vi.fn(),
     closeCodeTab: vi.fn(),
+    closeMedia: vi.fn(),
     toggleSourceControl: vi.fn(),
     ...overrides
   }
@@ -96,6 +97,13 @@ describe('code shortcuts', () => {
 
 describe('split shortcut', () => {
   const shell = { id: 'tab-1', kind: 'shell' } as Tab
+
+  it('closes the Media pane, not a terminal tab, when it is focused', () => {
+    const ctx = makeCtx({ focus: 'media', surfaces: ['chat', 'media'] })
+    handleWorkspaceKeyDown(modKey('w'), ctx)
+    expect(ctx.closeMedia).toHaveBeenCalledOnce()
+    expect(ctx.closeTab).not.toHaveBeenCalled()
+  })
 
   it('splits shell panes when the terminal is focused', () => {
     const ctx = makeCtx({ focus: 'terminal', surfaces: ['terminal'], tabsRef: { current: [shell] } })

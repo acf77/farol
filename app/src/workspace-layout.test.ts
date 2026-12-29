@@ -38,6 +38,12 @@ describe('workspace layout', () => {
     expect(parseLayout(JSON.parse(JSON.stringify(beside)))).toEqual(beside)
   })
 
+  it('opens media beside the chat, and gives the space back when it closes', () => {
+    const beside = revealSurface(defaultLayout(), 'media')
+    expect(surfacesOf(beside.root)).toEqual(['chat', 'media'])
+    expect(surfacesOf(closeSurface(beside, 'media').root)).toEqual(['chat'])
+  })
+
   it('puts chat on the left and the browser on the right for the Chat · Browser preset', () => {
     const l = showView(showView(defaultLayout(), 'code'), 'chat-browser')
     expect(computeLayout(l.root).panes).toEqual([

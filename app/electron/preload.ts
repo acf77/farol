@@ -35,6 +35,8 @@ const api: FarolApi = {
     listFiles: (projectPath, query) => ipcRenderer.invoke('project:listFiles', projectPath, query),
     listDir: (projectPath, relDir) => ipcRenderer.invoke('project:listDir', projectPath, relDir),
     readFile: (projectPath, relPath) => ipcRenderer.invoke('project:readFile', projectPath, relPath),
+    openMedia: (cwd, path) => ipcRenderer.invoke('project:openMedia', cwd, path),
+    releaseMedia: (url) => ipcRenderer.invoke('project:releaseMedia', url),
     writeFile: (projectPath, relPath, content, opts) =>
       ipcRenderer.invoke('project:writeFile', projectPath, relPath, content, opts),
     listSkills: (projectPath, provider) =>

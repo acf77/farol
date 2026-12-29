@@ -6,16 +6,17 @@ import type { View } from './types'
  * most once per project; splits reuse the terminal tab's {@link PaneNode}
  * geometry, so the same dividers and drag maths serve both.
  */
-export type Surface = 'chat' | 'code' | 'terminal' | 'browser' | 'board'
+export type Surface = 'chat' | 'code' | 'terminal' | 'browser' | 'board' | 'media'
 
-export const SURFACES: readonly Surface[] = ['chat', 'code', 'terminal', 'browser', 'board']
+export const SURFACES: readonly Surface[] = ['chat', 'code', 'terminal', 'browser', 'board', 'media']
 
 export const SURFACE_LABEL: Record<Surface, string> = {
   chat: 'Chat',
   code: 'Code',
   terminal: 'Terminal',
   browser: 'Browser',
-  board: 'Board'
+  board: 'Board',
+  media: 'Media'
 }
 
 export interface WorkspaceLayout {

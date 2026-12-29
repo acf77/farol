@@ -87,6 +87,9 @@ import { useRemoteBilling } from './remote-billing'
 import NewTabDialog from './components/NewTabDialog'
 import ChatPane from './components/ChatPane'
 import CodePane from './components/CodePane'
+import MediaPane from './components/MediaPane'
+import { useMediaPane } from './hooks/useMediaPane'
+import { OpenMediaContext } from './media-link'
 import WorkspaceGrid from './components/WorkspaceGrid'
 import BrowserPane from './components/BrowserPane'
 import ProjectRail, { remoteRowStatus } from './components/ProjectRail'
@@ -1184,6 +1187,7 @@ export function ProjectWorkspace({
   const chatOwner = tabs.find(t => t.id === selectedChat) ?? branchOwner
   const chatTab = useMemo(() => chatTabFor(tabs, chatOwner?.id), [tabs, chatOwner])
   const chatPane = useMemo(() => agentPaneFor(chatTab), [chatTab])
+  const { target: mediaTarget, open: openMedia, close: closeMedia } = useMediaPane(workspace, chatPane?.cwd || project.path)
 
   const agentBusy = useMemo(
     () =>
@@ -2412,6 +2416,7 @@ export function ProjectWorkspace({
         closeCodeTab: () => {
           if (code.activePath) code.requestClose(code.activePath)
         },
+        closeMedia,
         toggleSourceControl
       })
     }
@@ -2435,6 +2440,7 @@ export function ProjectWorkspace({
     closeTab,
     closePane,
     code,
+    closeMedia,
     toggleSourceControl
   ])
 
@@ -2808,6 +2814,7 @@ export function ProjectWorkspace({
             surfaces={{
               chat: (
                 <ErrorBoundary compact>
+                  <OpenMediaContext.Provider value={openMedia}>
                   <ChatPane
                     key={`${project.path}:${chatOwner?.id ?? 'chat'}`}
                     pane={chatPane}
@@ -2872,6 +2879,7 @@ export function ProjectWorkspace({
                     insert={chatInsert}
                     onInserted={chatInserted}
                   />
+                  </OpenMediaContext.Provider>
                 </ErrorBoundary>
               ),
               code: (
@@ -2920,6 +2928,11 @@ export function ProjectWorkspace({
                     filter={boardFilter}
                     onFilter={setBoardFilter}
                   />
+                </ErrorBoundary>
+              ),
+              media: (
+                <ErrorBoundary compact>
+                  <MediaPane target={mediaTarget} active={showing('media')} onClose={closeMedia} />
                 </ErrorBoundary>
               ),
               terminal: (

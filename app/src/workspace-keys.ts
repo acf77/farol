@@ -26,6 +26,7 @@ export interface WorkspaceKeyCtx {
   setActiveTab: Dispatch<SetStateAction<string>>
   saveCodeFile: () => void
   closeCodeTab: () => void
+  closeMedia: () => void
   /** Show the Changes tab of the right column, or go back to Pipelines when it is already showing. */
   toggleSourceControl: () => void
 }
@@ -56,6 +57,10 @@ function handleCloseShortcut(e: KeyboardEvent, ctx: WorkspaceKeyCtx): void {
   e.preventDefault()
   if (ctx.focus === 'code') {
     ctx.closeCodeTab()
+    return
+  }
+  if (ctx.focus === 'media') {
+    ctx.closeMedia()
     return
   }
   if (e.shiftKey && ctx.active) {

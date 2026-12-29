@@ -1,5 +1,8 @@
 import { useMemo, type ReactNode } from 'react'
 import { stripControlMarkerLines } from '@shared/control-line'
+import { mediaCodePath, mediaLinkPath } from '@shared/media'
+import { fileName } from './code'
+import { MediaLink } from './media-link'
 import { isMermaidLang, MermaidDiagram } from './mermaid-diagram'
 import { C, MONO } from './theme'
 
@@ -11,13 +14,35 @@ export function stripControlMarkers(text: string): string {
   return stripControlMarkerLines(text).replace(/\n{3,}/g, '\n\n').trimEnd()
 }
 
+/** `[label](href)`, or an image, `![label](href)`. A web address opens in the browser, a project image or video beside the chat. */
+function linkNode(link: string, key: string): ReactNode {
+  const labelEnd = link.indexOf(']')
+  const href = link.slice(labelEnd + 2, -1)
+  const label = link.slice(link.indexOf('[') + 1, labelEnd) || fileName(href)
+  if (/^https?:\/\//i.test(href)) {
+    return (
+      <a key={key} href={href} target="_blank" rel="noreferrer">
+        {label}
+      </a>
+    )
+  }
+  const media = mediaLinkPath(href)
+  return media ? <MediaLink key={key} path={media}>{label}</MediaLink> : label
+}
+
+function codeNode(body: string, key: string): ReactNode {
+  const code = <code key={key} className="bf-md-code">{body}</code>
+  const media = mediaCodePath(body)
+  return media ? <MediaLink key={key} path={media}>{code}</MediaLink> : code
+}
+
 function inline(text: string, keyPrefix: string, depth = 0): ReactNode[] {
   if (depth > 24) return [text]
   const nodes: ReactNode[] = []
   // Inline code, bold, italic, links — processed left-to-right so nested
   // markers inside a code span stay literal. Code fences use equal-length
   // backtick runs so `` `a | b` `` works like GFM.
-  const pattern = /(`+)((?:(?!\1).)+?)\1|(\*\*[^*]+\*\*)|(\*[^*]+\*)|(\[[^\]]+\]\([^)]+\))/g
+  const pattern = /(`+)((?:(?!\1).)+?)\1|(\*\*[^*]+\*\*)|(\*[^*]+\*)|(!\[[^\]]*\]\([^)]+\)|\[[^\]]+\]\([^)]+\))/g
   let last = 0
   let match: RegExpExecArray | null
   let n = 0
@@ -28,11 +53,7 @@ function inline(text: string, keyPrefix: string, depth = 0): ReactNode[] {
     const [full, , codeBody, bold, italic, link] = match
     const key = `${keyPrefix}-${n++}`
     if (codeBody !== undefined) {
-      nodes.push(
-        <code key={key} className="bf-md-code">
-          {codeBody}
-        </code>
-      )
+      nodes.push(codeNode(codeBody, key))
     } else if (bold) {
       nodes.push(
         <strong key={key} style={{ fontWeight: 500, color: C.text }}>
@@ -46,18 +67,7 @@ function inline(text: string, keyPrefix: string, depth = 0): ReactNode[] {
         </em>
       )
     } else if (link) {
-      const labelEnd = full.indexOf(']')
-      const label = full.slice(1, labelEnd)
-      const href = full.slice(labelEnd + 2, -1)
-      if (/^https?:\/\//i.test(href)) {
-        nodes.push(
-          <a key={key} href={href} target="_blank" rel="noreferrer">
-            {label}
-          </a>
-        )
-      } else {
-        nodes.push(label)
-      }
+      nodes.push(linkNode(link, key))
     }
     last = match.index + full.length
   }

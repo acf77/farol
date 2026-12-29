@@ -11,6 +11,7 @@ import type { FeedbackTemplate } from './feedback'
 import type { ProjectSession } from './session'
 import type { AgentSkill } from './skills'
 import type { WorktreeRequest } from './worktree'
+import type { ProjectMedia } from './media'
 import type {
   AppSettings,
   JevSettings,
@@ -669,6 +670,13 @@ export interface FarolApi {
     listDir(projectPath: string, relDir?: string): Promise<ProjectFsResult<{ entries: ProjectDirEntry[] }>>
     /** UTF-8 text of an existing project file. */
     readFile(projectPath: string, relPath: string): Promise<ProjectFsResult<ProjectFileRead>>
+    /**
+     * An address for an image or video. `path` is relative to `cwd`, or absolute; it must be in the checkout that
+     * holds `cwd`: an open project or one of its linked worktrees.
+     */
+    openMedia(cwd: string, path: string): Promise<ProjectFsResult<ProjectMedia>>
+    /** End an address `openMedia` gave out, once nothing shows it. */
+    releaseMedia(url: string): Promise<void>
     /** Overwrite a file previously read in this session. */
     writeFile(
       projectPath: string,

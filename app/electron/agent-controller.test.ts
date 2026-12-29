@@ -643,6 +643,7 @@ describe('AgentController', () => {
     expect(execute.mock.calls[0][1]).toContain('Plan mode is read-only')
     expect(execute.mock.calls[0][1]).toContain('```mermaid')
     expect(execute.mock.calls[0][1]).toContain('intended approach')
+    expect(execute.mock.calls[0][1]).not.toContain('When you make an image or video')
     expect(run).not.toHaveBeenCalled()
   })
 
@@ -707,6 +708,7 @@ describe('AgentController', () => {
     expect(execute.mock.calls[0][4]?.appendSystemPrompt).toContain('select every relevant validation pipeline from the catalog below')
     expect(execute.mock.calls[0][4]?.appendSystemPrompt).toContain('```mermaid')
     expect(execute.mock.calls[0][4]?.appendSystemPrompt).toContain('After changing files in Build mode')
+    expect(execute.mock.calls[0][4]?.appendSystemPrompt).toContain('When you make an image or video for the developer, save it inside the project')
     expect(run.mock.calls.map((call) => call[0].id)).toEqual(['validate', 'lint'])
   })
 
